@@ -200,13 +200,11 @@ online_running() {
                     | select(.State!="exited") | "\(.Service)=\(.State // "unknown")"] as $blocking |
                 if any(.Service=="back" or .Service=="rust-backend" or .Service=="edge") then
                     error("Mixed server installations")
-                elif ($blocking | length) > 0 then
-                    ("Python to Rust migration requires downtime. Services not stopped: \($blocking | join(", ")).\n" +
-                     "Verify your database, data files and keys are backed up. Finish active work.\n" +
-                     "Run make stop, keep the stopped containers, then run make update.\n") | halt_error(2)
                 elif length==2 and (map(.Service) | sort)==["backend","frontend"] then
                     map(select(.Service=="backend"))[0].ID |
-                    if test("^[a-f0-9]{64}$") then "python " + . else error("Invalid Python container identity") end
+                    if (test("^[a-f0-9]{64}$") | not) then error("Invalid Python container identity")
+                    elif ($blocking | length) > 0 then "python " + . + " " + ($blocking | join(", "))
+                    else "python " + . end
                 else error("Expected one stopped Python backend and frontend") end
             elif any(.Service=="rust-backend") then
                 if any(.Service=="back" or .Service=="backend") then error("Mixed server installations")
@@ -244,13 +242,18 @@ online_before_update() {
     if [[ "$application_state" == new && -z "${VERSION:-}${RELEASE_DIR:-}" && ! -e "$online" && ! -L "$online" ]]; then
         return 0
     fi
-    if [[ "$application_state" =~ ^(stopped|python)\ ([a-f0-9]{64})$ ]]; then
+    if [[ "$application_state" =~ ^(stopped|python)\ ([a-f0-9]{64})(\ .+)?$ ]]; then
         previous_server=${BASH_REMATCH[2]}
+        local active_services=${BASH_REMATCH[3]}
         if [[ "${BASH_REMATCH[1]}" == python ]]; then python_upgrade=true; fi
         application_state=stopped
         if [[ -e "$pending" || -n "${RELEASE_DIR:-}" ]]; then
             online_fail 'The previous server requires an offline source update without a pending handover.'
             return
+        fi
+        if [[ "$python_upgrade" == true && -n "$active_services" ]]; then
+            source bin/upgrade-python.sh
+            python_confirm_stop "${active_services# }" "$@" || return
         fi
     fi
     [[ "$application_state" == stopped || "$application_state" == running ]] || {

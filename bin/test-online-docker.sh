@@ -4,12 +4,19 @@
 case " $* " in
     *" ps --all --format json "*|*" ps --all --no-trunc --format json "*)
         if [[ -n "${TEST_PYTHON_SERVER:-}" ]]; then
+            if [[ -n "${STANDALONE_TRACE:-}" ]] && grep -q '^compose .* stop$' "$STANDALONE_TRACE"; then
+                TEST_FRONTEND_STATE=exited
+                if grep -q '^stop 0*8 0*6$' "$STANDALONE_TRACE"; then
+                    TEST_APPLICATION_STATE=exited
+                    TEST_PYTHON_SERVER=yes
+                fi
+            fi
             printf '{"Service":"backend","State":"%s","ID":"%064d"}\n' "${TEST_APPLICATION_STATE:-exited}" 8
             case "$TEST_PYTHON_SERVER" in
                 missing-front) exit 0 ;;
                 duplicate) printf '{"Service":"backend","State":"exited","ID":"%064d"}\n' 7 ;;
                 mixed) echo '{"Service":"back","State":"created"}' ;;
-                active-worker) echo '{"Service":"code-executor","State":"running"}' ;;
+                active-worker) printf '{"Service":"code-executor","State":"running","ID":"%064d"}\n' 6 ;;
             esac
             printf '{"Service":"frontend","State":"%s"}\n' "${TEST_FRONTEND_STATE:-exited}"
             exit 0

@@ -119,10 +119,13 @@ can move directly to the new sources during a planned outage.
 1. Finish active work. Verify a consistent backup of PostgreSQL, the full data
    volume, any separate file store and the original keys. Retain the old images
    and configuration for rollback.
-2. Run `make stop` with the previous version. Keep the stopped containers.
-   Preserve the checkout directory, Compose project, `APP_ENV`, database settings,
+2. Preserve the checkout directory, Compose project, `APP_ENV`, database settings,
    encryption key and mounts. Leave the `backend` volume override in place.
-3. Use Git to select the new sources in the same directory and run `make update`.
+3. Run `make update VERSION=<reference>` or select the sources with Git and run
+   `make update`. If Python services are active, the new updater asks before
+   stopping them. Declining or leaving the answer empty keeps the new sources
+   and skips shutdown and migration. Resume with `make update` when ready.
+   Keep the stopped containers until migration completes.
 4. If convergence fails, review `artifacts/updates/` and retry `make update`
    from the same sources. Keep the stopped containers and pending marker.
    For rollback, restore the original database and files together before

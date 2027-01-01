@@ -118,9 +118,12 @@ sans changer de révision Git.
   de `main` (`9d41762d`), prévoyez un arrêt. Terminez les travaux en cours et
   vérifiez une sauvegarde cohérente de PostgreSQL, du volume de données, des
   fichiers sur disque séparé et des clés. Conservez les images et la configuration
-  d’origine. Lancez `make stop` avec l’ancienne version et gardez les conteneurs
-  arrêtés. Passez aux nouvelles sources dans le même répertoire, puis lancez
-  `make update`. Conservez le projet Compose, `APP_ENV`, les paramètres PostgreSQL,
+  d’origine. Lancez `make update VERSION=<référence>` dans le même répertoire.
+  Le nouveau script demande confirmation avant d’arrêter les services Python actifs.
+  En cas de refus, les nouvelles sources restent sur disque. Le script n’arrête
+  aucun service et ne lance pas la migration. Reprenez avec `make update`.
+  Gardez les conteneurs arrêtés pendant la migration. Conservez le projet Compose,
+  `APP_ENV`, les paramètres PostgreSQL,
   la clé de chiffrement et les montages de `backend`. Si la migration échoue,
   consultez `artifacts/updates/` et relancez `make update` avec les mêmes sources.
   Pour revenir à Python, restaurez ensemble la base et les fichiers d’avant

@@ -113,9 +113,11 @@ and keeps the current Git revision.
 - **Python source installation**. For `0.3.1` and Python `main` (`9d41762d`),
   schedule an outage. Finish running jobs and verify a coordinated backup of
   PostgreSQL, the data volume, any separate file disk and keys. Keep the
-  original images and configuration. Run `make stop` with the previous version
-  and retain the stopped containers. Switch to the new sources in the same
-  directory and run `make update`. Keep the Compose project, `APP_ENV`, PostgreSQL
+  original images and configuration. Run `make update VERSION=<reference>` in
+  the same directory. The new updater asks before stopping active Python services.
+  Declining leaves the new sources on disk and skips shutdown and migration.
+  Resume with `make update`. Retain the stopped containers during migration.
+  Keep the Compose project, `APP_ENV`, PostgreSQL
   settings, encryption key and `backend` mounts. If migration fails, inspect
   `artifacts/updates/` and retry `make update` with the same sources. To roll back
   to Python, restore the pre-upgrade database and files together. Other historical

@@ -1,6 +1,44 @@
 #!/usr/bin/env bash
-# Sourced only by offline source updates. Never start the old application or
+# Sourced only by Python source upgrades. Never start the old application or
 # trust .env alone to identify its PostgreSQL database or file stores.
+python_confirm_stop() {
+    local services=$1 answer
+    shift
+    echo "Python to Rust migration requires downtime. Services not stopped: $services." >&2
+    echo 'Finish active work and verify backups of the database, data files and keys.' >&2
+    echo 'The new sources are already checked out. Declining leaves them in place.' >&2
+    printf 'Run make stop and continue the migration? [y/N] ' >&2
+    if ! IFS= read -r answer || [[ ! "${answer,,}" =~ ^(y|yes|o|oui)$ ]]; then
+        echo 'Update cancelled. No services were stopped. Python remains installed with the new sources on disk.' >&2
+        echo 'Run make update from this directory when ready to migrate.' >&2
+        return 2
+    fi
+    update_stage python-stop
+    update_journal_command verify-python-server preflight || return
+    update_journal_command stop-python-services python_stop_legacy || return
+    update_journal_command make-stop make stop || return
+    update_journal_command confirm-python-stop online_require_stopped "$@"
+}
+
+# The target Compose model hides backend behind the offline profile and
+# replaces code-executor with ide. Stop these before make stop reaches Postgres.
+python_stop_legacy() {
+    local ids id
+    local -a containers=()
+    ids=$("${base[@]}" ps --all --no-trunc --format json |
+        maintenance_json -sr '.[] | if type == "array" then .[] else . end |
+            select(.State != "exited" and
+                (.Service == "backend" or .Service == "code-executor" or .Service == "ssh-executor")) |
+            .ID') || return
+    while IFS= read -r id; do
+        [[ -n "$id" ]] || continue
+        [[ "$id" =~ ^[a-f0-9]{64}$ ]] || { echo 'Invalid Python service container ID.' >&2; return 2; }
+        source_installation "$id" || return
+        containers+=("$id")
+    done <<< "$ids"
+    if (( ${#containers[@]} )); then docker stop "${containers[@]}"; fi
+}
+
 python_identity() {
     local installed=$1 version revision owner
     version=$(docker cp "$installed:/opt/galaris-version" - | tar -xO) || return

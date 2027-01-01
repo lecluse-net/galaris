@@ -20,7 +20,10 @@ printf '%s\n' "$*" >> "$STANDALONE_TRACE"
 source "$TEST_ONLINE_DOCKER"
 case " $* " in
     *" ps --all --quiet back "*)
-        if [[ "$failure" != absent && "${TEST_PREVIOUS_SERVER:-}" != yes ]]; then echo rust-container; fi ;;
+        if [[ "$failure" != absent && "${TEST_PREVIOUS_SERVER:-}" != yes && -z "${TEST_PYTHON_SERVER:-}" ]]; then echo rust-container; fi ;;
+    *" cp "*":/opt/galaris-version "*|*" cp "*":/etc/passwd "*)
+        tar -c -C "$TMPDIR" "${2##*/}" ;;
+    *"compose "*" stop ") if [[ "$failure" == stop ]]; then echo 'Synthetic stop failure' >&2; exit 35; fi ;;
     *" ps --all --quiet backend "*)
         if [[ -n "${TEST_PYTHON_SERVER:-}" ]]; then printf '%064d\n' 8; fi ;;
     *" ps --all --quiet ide "*) if [[ ${TEST_OLD_IDE:-no} != yes ]]; then echo ide-container; fi ;;
@@ -152,18 +155,40 @@ if grep -q '^rm ssh-container$' "$STANDALONE_TRACE"; then exit 1; fi
 if failure=ssh_inventory run_update GIT_UPDATE=0; then echo 'SSH inventory failure ignored' >&2; exit 1; fi
 grep -q 'stage=build .*exit_code=34 command=ssh-build' "$site"/artifacts/updates/*.log
 if grep -Eq ' (stop|rm|up) ' "$STANDALONE_TRACE"; then exit 1; fi
-TEST_PYTHON_SERVER=yes TEST_APPLICATION_STATE=running refuse_selection GIT_UPDATE=0
+printf '0.3.1\n' > "$sandbox/galaris-version"
+printf 'app:x:102:103::/app:/bin/sh\n' > "$sandbox/passwd"
+export TMPDIR="$sandbox"
+TEST_PYTHON_SERVER=yes TEST_APPLICATION_STATE=running refuse_selection GIT_UPDATE=0 </dev/null
+grep -q 'No services were stopped' "$sandbox/output.log"
 grep -q 'make stop' "$sandbox/output.log"
-TEST_PYTHON_SERVER=yes TEST_APPLICATION_STATE=running TEST_FRONTEND_STATE=running refuse_selection GIT_UPDATE=0
+git -C "$seed" commit --allow-empty -qm 'Select new sources before asking for downtime'
+if TEST_PYTHON_SERVER=yes TEST_APPLICATION_STATE=running TEST_FRONTEND_STATE=running run_update VERSION=main <<< 'n'; then exit 1; fi
+test "$(git -C "$site" rev-parse HEAD)" = "$(git -C "$seed" rev-parse HEAD)"
+grep -q 'Run make update from this directory' "$sandbox/output.log"
+if grep -Eq '^stop | (stop|build|up|rm|start|exec)( |$)' "$STANDALONE_TRACE"; then exit 1; fi
 grep -q 'backend=running, frontend=running' "$sandbox/output.log"
 grep -q 'make stop' "$sandbox/output.log"
 if grep -q 'jq: error' "$sandbox/output.log"; then exit 1; fi
-TEST_PYTHON_SERVER=yes TEST_FRONTEND_STATE=running refuse_selection GIT_UPDATE=0
+TEST_PYTHON_SERVER=yes TEST_FRONTEND_STATE=running refuse_selection GIT_UPDATE=0 <<< ''
 grep -q 'frontend=running' "$sandbox/output.log"
 grep -q 'make stop' "$sandbox/output.log"
-TEST_PYTHON_SERVER=active-worker refuse_selection GIT_UPDATE=0
+TEST_PYTHON_SERVER=active-worker refuse_selection GIT_UPDATE=0 <<< 'no'
 grep -q 'code-executor=running' "$sandbox/output.log"
 grep -q 'make stop' "$sandbox/output.log"
+for failure in stop success; do
+    # This fixture ends at the missing Python storage layout after the build.
+    if TEST_PYTHON_SERVER=active-worker TEST_APPLICATION_STATE=running TEST_FRONTEND_STATE=running run_update <<< 'oui'; then exit 1; fi
+    grep -q '^stop 0*8 0*6$' "$STANDALONE_TRACE"
+    grep -q '^compose .* stop$' "$STANDALONE_TRACE"
+    if [[ "$failure" == stop ]]; then
+        grep -q 'Synthetic stop failure' "$sandbox/output.log"
+        if grep -q ' build$' "$STANDALONE_TRACE"; then exit 1; fi
+    else
+        awk '/ stop$/ { stopped=NR } / build$/ { built=NR } END { exit !(stopped && built > stopped) }' "$STANDALONE_TRACE"
+        grep -q 'stage=python-installation' "$sandbox/output.log"
+    fi
+done
+failure=''
 for layout in missing-front duplicate mixed; do
     TEST_PYTHON_SERVER=$layout refuse_selection GIT_UPDATE=0
     grep -Eq 'Mixed server installations|Expected one stopped Python backend and frontend' "$sandbox/output.log"
