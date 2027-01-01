@@ -50,7 +50,7 @@ pub(super) async fn prepare(
         return Box::pin(turn.reject_preparation(tx, key, chain, call, binding, error)).await;
     }
     let probe = admitted?;
-    if matches!(probe, Probe::Command(_)) {
+    if probe.external_effect() {
         crate::app::orchestration::work::inference::tool_effects::reserve_external(tx, claim, *lease_token, &call, &binding)
             .await?;
     } else if matches!(probe, Probe::Browser(_)) {
@@ -124,7 +124,7 @@ impl Pending {
         }
         let (result, mut rejected) = match result {
             Outcome::Completed(value) => (value, false),
-            Outcome::Rejected(message) if matches!(now, Probe::Search(_) | Probe::File(_) | Probe::Observation(_)) => (message, true),
+            Outcome::Rejected(message) if matches!(now, Probe::Search(_) | Probe::File(_) | Probe::Observation(_) | Probe::Mcp(..)) => (message, true),
             _ => return Err(DENIED),
         };
         if !rejected && matches!(now, Probe::Observation(_) | Probe::Copy(_)) {
@@ -159,7 +159,7 @@ impl Pending {
             Probe::File(plan) => Some(plan.signature),
             _ => None,
         };
-        if matches!(now, Probe::Command(_)) {
+        if now.external_effect() {
             let Context::Work { claim, .. } = &turn.context else {
                 return Err(DENIED);
             };

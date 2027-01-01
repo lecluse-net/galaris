@@ -20,6 +20,7 @@ pub(crate) enum Operation {
 }
 
 impl Operation {
+    pub(crate) const MCP: [Self; 2] = [Self::List, Self::Call];
     pub(crate) const ALL: [Self; 3] = [Self::Rest, Self::List, Self::Call];
     pub(crate) fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|op| op.name() == name)

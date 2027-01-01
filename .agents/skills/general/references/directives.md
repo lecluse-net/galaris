@@ -94,6 +94,7 @@ Le [découpage initial](../../../../_bmad-output/decisions/0355-backend-module-b
 | Réf. | Dates | Statut | Consigne |
 |---|---|---|---|
 | R034 | 04/12 | Adaptée | Le serveur est en Rust. Préserver les contrats du front ou adapter ensemble les consommateurs concernés lors d’une évolution approuvée. |
+| R207 | 01/01/2027 | Active | Organiser les tests Rust par module. Éviter la compilation optimisée du binaire de tests pour réduire le délai avant l’exécution des scénarios ciblés. |
 | R173 | 31/12/2026 | Active | Côté serveur et interface, `core` se construit, démarre et fonctionne sans `app` ni `bridge`. Garder la composition applicative hors de `core`. |
 | R174 | 31/12/2026 | Active | Éliminer les cycles directs et indirects entre modules, toutes couches confondues, côté serveur et interface. Les dépendances partagées restent possibles. |
 | R161 | 30/12/2026 · 31/12/2026 | Adaptée | Dans `back/{core,app,bridge,plugins}/`, viser un module et une crate bibliothèque Rust par sous-répertoire direct, modules internes compris. Appliquer à App le modèle de Core. Résoudre les cycles, tests compris, pour sortir du regroupement provisoire dans le serveur. |
@@ -221,6 +222,7 @@ décrit les contrats des services. Pour les capacités de Process, voir [R194](#
 | R193 | 01/01/2027 | Active | Un signal distinct demande le rafraîchissement du catalogue d’un service dont les outils changent, même à disponibilité inchangée. |
 | R200 | 01/01/2027 | Active | Garder Goal, Skill, Lab et Calendar indépendants. Messenger reçoit les demandes d’approbation par événement, choisit le canal autorisé et compose le message. Tester MCP par demande avec réponse, indépendamment du rafraîchissement. Éliminer les cycles Services–Connection pour séparer leurs crates. |
 | R063 | 28/11 · 23/12 | Active | Réduire les champs obligatoires, tolérer les approximations non ambiguës et ignorer les arguments sans effet. Préserver cible, révision, accord et effet demandé. Expliquer les erreurs réelles au modèle. |
+| R206 | 01/01/2027 | Active | Dans Work, rendre visibles et utilisables les outils MCP externes des connexions actives autorisées de l’agent. Leur absence du catalogue empêchait leur découverte et leur appel. Respecter les permissions et approbations de chaque outil. |
 | R064 | 23/12 · 24/12 | Active | Utiliser les capacités de `file_share` pour chaque ressource, sans déduire les droits du fournisseur, du schéma ou du pilote. |
 | R065 | 22/12 | Active | Pour les ressources internes, conserver les URI canoniques dans les contenus produits. Éviter les URL du serveur et les chemins locaux. Ne pas réécrire les URI externes opaques. |
 | R066 | 25/11 | Active | Utiliser le `service_code` exact pour la sélection explicite par l’agent. Résoudre le compte autorisé et le conserver entre accord et exécution. |

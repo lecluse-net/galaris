@@ -51,6 +51,9 @@ impl WorkTools {
         let call = self.physical_call(&mut tx, id, definition, input).await?;
         let mut binding = definition.for_call(&call.arguments).binding;
         binding.bind_contact_account(&mut tx, &call).await?;
+        Box::pin(crate::app::mcp::native::probe::bind_mcp(
+            &mut tx, &context, Some(key), &mut binding, &call,
+        )).await?;
         let mut approval_id = None;
         let mut reviewed = None;
         if binding.ask && (is_peer(&call) || call.tool_name == caps::WORK_RUN.name) {

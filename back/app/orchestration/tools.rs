@@ -481,6 +481,7 @@ impl Turn {
             chain.journal.prepare(call.clone()).map_err(|_| invalid())?;
             let mut binding = definition.for_call(&call.arguments).binding;
             binding.bind_contact_account(tx, &call).await?;
+            Box::pin(native::probe::bind_mcp(tx, &self.context, encryption, &mut binding, &call)).await?;
             batch.queued.push_back((call, binding));
         }
         // Validate the entire assistant turn before admitting the first

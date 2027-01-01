@@ -5,6 +5,41 @@ use serde_json::json;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
+pub(super) fn mcp(name: &str) -> Option<connected::Operation> {
+    connected::Operation::MCP.into_iter().find(|op| op.name() == name)
+}
+
+// Resolve the selected account before choosing direct dispatch or approval.
+pub(crate) async fn bind_mcp(
+    tx: &mut Tx<'_>, context: &Context, key: Option<&Encryption>,
+    binding: &mut Binding, call: &EffectCall,
+) -> Result<(), InferenceError> {
+    if let Some(op) = mcp(&call.tool_name) {
+        let plan = mcp_plan(tx, context, key.ok_or(InferenceError::Forbidden)?, binding, call, op).await?;
+        binding.bind_connected(&plan);
+    }
+    Ok(())
+}
+
+async fn mcp_plan(
+    tx: &mut Tx<'_>, context: &Context, key: &Encryption,
+    binding: &Binding, call: &EffectCall, op: connected::Operation,
+) -> Result<connected::Plan, InferenceError> {
+    let access = context.lock(tx).await?;
+    access.work_owner()?;
+    let policy = if op == connected::Operation::List { EffectPolicy::Read } else { EffectPolicy::NonIdempotent };
+    if access.general()? != (binding.agent, binding.run) || binding.name != call.tool_name
+        || call.policy != policy
+    {
+        return Err(InferenceError::Forbidden);
+    }
+    let plan = Box::pin(connected::Plan::prepare(
+        tx, key, binding.agent, op, &Value::Object(call.arguments.clone()),
+    )).await?;
+    access.check_lease(tx).await?;
+    Ok(plan)
+}
+
 pub(crate) fn overwrite(call: &EffectCall, binding: &Binding) -> bool {
     binding.ask && call.tool_name == "file_copy"
         && call.arguments.get("overwrite") == Some(&Value::Bool(true))
@@ -17,6 +52,7 @@ pub(crate) fn required(call: &EffectCall, binding: &Binding) -> bool {
         || overwrite(call, binding)
         || call.tool_name == "console_status"
         || native::console::direct(binding)
+        || (!binding.ask && mcp(&call.tool_name).is_some())
         || native::search::direct(binding)
         || native::browser::direct(binding)
         || native::browser::needs_observation(binding)
@@ -32,6 +68,7 @@ pub(crate) async fn mounted_file(
 }
 
 pub(crate) enum Probe {
+    Mcp(connected::Operation, Box<connected::Plan>, Box<Context>),
     Copy(Box<crate::app::file_share::tools::Change>),
     File(Box<crate::app::file_share::tools::Plan>),
     Attachment(Box<crate::app::file_share::archive_read::Plan>),
@@ -43,6 +80,10 @@ pub(crate) enum Probe {
 }
 
 impl Probe {
+    pub(crate) fn external_effect(&self) -> bool {
+        matches!(self, Self::Command(_) | Self::Mcp(connected::Operation::Call, ..))
+    }
+
     pub(crate) async fn admit(
         tx: &mut Tx<'_>,
         context: &Context,
@@ -50,6 +91,13 @@ impl Probe {
         call: &EffectCall,
         key: &Encryption,
     ) -> Result<Self, InferenceError> {
+        if !binding.ask && let Some(op) = mcp(&call.tool_name) {
+            let plan = mcp_plan(tx, context, key, binding, call, op).await?;
+            let mut current = binding.clone();
+            current.bind_connected(&plan);
+            if current != *binding { return Err(InferenceError::Forbidden); }
+            return Ok(Self::Mcp(op, Box::new(plan), Box::new(context.clone())));
+        }
         if overwrite(call, binding) {
             let proposal = Box::pin(native::approval::proposal(tx, context, binding, call)).await?;
             let plan = Box::pin(proposal.copy_plan(tx, key)).await?;
@@ -95,7 +143,7 @@ impl Probe {
             Self::File(plan) => json!(plan.signature),
             Self::Console(probe) => json!(probe.binding),
             // Re-admission verifies the full account digest in Binding.
-            Self::Command(_) => Value::Null,
+            Self::Command(_) | Self::Mcp(..) => Value::Null,
             // Locale, language and timeout affect rendering, not access to a
             // result obtained under this grant. Only pin the actual service.
             Self::Search(plan) => plan.snapshot()["endpoint"].clone(),
@@ -110,6 +158,20 @@ impl Probe {
         shutdown: &CancellationToken,
     ) -> Result<Outcome, InferenceError> {
         let value = match self {
+            Self::Mcp(op, plan, context) => {
+                let mut started = false;
+                let value = Box::pin(plan.execute(pool, key, &mut started, async |tx| {
+                    let access = context.lock(tx).await?;
+                    access.general()?;
+                    access.work_owner()?;
+                    access.check_lease(tx).await
+                })).await?;
+                return Ok(if op.failed(&value) {
+                    Outcome::Rejected(value)
+                } else {
+                    Outcome::Completed(value)
+                });
+            }
             Self::Copy(plan) => plan.observe_copy().await,
             Self::File(plan) => return match Box::pin(plan.execute()).await {
                 Ok(value) => Ok(Outcome::Completed(Value::String(value.to_string()))),

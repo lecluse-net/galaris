@@ -2302,6 +2302,17 @@ pub(crate) async fn verify_receipt_with_key(
     result: &Value,
     encryption: Option<&Encryption>,
 ) -> Result<(), InferenceError> {
+    if !binding.ask && probe::mcp(&call.tool_name).is_some() {
+        let key = encryption.ok_or(InferenceError::Forbidden)?;
+        let plan = Box::pin(probe::Probe::admit(tx, context, binding, call, key)).await?;
+        if plan.external_effect() {
+            let (claim, _) = context.work()?;
+            crate::app::orchestration::work::inference::tool_effects::verify(
+                tx, claim, call, binding, result,
+            ).await?;
+        }
+        return Ok(());
+    }
     if binding.name == caps::console::STATUS.name
         && matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded)
     {
@@ -3279,7 +3290,12 @@ async fn dispatch_admitted(
                 catalogue(tx, context).await?
             };
             let mut entries = Vec::new();
-            let connected = if let Context::Deep { key: Some(key), .. } = context
+            let connection_key = match context {
+                Context::Deep { key, .. } => key.as_ref(),
+                Context::Work { .. } => encryption,
+                _ => None,
+            };
+            let connected = if let Some(key) = connection_key
                 && definitions.iter().any(|d| connected::Operation::from_name(&d.name).is_some())
             {
                 Some(Box::pin(connected::Catalogue::load(tx, key, binding.agent)).await?)

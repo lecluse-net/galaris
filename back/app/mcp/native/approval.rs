@@ -122,7 +122,7 @@ pub(super) async fn list_catalogue(
         if approvals && let Context::Deep { requester, key: Some(_), .. } = context {
             add_account_tools(tx, context, &access, key, &mut list).await?;
             if let Some(key) = key {
-                add_connected(tx, key, access.identity, &mut list).await?;
+                add_connected(tx, key, access.identity, connected::Operation::ALL, &mut list).await?;
             }
             add_directory(tx,access.identity.0,access.identity.1,&mut list).await?;
             add_file_creation(tx,access.identity.0,access.identity.1,&mut list).await?;
@@ -138,6 +138,7 @@ async fn add_connected(
     tx: &mut Tx<'_>,
     key: &Encryption,
     (agent, run): (i32, Uuid),
+    operations: impl IntoIterator<Item = connected::Operation>,
     list: &mut Vec<Definition>,
 ) -> Result<(), InferenceError> {
     let catalogue = match Box::pin(connected::Catalogue::load(tx, key, agent)).await {
@@ -145,7 +146,7 @@ async fn add_connected(
         Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => return Ok(()),
         Err(error) => return Err(error),
     };
-    for op in connected::Operation::ALL {
+    for op in operations {
         let targets = catalogue.targets(op);
         if targets.is_empty() { continue; }
         let encoded = serde_json::to_vec(targets).map_err(|_| InferenceError::Storage)?;
@@ -358,6 +359,9 @@ async fn add_approvals(
         }
         return Ok(());
     }
+    if let Some(key) = key && access.work_owner().is_ok() {
+        add_connected(tx, key, access.identity, connected::Operation::MCP, list).await?;
+    }
     if key.is_some() {
         for tool in caps::browser::approvals() {
             if list.iter().any(|d| d.name == tool.name) || !access.allows(Tool::Browser(tool)) {
@@ -514,7 +518,7 @@ pub(crate) fn work_proposal(
             != (browser::needs_observation(binding) || skill_path.is_some() || read.administration().is_some()
                 || matches!(
                     read,
-                    approval::Action::Console(_) | approval::Action::Inspect(_) | approval::Action::Service(_) | approval::Action::MailProcess | approval::Action::MailChange(_)
+                    approval::Action::Connected(connected::Operation::Call) | approval::Action::Console(_) | approval::Action::Inspect(_) | approval::Action::Service(_) | approval::Action::MailProcess | approval::Action::MailChange(_)
                 ))
         || binding.contacts.is_some()
         || binding.management.is_some()
@@ -528,7 +532,7 @@ pub(crate) fn work_proposal(
                     op.effect()
                 } else if read == approval::Action::Service(caps::ServiceChange::AnalysisCancel) || read==approval::Action::MailProcess {
                     EffectPolicy::Idempotent
-                } else if matches!(read, approval::Action::Browser(_) | approval::Action::Service(_) | approval::Action::MailChange(_)) {
+                } else if matches!(read, approval::Action::Connected(connected::Operation::Call) | approval::Action::Browser(_) | approval::Action::Service(_) | approval::Action::MailChange(_)) {
                     EffectPolicy::NonIdempotent
                 } else if let approval::Action::Inspect(op) = read {
                     Tool::Inspect(op).policy()
@@ -544,7 +548,10 @@ pub(crate) fn work_proposal(
         return Err(InferenceError::Forbidden);
     }
     let input = Value::Object(call.arguments.clone());
-    let arguments = if matches!(read,approval::Action::MailProcess|approval::Action::MailChange(_)){
+    let arguments = if let approval::Action::Connected(op) = read {
+        if op != connected::Operation::Call { return Err(InferenceError::Forbidden); }
+        DirectoryApprovalInput::Connected(op, input, binding.context_hash.ok_or(InferenceError::Forbidden)?)
+    } else if matches!(read,approval::Action::MailProcess|approval::Action::MailChange(_)){
         let mail=binding.mail.as_deref().ok_or(InferenceError::Forbidden)?;
         if binding.connection!=Some(mail.account) || binding.service!=Some(mail.service) ||
             !mail.matches(&input)||mail.operation().tool().name!=binding.name{return Err(InferenceError::Forbidden)}
@@ -637,7 +644,10 @@ pub(super) async fn proposal(
         binding,
         call,
     )?;
-    if let DirectoryApprovalInput::Mail(mail)=&proposal.arguments{
+    if let DirectoryApprovalInput::Connected(..) = &proposal.arguments {
+        access.general()?;
+        active.owner()?;
+    } else if let DirectoryApprovalInput::Mail(mail)=&proposal.arguments{
         active.owner()?;
         let permit=mail.operation().admit(tx,claim.agent_id).await?;
         if binding.context_hash!=Some(permit.binding(tx).await?.2) || permit.select(&mail.selector())?.id!=mail.account{
@@ -795,6 +805,11 @@ async fn still_requires_approval(
 ) -> Result<bool, InferenceError> {
     let (agent, service, connection) = (action.agent_id, action.service_id, action.connection_id);
     let name = action.capability_name.as_str();
+    if name == connected::Operation::Call.name() {
+        // The local tool name is sealed with the arguments. Dispatch rechecks
+        // its exact policy and account after the decision.
+        return Ok(true);
+    }
     if let Some(op)=mail_tools::Read::ALL.into_iter().find(|op|name==op.tool().name){
         let current=caps::policy(tx,service,connection,op.tool().capability()).await;
         return match current{

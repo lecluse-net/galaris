@@ -27,6 +27,8 @@ mod search_approval;
 mod search;
 #[path = "native_tools/review.rs"]
 mod review;
+#[path = "native_tools/external_mcp.rs"]
+mod external_mcp;
 
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]

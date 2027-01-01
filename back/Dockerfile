@@ -156,9 +156,8 @@ ENV GALARIS_TEST_CLAUDE_CLI=/usr/local/bin/claude
 COPY --from=skills_source . /opt/galaris/skills
 COPY --from=service_catalog_source . /opt/galaris/service-catalog
 COPY --from=bpmn-schemas /opt/galaris-bpmn/ /opt/galaris-bpmn/
-COPY tests/build-rust-tests.sh ./
-RUN --network=none --mount=type=cache,id=galaris-${SERVER_PROFILE}-${TARGETARCH},target=/build/local-cache,sharing=locked \
-    bash ./build-rust-tests.sh release
+# Share the incremental test harness with quick-tests. The server CLI keeps its own profile.
+COPY --from=quick-unit /build/rust-tests /build/rust-tests
 COPY tests/rust-suites.sh ./
 CMD ["bash", "-eo", "pipefail", "-c", "source ./rust-suites.sh; check_ignored_inventory; test_batch; test_batch ::official_cli_ --ignored --test-threads=1"]
 

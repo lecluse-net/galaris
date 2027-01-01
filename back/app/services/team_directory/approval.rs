@@ -464,7 +464,9 @@ impl DirectoryApprovalProposal {
         ) && matches!(context, ApprovalContext::Deep(_)))
             || (matches!(self.read(),Action::MailProcess|Action::MailChange(_)) && matches!(context,ApprovalContext::Deep(_)))
             || (self.read()==Action::CreateFile && matches!(context,ApprovalContext::Principal { .. }))
-            || (matches!(self.read(), Action::Connected(_)) && !matches!(context, ApprovalContext::Deep(_)))
+            || (matches!(self.read(), Action::Connected(_)) && !matches!(context, ApprovalContext::Deep(_))
+                && !(matches!(context, ApprovalContext::Work { .. })
+                    && matches!(self.read(), Action::Connected(crate::app::services::external_mcp::deep::Operation::Call))))
             || (matches!(self.read(), Action::Browser(_))
                 && !matches!(context, ApprovalContext::Work { .. }))
             || (matches!(self.read(), Action::Console(_) | Action::SearchWeb) && matches!(context, ApprovalContext::Principal { .. }))
@@ -701,11 +703,15 @@ async fn snapshot_for(
             label:"Mail".to_owned(),tool:json!({"config":mail.configuration,"receipt":mail.receipt}),params:Default::default()
         }
     } else if let DirectoryApprovalInput::Connected(op, args, expected) = &proposal.arguments {
-        let ApprovalContext::Deep(deep) = proposal.context else { return Err(InferenceError::Forbidden); };
+        let requester = match proposal.context {
+            ApprovalContext::Deep(deep) => deep.requester_user_id,
+            ApprovalContext::Work { requester_user_id, .. } => requester_user_id,
+            _ => return Err(InferenceError::Forbidden),
+        };
         let plan = Box::pin(crate::app::services::external_mcp::deep::Plan::prepare(
             db, encryption, proposal.agent_id, *op, args,
         )).await?;
-        if deep.requester_user_id != owner.user_id || !plan.ask || scope != plan.scope || *expected != plan.stamp {
+        if requester != owner.user_id || !plan.ask || scope != plan.scope || *expected != plan.stamp {
             return Err(InferenceError::Forbidden);
         }
         configuration::AgentConfiguration {
