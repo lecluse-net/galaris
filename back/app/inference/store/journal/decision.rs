@@ -117,9 +117,9 @@ impl InferenceStore {
                 Some(agent),
             )
             .await?;
-        } else if let Some((agent,role,room)) = preview_binding.question_scope() {
+        } else if let Some((agent,role,room,external)) = preview_binding.question_scope() {
             let user=original_authority.requester_user_id.ok_or(StoreError::Conflict("Missing requester"))?;
-            crate::app::inference::decision_router::authorize_question(transaction,agent,user,role,room)
+            crate::app::inference::decision_router::authorize_question(transaction,agent,user,role,room,external)
                 .await.map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
         } else if let Some((agent, role)) = preview_binding.memory_scope() {
             crate::app::memory::deduplication::authorize_call(
@@ -503,7 +503,7 @@ fn decision_scope(
             (None, None, Some(agent))
         }
         InferenceOrigin::Standalone if binding.question_scope().is_some() => {
-            let (agent,_,_)=binding.question_scope().ok_or_else(invalid)?;
+            let (agent,_,_,_)=binding.question_scope().ok_or_else(invalid)?;
             if !crate::app::inference::decision_router::owns_question(operation.id,&original,&authority)
                 || request["agent_id"].as_i64()!=Some(i64::from(agent)) {return Err(invalid())}
             (None,None,Some(agent))

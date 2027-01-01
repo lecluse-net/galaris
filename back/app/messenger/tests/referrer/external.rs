@@ -423,6 +423,7 @@ pub(super) async fn reply(
     room: &str,
     child: Uuid,
     base: &str,
+    implicit:bool,
 ) -> Result<(), Error> {
     tokio::time::timeout(Duration::from_secs(10), async {
         while !sqlx::query_scalar::<_, bool>(
@@ -538,7 +539,11 @@ pub(super) async fn reply(
             .bind(room).execute(&mut *tx).await?;
         assert_eq!(queued.rows_affected(), 1);
     }
-    let message = record(&mut tx, scope, true).await?;
+    let message = if implicit {
+        let mut event=observation(true);
+        event.reply_to=None;
+        push::record(&mut tx,scope,event,None).await?
+    } else {record(&mut tx, scope, true).await?};
     for _ in 0..2 {
         assert_eq!(
             request_external(&mut tx, scope, message).await?,

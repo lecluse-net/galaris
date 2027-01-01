@@ -266,11 +266,16 @@ pub(crate) async fn verify(
     ok.then_some(()).ok_or(DENIED)
 }
 
+pub(crate) enum Sender<'a> {
+    Chat(&'a Actor),
+    External { user: i32, message: Uuid },
+}
+
 pub(crate) static DECIDE: Request<
     for<'a> fn(
         (
             &'a AppState,
-            &'a Actor,
+            Sender<'a>,
             i32,
             Uuid,
             String,
@@ -281,9 +286,9 @@ pub(crate) static DECIDE: Request<
 
 #[derive(sqlx::FromRow, Debug, PartialEq)]
 pub(crate) struct Candidate {
-    id: Uuid,
-    prompt: Uuid,
-    reference: String,
+    pub(super) id: Uuid,
+    pub(super) prompt: Uuid,
+    pub(super) reference: String,
     kind: String,
     body: String,
     options: Value,
@@ -443,6 +448,27 @@ pub(crate) async fn classify(
             return Ok(Routing::Selected(rows.remove(0), option));
         }
     }
+    decide(
+        state,
+        Sender::Chat(actor),
+        target.agent_id,
+        room,
+        text,
+        has_files,
+        rows,
+    )
+    .await
+}
+
+pub(super) async fn decide(
+    state: &AppState,
+    sender: Sender<'_>,
+    agent: i32,
+    room: Uuid,
+    text: &str,
+    has_files: bool,
+    mut rows: Vec<Candidate>,
+) -> Result<Routing, sqlx::Error> {
     let (criteria, keys) = criteria(&rows);
     let questions:DecisionQuestions=serde_json::from_value(json!({"reply":{
         "instructions":"Identify the question answered by the incoming message and, for a choice, its exact option. Choose none if uncertain.",
@@ -451,7 +477,7 @@ pub(crate) async fn classify(
     let prompt =
         json!({"incoming_message":model_text(text),"has_attachments":has_files}).to_string();
     let result = DECIDE
-        .emit((state, actor, target.agent_id, room, prompt, questions))
+        .emit((state, sender, agent, room, prompt, questions))
         .await;
     let decision = match result {
         Ok(Ok(Some(result))) => result,

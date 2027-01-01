@@ -76,7 +76,10 @@ et l’exécution. Les événements relient les modules dans les deux sens.
    utilisent le même événement de demande. Messenger adapte la présentation au
    canal. En conversation externe privée, une réponse citée doit provenir du
    compte et du destinataire associés à la question. Un choix numéroté permet
-   de répondre sur les canaux textuels.
+   de répondre sur les canaux textuels. Sans citation, Messenger enregistre le
+   message avant de solliciter une décision, puis vérifie que la question et
+   le destinataire restent valides. Une réponse ambiguë ou indépendante suit
+   le circuit conversationnel ordinaire.
 7. Pour Claude embarqué, la suspension clôt le callback après validation de
    la transaction. La nouvelle session retrouve les appels vérifiés et leur
    résultat dans son historique, y compris la réponse à la question.

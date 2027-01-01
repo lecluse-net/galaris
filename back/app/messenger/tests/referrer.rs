@@ -118,16 +118,33 @@ async fn postgres_goal_referrer_waits_reminds_and_resumes_once()
         (true, env!("ROOM_PROTOCOL")),
         (true, "one_bot"),
     ] {
-        let exercise = exercise_referrer(pool.clone(), delegated, platform);
+        let exercise = exercise_referrer(pool.clone(), delegated, platform,false);
         with_catalog_slot(&pool, "anthropic-api", exercise).await?;
     }
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
+async fn postgres_ask_question_matches_unquoted_matrix_answer()->Result<(),Box<dyn std::error::Error>>{
+    crate::subscribe_response_events();
+    crate::core::tls::install_default();
+    let pool=PgPoolOptions::new().max_connections(12).connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
+    with_catalog_slot(&pool,"anthropic-api",exercise_referrer(pool.clone(),true,"matrix",true)).await
+}
+
+async fn decision(Json(request):Json<Value>)->Json<Value>{
+    assert!(request["questions"]["reply"]["criteria"]["0"].as_str().unwrap().contains("Which option?"));
+    let answer=if request["state"].as_str().unwrap().contains("Option Amber"){"0"}else{"none"};
+    Json(json!({"model":"fixture-decision","id":"fixture",
+        "answers":{"reply":{"choice":answer}},"usage":{"input_tokens":8,"output_tokens":2}}))
 }
 
 async fn exercise_referrer(
     pool: PgPool,
     delegated: bool,
     platform: &'static str,
+    implicit:bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (owner, token) = user(&pool, &["GOAL_EDIT", "CHAT_ACCESS", "CHAT_SEND"]).await;
     let (reviewer, answer_token) = if delegated {
@@ -161,6 +178,7 @@ async fn exercise_referrer(
         .layer(axum::Extension(Arc::new(AtomicUsize::new(0))))
         .route("/v1/chat/completions", post(provider))
         .route("/v1/messages", post(execution))
+        .route("/v1/systemone",post(decision))
         .route(
             "/v1/messages/count_tokens",
             post(embedded_anthropic::fixture::count_tokens),
@@ -278,7 +296,17 @@ async fn exercise_referrer(
  }).await;
     let (work, child, room) = pending.expect("missing private Goal question");
     if let Some(channel) = channel {
-        external::reply(&pool, channel, &room, child, &base).await?;
+        if implicit {
+            sqlx::query(r#"WITH p AS (
+                INSERT INTO llm_providers(name,provider_type,base_url,api_key)
+                VALUES(gen_random_uuid()::text,'decision',$1,'synthetic-decision-key') RETURNING id
+            ), m AS (
+                INSERT INTO llms(llm_provider_id,code,llm_name,label,primary_capability,service_capabilities)
+                SELECT id,gen_random_uuid()::text,'fixture-decision','Synthetic decision','decision','["decision"]' FROM p RETURNING id
+            ) UPDATE llm_profiles SET decision_llm_id=m.id FROM m WHERE llm_profiles.id=(SELECT profile_id FROM agents WHERE id=$2)"#)
+                .bind(format!("{homeserver}/v1")).bind(agent).execute(&pool).await?;
+        }
+        external::reply(&pool, channel, &room, child, &base,implicit).await?;
     } else {
         let (title, body): (String, String) = sqlx::query_as(
             "SELECT title,body FROM messenger_interactions WHERE room_id=$1 AND kind='goal_referrer_question'"

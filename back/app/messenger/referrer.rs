@@ -43,6 +43,8 @@ pub(crate) struct Route {
 }
 
 mod work_question;
+mod implicit;
+pub(crate) use implicit::authorize_implicit;
 impl Route {
     fn channel(&self) -> Channel {
         Channel {
@@ -158,14 +160,15 @@ impl Route {
               AND m.direction='inbound' AND m.status='received' AND m.user_id=i.user_id
               AND p.connection_id=i.connection_id AND p.service_id=i.service_id AND p.user_id=i.user_id
               AND p.platform=m.platform AND p.direction='outbound' AND p.status IN ('sent','delivered','read') AND p.deleted_at IS NULL
-              AND p.messenger_room_id=m.messenger_room_id AND p.remote_message_id=m.reply_to
+              AND p.messenger_room_id=m.messenger_room_id AND (p.remote_message_id=m.reply_to OR
+                (m.reply_to IS NULL AND m.metadata->'native_goal_reply'=to_jsonb(i.id) AND p.id::text=i.prompt_message_id))
               AND p.metadata->'native_goal_question'=to_jsonb(i.id)
             RETURNING m.text")
             .bind(id).bind(message).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)
     }
 }
 
-/// Reserve only explicit replies. Replayed events and late replies to a closed
+/// Prefer explicit replies. Replayed events and late replies to a closed
 /// question must not also start a conversation round.
 pub(crate) async fn capture(
     tx: &mut Tx<'_>,
@@ -183,7 +186,7 @@ pub(crate) async fn capture(
            AND (p.metadata->'native_goal_question'=to_jsonb(i.id)
              OR p.metadata#>'{rust_external_delivery/v1,delivery_id}'=i.metadata->(m.platform||'_delivery'))
          WHERE m.id=$1 AND m.direction='inbound' FOR NO KEY UPDATE OF i")
-        .bind(input.id()).bind(channel.agent_id).fetch_optional(&mut **tx).await? else {return Ok(false)};
+        .bind(input.id()).bind(channel.agent_id).fetch_optional(&mut **tx).await? else {return implicit::enqueue(tx,channel,input).await};
     if input.status() != InputStatus::Received {
         return Ok(true);
     }
@@ -214,9 +217,9 @@ pub(crate) async fn capture(
 
 pub(crate) async fn serve<H: Handler>(state: AppState) {
     #[cfg(not(room_polling))]
-    Queue::Delivery.run::<H>(&state).await;
+    tokio::join!(implicit::serve(&state),Queue::Delivery.run::<H>(&state));
     #[cfg(room_polling)]
-    tokio::join!(Queue::Poll.run::<H>(&state), Queue::Delivery.run::<H>(&state));
+    tokio::join!(implicit::serve(&state),Queue::Poll.run::<H>(&state), Queue::Delivery.run::<H>(&state));
 }
 
 #[derive(Clone, Copy, Debug)]

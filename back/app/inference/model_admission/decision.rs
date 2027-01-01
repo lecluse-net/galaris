@@ -78,7 +78,7 @@ enum DecisionUsage {
     ContactOwner {
         agent_id: i32,
     },
-    QuestionReply { agent_id:i32, role_id:Option<i32>, room:Uuid },
+    QuestionReply { agent_id:i32, role_id:Option<i32>, room:Uuid, #[serde(default,skip_serializing_if="Option::is_none")] external:Option<Uuid> },
     MemoryDuplicate {
         agent_id: i32,
         role_id: Option<i32>,
@@ -180,10 +180,10 @@ impl DecisionProfileBinding {
         check_requester(db, requester, true).await
     }
 
-    pub(crate) fn question_scope(&self) -> Option<(i32, Option<i32>,Uuid)> {
-        if let DecisionUsage::QuestionReply {agent_id,role_id,room}=self.usage
+    pub(crate) fn question_scope(&self) -> Option<(i32, Option<i32>,Uuid,Option<Uuid>)> {
+        if let DecisionUsage::QuestionReply {agent_id,role_id,room,external}=self.usage
             && agent_id>0 && self.goal_agent_id.is_none() {
-            return Some((agent_id,role_id,room));
+            return Some((agent_id,role_id,room,external));
         }
         None
     }
@@ -608,13 +608,13 @@ pub(crate) async fn resolve_process_reply_in(
 
 pub(crate) async fn resolve_question_in(
     connection:&mut PgConnection,encryption:Option<&Encryption>,agent_id:i32,
-    role_id:Option<i32>,requester:i32,room:Uuid,
+    role_id:Option<i32>,requester:i32,room:Uuid,external:Option<Uuid>,
 ) -> Result<Option<DecisionProfileBinding>,InferenceError> {
     let Some(id)=effective_goal_profile_id(connection,agent_id,true).await.map_err(storage_error)?
         else {return Ok(None)};
     let profile=read_process_reply_profile(connection,id,true).await.map_err(storage_error)?.ok_or(CHANGED_PROFILE)?;
     Ok(bind_profile_in(connection,encryption,requester,profile,
-        DecisionUsage::QuestionReply{agent_id,role_id,room}).await?.map(|(binding,_)|binding))
+        DecisionUsage::QuestionReply{agent_id,role_id,room,external}).await?.map(|(binding,_)|binding))
 }
 
 pub(crate) async fn resolve_memory_duplicate_in(

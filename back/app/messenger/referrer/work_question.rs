@@ -145,7 +145,23 @@ pub(super) async fn answer(
         WHERE m.id=$1 ORDER BY l.position")
         .bind(message).fetch_all(&mut **tx).await.map_err(storage)?.into_iter()
         .map(|(room,file)|format!("chat://{}/{file}",encode_locator(&room))).collect::<Vec<_>>();
-    let option = questions::option_id(&options, &text);
+    let inferred: Option<String> = sqlx::query_scalar(
+        "SELECT metadata->>'question_option' FROM messenger_messages
+        WHERE id=$1 AND reply_to IS NULL AND metadata->'native_goal_reply'=to_jsonb($2::uuid)",
+    )
+    .bind(message)
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(storage)?
+    .flatten();
+    let option = inferred
+        .filter(|id| {
+            options
+                .as_array()
+                .is_some_and(|items| items.iter().any(|o| o["id"] == id.as_str()))
+        })
+        .or_else(|| questions::option_id(&options, &text));
     if (kind == "choice" && option.is_none())
         || (kind == "attachment" && files.is_empty())
         || (kind == "text" && text.trim().is_empty())
