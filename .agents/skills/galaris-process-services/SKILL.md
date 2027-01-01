@@ -20,9 +20,10 @@ section MCP du guide `docs/fr/dev/README.md` avant de changer l’exposition d�
 
 | Domaine | Responsabilité |
 |---|---|
-| `app.services` | Catalogue, sélection et règles d’exposition des outils |
+| `app.services` | Administration générique des services |
+| Module de chaque service | Déclaration et implémentation de ses outils, spécificités de ses connexions |
 | `app.mcp` | Contrats et serveur MCP Galaris |
-| `app.connection` | Configuration et secrets référencés des intégrations |
+| `app.connection` | Administration générique des connexions et de leurs secrets |
 | `app.file_share` | URI canoniques, providers et transferts streamés de ressources |
 | `app.process` | Définitions et exécutions de processus métier, progression, annulation et callbacks |
 | `bridge.n8n` | Traduction entre workflows n8n et contrats Galaris |
@@ -42,7 +43,7 @@ compte. Vérifier le schéma MCP monté, les consignes générées et les exempl
 La [référence de `rest_request`](../../../docs/fr/admin/service-administration.md#rest-request)
 décrit les encodages HTTP, le traitement des statuts et la correspondance avec Axios.
 
-Vérifier le catalogue natif dans `back/app/services/` et les connexions intégrées dans `mandatory.rs`. Le
+Suivre la [décision 0368](../../../_bmad-output/decisions/0368-module-dependencies.md). Chercher les outils dans le module du service concerné. Pendant la migration, vérifier aussi les déclarations restantes dans `back/app/services/` et les connexions intégrées dans `mandatory.rs`. Le
 [guide des Services](../../../docs/fr/admin/service-administration.md#services-intégrés-et-portées)
 décrit les connexions et leurs portées. Un préfixe MCP historique ou le module Rust
 ne détermine ni le Service ni la connexion à autoriser. Agenda, Contact, Documents et

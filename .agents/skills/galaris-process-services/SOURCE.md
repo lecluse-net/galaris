@@ -15,3 +15,6 @@ les attentes humaines et les boucles de l’éditeur.
 Le 26 décembre 2026, rattachement au référentiel des consignes, clarification
 des paramètres sans effet et des attentes humaines, retrait de la prescription
 automatique de nouveaux plafonds et délais.
+
+Le 1er janvier 2027, alignement sur la décision 0368 pour séparer les outils et
+les spécificités des connexions de leur administration générique.

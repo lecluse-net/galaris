@@ -40,6 +40,37 @@ pour transmettre la question au référent et recevoir sa réponse.
 Aucun lien direct entre Goal et Nextcloud n’est admis. Toute connaissance
 spécifique à Nextcloud appartient au bridge correspondant, côté serveur et interface.
 
+## Interactions humaines et décisions
+
+Cible adoptée le 1er janvier 2027 pour dissocier le dialogue humain, la décision
+et l’exécution. Les événements relient les modules dans les deux sens.
+
+1. Pour demander une précision, le modèle appelle un outil de questionnement
+   (nom envisagé `ask_question`). Cet outil publie la question et la forme
+   de réponse attendue. Orchestration assure son exécution comme pour les
+   autres outils. Le domaine qui requiert une autorisation publie directement
+   sa demande dans le même circuit.
+2. Messenger reçoit la demande, formate et envoie le message, puis publie
+   la mise en attente. Work suspend l’exécution concernée.
+3. Messenger utilise le même mécanisme de questionnement et de rapprochement
+   des réponses quel que soit le domaine demandeur. Il prend notamment en
+   charge le texte libre, les choix fermés présentés sous forme de boutons
+   (dont les autorisations) et les demandes de pièces jointes. Un clic
+   identifie la question et le choix. Pour déterminer à quelle question
+   répond un message entrant, le cas échéant, Messenger publie une demande
+   de décision avec le message, les références des pièces jointes, le contexte
+   des interactions en attente et la structure de réponse attendue.
+4. Le traitement de cet événement réutilise la capacité de décision à choix
+   fermés de `app.inference`. Le résultat est transmis par événement à
+   Messenger avec la référence de la demande initiale. Aucun module de
+   décision supplémentaire n’est prévu à ce stade.
+5. Si une réponse est identifiée, Messenger publie son contenu avec la référence
+   de l’interaction, en conservant le texte, le choix ou les références des
+   pièces jointes. Work reprend l’exécution correspondante avec cette réponse.
+   Un message indépendant suit le parcours conversationnel habituel.
+   Pour une autorisation, le domaine responsable vérifie les droits et applique
+   la décision humaine avant toute action. Le LLM ne confère aucun droit.
+
 ## Une crate par module Rust
 
 Les quatre répertoires `back/core/`, `back/app/`, `back/bridge/` et `back/plugins/`
@@ -54,6 +85,25 @@ Le manifeste `Cargo.toml` se trouve à la racine du module. Par exemple,
 Le regroupement historique dans `galaris-backend` est une étape de migration.
 Résoudre les cycles permet d’extraire les modules et de les compiler et tester
 séparément. Le serveur conserve un exécutable unique.
+
+### Process et premiers bridges au 1er janvier 2027
+
+`app.process` utilise Core, Agent, Share et Signals. Les adaptateurs
+s’abonnent aux demandes de Process lors de la composition du serveur.
+`bridge.n8n` dépend de Process pour les contrats du moteur externe.
+`bridge.nextcloud` ne dépend que de Core parmi les modules Galaris.
+
+Le serveur lie les trois bibliothèques en production. Le banc de tests du
+serveur conserve les scénarios qui assemblent plusieurs domaines, les
+abonnements et les fixtures partagées. Les tests autonomes s’exécutent
+également dans les crates concernées.
+
+Cargo résout les chemins locaux avant le lancement de `build.rs`. Pour une
+distribution qui omet un bridge déclaré comme découvert, la construction
+Docker retire sa déclaration et son entrée du verrou dans la seule copie de
+compilation. Les versions et sommes de contrôle des dépendances du registre
+restent verrouillées. Les capacités et les adaptations SQL sont toujours
+déterminées par le répertoire du bridge installé.
 
 ### Core au 31 décembre 2026
 
@@ -177,3 +227,164 @@ annuaire ne confère aucun droit. Pour les portraits générés depuis le naviga
 le serveur adapte Image au contrat de tentative défini par Agent. Agent garde
 les contrôles de droits et de version avant chaque admission et avant publication.
 Les appels au fournisseur restent postérieurs à la validation de la transaction.
+
+Le 31 décembre 2026, Agent, Dashboard et Share rejoignent Audio dans les
+modules App dotés de leur propre crate. Le serveur assemble dans
+`back/modules.rs` les contributions de ces trois modules et conserve le
+raccordement de l’assistant d’installation à Agent. Chaque module reste
+propriétaire de ses déclarations et ne dépend que de Core et de bibliothèques
+externes pour compiler.
+
+Le 31 décembre 2026, le serveur reprend dans `back/main.rs` l’assemblage
+du registre WebSocket. La suppression de `app.realtime` élimine son cycle
+avec `app.inference`. Inference émet les notifications des appels LLM dans
+la transaction du journal et fournit la règle qui vérifie les droits du
+destinataire au moment de la diffusion. `core.websocket` conserve le
+transport et applique les règles reçues au démarrage.
+
+Le 1er janvier 2027, Incident définit ses propres erreurs d’inspection et
+Services les traduit à la frontière des appels d’outils. Harnesses interroge
+le catalogue des modèles via le client HTTP de LLM. Ces deux changements
+suppriment les imports directs d’Inference dans Incident et Harnesses.
+Harnesses gère la liste des harnais et leur configuration. Il ne doit rien
+lancer ni piloter une exécution, y compris demander l’arrêt d’un travail en pause.
+La configuration des connexions appartient à Connection. L’objectif est que
+Connection puisse la gérer sans dépendre des domaines qui l’utilisent.
+
+## Administration générique des services et des connexions
+
+Le 1er janvier 2027, `app.services` et `app.connection` sont réservés respectivement
+à l’administration générique des services et des connexions. Chaque service possède
+son propre module. Il y définit et implémente ses outils ainsi que les paramètres
+et comportements propres à ses connexions. Par exemple, `app.image` porte
+`image_generate` et `app.multimedia` ses propres outils multimédias.
+
+Le 1er janvier 2027, les contrats communs et les catalogues Chat et Work
+rejoignent `app.tools`. La composition fournit les déclarations, les réglages
+des connexions et les compétences. Le cache reste indexé par agent et par
+destination. Une déclaration ne vaut jamais autorisation d’exécution.
+`app.messenger` possède les outils Mail et `app.rest` l’outil et le transport
+REST. Services sélectionne les comptes et vérifie les autorisations avant de
+confier au transport les paramètres et les fichiers autorisés.
+
+Les deux modules génériques ne dépendent pas des services concrets. Cette séparation
+évite de devoir les modifier à chaque ajout d’un outil ou d’un type de connexion.
+
+`app.services` et `app.connection` restent séparés. Une fusion reste possible
+si un besoin concret la rend nécessaire.
+
+### Disponibilité d’une connexion
+
+Le 1er janvier 2027, le changement de disponibilité d’une connexion existante
+est signalé aux domaines consommateurs. Après validation de la
+transaction, `app.connection` signale la connexion concernée et son nouvel état
+lors d’une activation ou d’une désactivation. Chaque abonné gère les conséquences
+pour son domaine.
+
+Créer une connexion, même active, supprimer une connexion, même active, ou
+conserver le même état ne produit aucun événement de disponibilité. Les actes
+d’administration des services restent également internes au module concerné.
+
+### Catalogue des outils d’un service
+
+Le 1er janvier 2027, un signal distinct permet de demander le rafraîchissement
+du catalogue d’outils du service concerné. Par exemple, un service distant peut
+proposer un nouvel outil alors que les connexions restent actives. Le signal
+identifie le service et ne nécessite aucune modification de ses connexions.
+
+## Autonomie de Process après admission
+
+Le 1er janvier 2027, Process cesse de consulter Calendar, Goal et Work
+pour confirmer l’origine d’une exécution déjà admise avant son envoi à n8n.
+Supprimer l’événement ou l’objectif, ou terminer le travail d’origine, ne
+révoque plus cette demande. Process conserve les références d’origine pour
+la traçabilité, contrôle ses propres droits et ressources et respecte les
+annulations explicites. Work reste consulté lors de l’admission et pour
+rattacher une nouvelle attente.
+
+## Événements de déclenchement
+
+Le 1er janvier 2027, Goal émet `goal.cycle_due` pour un cycle prêt à
+démarrer et Calendar émet `calendar.trigger_due` pour une échéance.
+Le serveur abonne les gestionnaires de lancement via `core.events`.
+Chaque abonné utilise la cible configurée pour demander à Process ou à
+l’orchestration de Work de créer l’exécution. Le lancement et son reçu
+sont enregistrés dans la même transaction. Une reprise retrouve la même
+exécution grâce à l’identifiant du cycle ou du déclencheur.
+
+Messenger émet `messenger.response_requested` pour les demandes de réponse
+internes et externes, y compris les reprises. Le serveur abonne Conversation
+avant la reprise du journal. Conversation prépare le tour et appelle la pile
+agentique. Messenger conserve le journal, les identités et les contrôles
+de canal. Les abonnés interviennent dans la transaction du message pour que
+le reçu et la demande de réponse restent cohérents.
+
+## Capacités du moteur de processus
+
+Le 1er janvier 2027, le moteur Process exprime les opérations externes par
+des demandes asynchrones typées. Le serveur abonne les domaines qui réalisent
+ces opérations. Messenger reçoit la question et confirme sa livraison.
+La réponse humaine reprend ensuite la tentative enregistrée. Conversation
+lit les messages et persiste le dossier. Document traite les données et les
+pièces jointes. Inference choisit la configuration du modèle et gère
+l’appel. Le bridge n8n assure les échanges avec le moteur distant.
+Le code s’exécute exclusivement dans le bac à sable indépendant.
+
+Dans `core.events`, une demande avec effet possède un répondant unique pour
+éviter de lancer deux opérations. Les notifications existantes conservent
+leurs abonnés multiples. Le résultat peut être un reçu de prise en charge.
+L’attente d’un humain ou d’un traitement long reste persistée et corrélée à
+l’exécution. Une réservation REST rend une opération consommable une fois,
+après validation de la transaction. En cas de perte du worker après envoi,
+le résultat reste incertain jusqu’à sa réconciliation.
+
+Les contrats de capacité et leurs erreurs appartiennent à Process. Work
+résout les liens des activités et Inference indique les appels encore en
+cours. File Share interprète les URI et ouvre les flux. Services traduit
+les commandes, établit les autorisations REST et compare les comptes
+avec le reçu au moment de l’envoi. Les abonnés renvoient des données
+au moteur. Le serveur assure leur branchement sans module intermédiaire.
+
+## Configuration, exécution et événements métier du 1er janvier 2027
+
+Orchestration porte les routes d’arrêt des travaux suspendus d’un agent et
+de demande de génération de compétence. Harnesses expose la configuration et
+la lecture des blocages. Le serveur lui fournit la disponibilité du moteur.
+Il raccorde aussi l’authentification MCP du catalogue de modèles et le
+consentement de Chat aux captures d’écran. Image et Multimedia choisissent
+leurs fournisseurs à travers leurs propres interfaces. Le serveur enregistre
+les adaptations des bridges au démarrage.
+
+Document signale la création, la modification, la suppression, le changement
+de partage d’un document ou d’un dossier et le transfert de propriété.
+Les notifications PostgreSQL ne contiennent que des références pour les
+nouveaux canaux internes. Elles sont livrées après validation et peuvent être
+perdues pendant une déconnexion. Memory conserve donc sa reprise périodique.
+Les modifications qui attendaient déjà le suivi des objectifs continuent
+d’attendre le traitement local après validation, sans le répéter sur les
+autres serveurs. Goal reçoit la demande et conserve l’ordre du suivi puis
+de l’indexation.
+
+Pour Topic, les lectures et écritures de projection sont confiées à Memory
+dans la transaction d’origine. Contact fait intervenir les gestionnaires des
+références lors d’une fusion ou d’un oubli. Un échec annule l’opération avec
+les changements associés.
+
+Incident et Signals ont chacun leur crate. Les tests de Signals qui nécessitent
+plusieurs domaines appartiennent aux tests d’intégration du serveur.
+
+## Dispatch, Plugin, Documentation, Affine et Samba — 1er janvier 2027
+
+Chaque module dispose de sa crate. Dispatch choisit le mode de routage et
+Orchestration construit le format de sortie attendu par Inference. Le serveur
+raccorde le catalogue de Services à Plugin pour conserver les mêmes règles
+de lecture, de compatibilité et de détection des conflits.
+
+Documentation demande à Services si l’index est nécessaire, puis à Inference
+le modèle configuré. Ces deux demandes passent par Core Events dans la
+transaction de l’indexeur. La clé et la fonction de calcul proviennent du
+même modèle pour toute la durée du lot.
+
+Affine et Samba décodent les chemins avec Core Util. Samba décrit les entrées
+distantes et vérifie leur identité avant modification. FileShare traduit ces
+entrées et déclare les opérations disponibles.

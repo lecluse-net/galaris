@@ -192,8 +192,13 @@ imports in bootstrap code.
   exclude files and rounds. See decision 0354.
 - Follow [decision 0365](_bmad-output/decisions/0365-orchestration-inference.md).
   Reserve `app.agent`, `app.llm` and `app.work` for managing agents, model
-  configuration and work records. Agent management must not depend on
-  `app.inference` or expose its types. Neither `app.work` nor `app.llm` depends on
+  configuration and work records. Agent management, `app.incident` and
+  `app.harnesses` must not depend on `app.inference` or expose its types.
+  Harnesses manages the list of harnesses and their configuration. It must never
+  launch or control executions. Orchestration owns termination of paused work
+  and launches skill generation. Connection owns connection settings
+  and should be independent of other application domains.
+  Neither `app.work` nor `app.llm` depends on
   `app.inference` or `app.orchestration` or exposes their types. Target `app.orchestration` for agent runs
   and `app.inference` for standalone requests and physical model calls from
   both paths, including streaming, concurrency, usage and the shared `llm_calls`
@@ -202,6 +207,15 @@ imports in bootstrap code.
   prompts, tools and skills, and dispatches to the low-level adapter. All other
   application domains use the common execution, stream and result contracts.
   Never call Rig or Claude Agent directly from a business domain.
+- Keep `app.services` and `app.connection` generic. They administer services and
+  connections respectively. Each service has its own module containing its tools
+  and the specific behavior of its connections. Keep both generic modules
+  independent of concrete services.
+  `app.connection` publishes a connection availability event after commit only
+  when an existing connection switches between active and inactive. Service
+  administration and connection creation or deletion do not trigger this event.
+  A separate signal can request a tool catalogue refresh for one service when
+  its tools change, even if connection availability stays the same.
 - The high-level agent execution layer uses the Tools service for both catalogues. Cache
   configuration by agent and destination (Chat or Work), independently of the
   conversation or run. Append authorized VNC tools and guidance only after the
@@ -212,6 +226,8 @@ imports in bootstrap code.
   respective bridges. Streams end with exactly one terminal result.
   Before changing execution, consult `docs/fr/architecture/flows/agent-execution.md`
   and `docs/fr/architecture/state-machines.md`.
+- Document publishes committed creation, update, deletion, sharing and ownership
+  changes. Subscribe to these events without coupling Document to Goal.
 - Keep file operations provider-agnostic. Treat resource URIs as opaque and use the
   capabilities returned by `file_share` for each resource. Honor every advertised operation
   under the existing permissions and approval policies. Never infer writability from a

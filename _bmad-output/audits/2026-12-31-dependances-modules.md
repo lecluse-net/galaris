@@ -1,5 +1,82 @@
 # Dépendances des modules de Galaris — 31 décembre 2026
 
+## Suivi du 1er janvier 2027 — Cinq nouvelles crates
+
+Core compte 19 crates sur 19 modules, App 12 sur 43 et Bridge 4 sur 36.
+Les nouvelles crates Dispatch, Plugin, Documentation, Affine et Samba ne
+dépendent directement d’aucun autre module App ou Bridge.
+
+Le relevé statique des références Rust de production entre App et Bridge,
+y compris au sein de chaque couche, passe de 88 à 85 paires réciproques.
+Il reste un groupe de 42 modules reliés par des cycles directs ou indirects.
+Ce relevé exclut les répertoires de tests et ne mesure pas les échanges
+dynamiques entre les gestionnaires raccordés au démarrage.
+
+## Suivi du 1er janvier 2027 — Process et bridges
+
+Les trois bibliothèques supplémentaires sont `app.process`, `bridge.n8n`
+et `bridge.nextcloud`. Process est indépendant des bridges et utilise les
+contrats de Core, Agent, Share et Signals. n8n implémente les capacités
+externes de Process. Le bridge Nextcloud se construit avec Core seul.
+
+## Suivi du 1er janvier 2027 — Découplage des traitements
+
+Incident et Signals rejoignent Agent, Audio, Dashboard et Share parmi les
+modules App disposant de leur propre crate. Le serveur raccorde les six
+adaptateurs d’Image et les trois de Multimedia. Les liens de production
+Harnesses → Orchestration, Skill → Orchestration, LLM → MCP et
+Orchestration → Chat ont été retirés. Les tests HTTP assemblent les routes
+des domaines concernés pour exercer les mêmes opérations.
+
+Document publie ses changements et ne dépend plus de Goal. Topic passe par
+des demandes de projection pour joindre Memory. Contact publie les
+remplacements de références à destination de Messenger, Conversation,
+Work et Calendar. Ces changements ne suppriment pas les autres cycles
+de projection, notamment entre Document et Memory et entre Goal et Memory.
+
+## Suivi du 1er janvier 2027 — Incident, Harnesses et Connection
+
+Incident ne dépend plus des types d’Inference. Harnesses utilise le client
+HTTP de LLM pour découvrir les modèles. Deux liens directs vers Inference
+disparaissent. Les deux appels restants de Harnesses vers Orchestration
+ont été traités dans le suivi ci-dessus.
+
+### Connection — propositions de séparation
+
+- **Tests de connexion** (`diagnostics.rs`). Raccorder les diagnostics au
+  montage des routes. Conserver la sélection du compte et les contrôles avant
+  et après l’appel dans Connection. Les tests de Console, Contact, File Share,
+  Messenger et Mail sont les seuls liens directs de production vers ces cinq
+  modules. Calendar possède aussi un lien OAuth.
+- **Catalogue des outils** (`refresh.rs` et `refresh/index.rs`). Confier la
+  reconstruction de l’index et les embeddings au domaine qui gère les outils.
+  Après validation d’une écriture, lui transmettre les agents concernés.
+  Conserver le rapport retourné lors d’une actualisation explicite.
+- **Calendar** (`calendar_oauth.rs`). Séparer le stockage des autorisations
+  de l’échange propre au protocole. Préserver la mise à jour des agendas dans
+  la même transaction que le changement d’autorisation.
+- **Services, Agent et Share**. Définir les données de configuration dont
+  Connection a besoin et raccorder les lectures et contrôles des propriétaires
+  au montage du serveur. Garder les validations des droits sous les mêmes
+  verrous que les écritures. Services et Connection se référencent dans les
+  deux sens. Agent et Share ne dépendent pas de Connection.
+
+## Suivi du 31 décembre — suppression de Realtime
+
+Le serveur assemble les règles WebSocket et Inference gère les notifications
+du journal des appels LLM. Le cycle direct Inference ↔ Realtime disparaît.
+App compte désormais 41 modules, dont 4 ont leur propre crate et 37 restent
+compilés dans le serveur.
+
+## Suivi du 31 décembre — 4 crates App sur 42
+
+Agent, Dashboard et Share ont désormais chacun leur manifeste, comme Audio.
+Ces quatre crates dépendent uniquement de Core et de bibliothèques externes.
+Le tri topologique des 23 manifestes de modules couvre 52 dépendances locales
+en production, 60 avec les tests. Les deux graphes sont acycliques.
+Les 38 modules App encore compilés dans le serveur restent hors de ce relevé.
+Les requêtes SQL peuvent toujours lire les tables d’autres domaines.
+
 ## Suivi du 31 décembre — les 19 crates de Core
 
 Storage, Authorize et WebSocket complètent l’extraction des 19 modules Rust.
