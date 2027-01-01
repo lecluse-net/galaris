@@ -26,6 +26,7 @@ const BPMN: &str = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_process_schedule_delivers_committed_socketio_events_under_live_acl() {
+    crate::subscribe_process_events();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();
@@ -55,7 +56,7 @@ async fn postgres_process_schedule_delivers_committed_socketio_events_under_live
         crate::app::process::routes().with_state(state.clone()),
         state,
         "https://app.example.invalid",
-        &crate::app::realtime::POLICIES,
+        &crate::WEBSOCKET_POLICIES,
         vec![scheduled_worker::wakeup(), crate::app::signals::wakeup()],
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -214,7 +215,7 @@ async fn postgres_process_schedule_delivers_committed_socketio_events_under_live
         axum::Router::new(),
         AppState { pool: replacement.clone(), encryption: None, secure_cookies: false, shutdown: stop.clone() },
         "https://app.example.invalid",
-        &crate::app::realtime::POLICIES,
+        &crate::WEBSOCKET_POLICIES,
         vec![scheduled_worker::wakeup(), crate::app::signals::wakeup(), websocket::Wakeup::Notice("test.ready", ready.clone())],
     );
     timeout(Duration::from_secs(5), ready.notified()).await.unwrap();

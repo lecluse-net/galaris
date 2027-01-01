@@ -1,6 +1,6 @@
 use crate::core::dbadmin::model::{Column as C, Index as I, Model};
 
-pub(super) const MODELS: &[&Model] = &[
+pub const MODELS: &[&Model] = &[
     &FAILURE_INCIDENT_TRACES,
     &FAILURE_INCIDENTS,
     &FAILURE_PATTERNS,

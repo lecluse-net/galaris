@@ -107,6 +107,7 @@ impl PendingBatch {
             self.check(&mut tx, parent, request, key).await?;
         }
         let Self {
+            human_reply: _,
             turn,
             mut chain,
             batch,

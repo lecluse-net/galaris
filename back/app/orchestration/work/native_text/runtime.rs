@@ -373,6 +373,16 @@ pub(crate) async fn serve(
                 } else {
                     plans = PlanCursor::default();
                 }
+                for id in waiting.questions {
+                    match wake_question(&pool, &store, id).await {
+                        Ok(true) => (),
+                        Ok(false) => clock.retry(),
+                        Err(error) => {
+                            clock.retry();
+                            tracing::warn!(work_id=%id,%error,"Could not resume a human reply");
+                        }
+                    }
+                }
                 for id in waiting.deferred {
                     if let Err(error) = deferred::process(&pool, &store, encryption.as_deref(), id).await {
                         clock.retry();
@@ -585,6 +595,45 @@ async fn reconcile(
 }
 
 
+async fn wake_question(pool: &PgPool, store: &InferenceStore, id: Uuid) -> Result<bool, InferenceError> {
+    let mut tx = pool.begin().await.map_err(storage)?;
+    let Some(question) = crate::app::work::questions::reacquire(&mut tx, id, NATIVE_OWNER, LEASE_SECONDS)
+        .await.map_err(storage)? else {return Ok(true)};
+    let Some(work) = lock_owned(&mut tx, id).await? else {return Ok(false)};
+    let run = work.run()?;
+    if !reserve_continuation(&mut tx, &work, &run).await? {
+        return Ok(false);
+    }
+    store.wake_tool_in(&mut tx, run.inference_id, question, false).await.map_err(storage)?;
+    crate::app::work::control::publish(&mut tx, id).await.map_err(storage)?;
+    tx.commit().await.map_err(storage)?;
+    Ok(true)
+}
+
+async fn reserve_continuation(tx: &mut Tx<'_>, work: &OwnedWork, run: &NativeRun) -> Result<bool, InferenceError> {
+    let owner = work.requester_user_id.ok_or(InferenceError::Forbidden)?;
+    let values = crate::core::params::lock_stored_values(tx, super::SCHEDULER_PARAMS)
+        .await
+        .map_err(storage)?;
+    let policy = catalog::load_policy(tx, run.claim.driver.code())
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    match super::reserve_slot(
+        tx,
+        work.work_id,
+        work.agent_id,
+        owner,
+        policy.max_parallel_work_items,
+        &values,
+    )
+    .await
+    {
+        Ok(()) => Ok(true),
+        Err(LaunchError::Conflict) => Ok(false),
+        Err(_) => Err(InferenceError::Storage),
+    }
+}
+
 /// The upstream Work owns the original service receipt. A coordinator
 /// reaching a terminal state permits continuation, never a second launch.
 async fn wake_process(
@@ -608,26 +657,8 @@ async fn wake_process(
     if waiting.is_some() {
         return Ok(());
     }
-    let owner = work.requester_user_id.ok_or(InferenceError::Forbidden)?;
-    let values = crate::core::params::lock_stored_values(tx, super::SCHEDULER_PARAMS)
-        .await
-        .map_err(storage)?;
-    let policy = catalog::load_policy(tx, run.claim.driver.code())
-        .await
-        .map_err(|_| InferenceError::Storage)?;
-    match super::reserve_slot(
-        tx,
-        work.work_id,
-        work.agent_id,
-        owner,
-        policy.max_parallel_work_items,
-        &values,
-    )
-    .await
-    {
-        Ok(()) => (),
-        Err(LaunchError::Conflict) => return Ok(()),
-        Err(_) => return Err(InferenceError::Storage),
+    if !reserve_continuation(tx, work, run).await? {
+        return Ok(());
     }
     let update = sqlx::query(
         "UPDATE public.work_attempts SET data=data-'native_process_wait'

@@ -8,6 +8,7 @@ pub(in crate::app::services) mod preview;
 const VERSION: &str = "2025-11-25";
 
 pub(super) struct Session {
+    service: Option<i32>,
     client: Client,
     headers: HeaderMap,
     url: reqwest::Url,
@@ -100,7 +101,7 @@ impl Session {
             if response.status() != StatusCode::ACCEPTED {
                 return None;
             }
-            return stream.receive(id).await;
+            return stream.receive(id, &self.pool, self.service).await;
         }
         if response.status() != StatusCode::OK {
             return None;
@@ -133,7 +134,7 @@ impl Session {
                         && (bytes[start..=i].ends_with(b"\n\n")
                             || bytes[start..=i].ends_with(b"\r\n\r\n"))
                     {
-                        if let Some(frame) = stream_response(&bytes[start..=i], id) {
+                        if let Some(frame) = stream_response(&bytes[start..=i], id, &self.pool, self.service) {
                             return Some(frame);
                         }
                         start = i + 1;
@@ -181,6 +182,7 @@ impl Session {
             (None, account.url.clone())
         };
         let mut session = Self {
+            service: Some(account.service),
             pool: pool.clone(),
             grant: account.grant.clone(),
             client,
@@ -217,6 +219,7 @@ impl Session {
     ) -> Option<(Self, Vec<Value>)> {
         let category = protocol::category(account.kind);
         let target = Inventory {
+            service: account.service,
             protected: Vec::new(),
             legacy_sse: account.legacy_sse,
             grant: account.grant.clone(),
@@ -407,7 +410,7 @@ fn result(mut frame: Value, id: u64) -> Option<Value> {
     .then(|| frame["result"].take())
 }
 
-fn stream_response(bytes: &[u8], id: u64) -> Option<Value> {
+fn stream_response(bytes: &[u8], id: u64, pool: &sqlx::PgPool, service: Option<i32>) -> Option<Value> {
     let text = std::str::from_utf8(bytes).ok()?.replace("\r\n", "\n");
     let (complete, _) = text.rsplit_once("\n\n")?;
     complete.split("\n\n").find_map(|event| {
@@ -416,7 +419,9 @@ fn stream_response(bytes: &[u8], id: u64) -> Option<Value> {
             .filter_map(|line| line.strip_prefix("data:"))
             .collect::<Vec<_>>()
             .join("\n");
-        result(serde_json::from_str(&data).ok()?, id)
+        let frame = serde_json::from_str(&data).ok()?;
+        observe_notification(pool, service, &frame);
+        result(frame, id)
     })
 }
 
@@ -485,5 +490,16 @@ impl Inventory {
             }
         }
         Some(rows)
+    }
+}
+
+// Bind the signal to the authenticated session, never to a remote parameter.
+fn observe_notification(pool: &sqlx::PgPool, service: Option<i32>, frame: &Value) {
+    if let Some(service) = service
+        && frame["jsonrpc"] == "2.0"
+        && frame.get("id").is_none()
+        && frame["method"] == "notifications/tools/list_changed"
+    {
+        catalogue::tools_changed(pool, service);
     }
 }

@@ -115,8 +115,8 @@ async fn upload(
         return Err(invalid());
     }
     let media =
-        crate::app::document::validate_attachment_media(&filename, &declared, &prefix, &mut stage)
-            .await?;
+        crate::app::process::capabilities::MEDIA.emit((filename.as_str(), declared.as_str(), prefix.as_slice(), &mut stage))
+            .await.map_err(|_| ApiError::internal())??;
     let mut tx = state.pool.begin().await?;
     let (draft, disk, limit) = admit(&mut tx, &actor, &headers, id, &name, expected, &root).await?;
     if stage.size() > limit {

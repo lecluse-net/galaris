@@ -277,14 +277,9 @@ pub(crate) async fn admit_calendar(
     Ok(id)
 }
 
-pub(crate) struct ProcessDraft<'a> {
-    pub(crate) run: Uuid,
-    pub(crate) node: Uuid,
-    pub(crate) agent: i32,
-    pub(crate) requester: i32,
-    pub(crate) label: &'a str,
-    pub(crate) objective: &'a str,
-}
+use crate::app::process::capabilities::work::ProcessDraft;
+mod process_requests;
+pub(crate) use process_requests::subscribe;
 
 pub(crate) async fn stage_process(
     tx: &mut Transaction<'_, Postgres>,
@@ -355,21 +350,21 @@ pub(crate) async fn stop_process(
     Ok(true)
 }
 
-use crate::app::inference::contracts::InferenceError;
+use crate::app::process::capabilities::CapabilityError;
 pub(crate) async fn request_input(
     tx: &mut Transaction<'_, Postgres>,
     work: Uuid,
     agent: i32,
     id: Uuid,
-) -> Result<(), InferenceError> {
+) -> Result<(), CapabilityError> {
     let count=sqlx::query("UPDATE public.work SET data=jsonb_set(data,'{input_request}',jsonb_build_object('key',$3::uuid,'status','pending','request_run_id',data#>'{_agent_run_identity,request_run_id}',
  'previous',data#>'{input_request,key}'))
  WHERE id=$1 AND agent_id=$2 AND data->'native_process_activity'='true' AND status='EXEC' AND NOT paused AND NOT cancel_requested AND lease_owner=$4 AND lease_token IS NOT NULL AND lease_expires_at>clock_timestamp() AND (data->>'input_request' IS NULL
  OR (data#>>'{input_request,status}'='delivered' AND data#>'{input_request,consumed}'='true'
      AND data#>'{input_request,request_run_id}'=data#>'{_agent_run_identity,request_run_id}'))")
- .bind(work).bind(agent).bind(id).bind(WORKER).execute(&mut **tx).await.map_err(|_|InferenceError::Storage)?.rows_affected();
+ .bind(work).bind(agent).bind(id).bind(WORKER).execute(&mut **tx).await.map_err(|_|CapabilityError::Storage)?.rows_affected();
     if count != 1 {
-        return Err(InferenceError::Forbidden);
+        return Err(CapabilityError::Forbidden);
     }
     Ok(())
 }
@@ -381,7 +376,7 @@ pub(crate) async fn answer_input(
     id: Uuid,
     question: &str,
     response: &Value,
-) -> Result<(), InferenceError> {
+) -> Result<(), CapabilityError> {
     let input = json!({"question_id":id,"question":question,"response":response});
     let count=sqlx::query("UPDATE public.work w SET
  data=jsonb_set(data,'{input_request}',(data->'input_request')||jsonb_build_object('status','delivered','response',$5::text))
@@ -391,12 +386,12 @@ pub(crate) async fn answer_input(
  AND lease_owner=$4 AND lease_token IS NULL AND data#>'{input_request,key}'=to_jsonb($3::uuid) AND data#>>'{input_request,status}'='pending'
  AND EXISTS(SELECT FROM public.work_attempts p WHERE p.work_id=w.id AND p.worker_id=$4 AND p.attempt_number=w.attempt_count AND p.status='SUCCESS' AND p.data ? 'native_input'
  AND p.data->'native_input'=to_jsonb($3::uuid) AND p.data->'native_input_result'=w.execution_result)")
- .bind(work).bind(agent).bind(id).bind(WORKER).bind(input.to_string()).execute(&mut **tx).await.map_err(|_|InferenceError::Storage)?.rows_affected();
+ .bind(work).bind(agent).bind(id).bind(WORKER).bind(input.to_string()).execute(&mut **tx).await.map_err(|_|CapabilityError::Storage)?.rows_affected();
     if count != 1 {
-        return Err(InferenceError::Forbidden);
+        return Err(CapabilityError::Forbidden);
     }
     crate::core::websocket::notify(tx, "task.update", None, json!({"id":work}))
         .await
-        .map_err(|_| InferenceError::Storage)?;
+        .map_err(|_| CapabilityError::Storage)?;
     Ok(())
 }

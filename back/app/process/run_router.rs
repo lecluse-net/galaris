@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::app::inference::process::{ProcessCall, calls};
+use super::capabilities::{ProcessCall, CALLS, unavailable};
 
 use axum::{
     Json, Router,
@@ -24,7 +24,7 @@ use crate::core::{
     http::{ApiError, AppState, localized},
     user::Actor,
 };
-pub(crate) use room::room_runs;
+pub use room::room_runs;
 
 const READ: &[&str] = &["PROCESS_READ", "PROCESS_LAUNCH", "PROCESS_ADMIN"];
 
@@ -148,7 +148,7 @@ async fn read_detail(
 }
 
 /// Work links identify candidate runs but never grant access to a definition.
-pub(crate) async fn work_evidence(
+pub async fn work_evidence(
     db: &mut PgConnection,
     actor: &Actor,
     ids: &[Uuid],
@@ -227,7 +227,7 @@ async fn histories(
     .bind(external)
     .fetch_all(&mut *db)
     .await?;
-    Ok((events, calls(db, ids).await?))
+    Ok((events, CALLS.emit((db, ids)).await.map_err(unavailable)??))
 }
 
 pub(super) fn summary(status: &str, headers: &HeaderMap) -> &'static str {
@@ -276,6 +276,6 @@ pub(super) fn summary(status: &str, headers: &HeaderMap) -> &'static str {
     localized(headers, messages)
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/run_router/mod.rs"]
 pub(super) mod tests;

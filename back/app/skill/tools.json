@@ -1,0 +1,273 @@
+[
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "administration": {
+          "type": "boolean"
+        },
+        "expected_revision": {
+          "type": "integer"
+        },
+        "skill_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "skill_id",
+        "expected_revision"
+      ]
+    },
+    "effect": null,
+    "service": "skills",
+    "name": "skill_delete",
+    "description": "Delete an entire user skill package, including files. Requires its current expected_revision and the matching live management scope. System packages are protected.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "administration": {
+          "type": "boolean"
+        },
+        "owner_agent_id": {},
+        "skill_code": {},
+        "skill_id": {}
+      }
+    },
+    "effect": null,
+    "service": "skills",
+    "name": "skill_read",
+    "description": "Read exactly the SKILL.md of an authorized package by stable skill_id, or a generic skill_code. For a personal code specify owner_agent_id. References and auxiliary files use File Sharing with the canonical URI. Administrative reads require team within your teams or all, and administration=True; they never make a foreign personal skill usable.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "expected_revision": {
+          "type": "integer"
+        },
+        "new_code": {},
+        "operation_id": {
+          "type": "string"
+        },
+        "skill_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "skill_id",
+        "expected_revision",
+        "operation_id"
+      ]
+    },
+    "effect": null,
+    "service": "skills",
+    "name": "skill_release_ownership",
+    "description": "Explicitly remove personal ownership and convert the package to generic, initially disabled for everyone. Requires all, expected_revision and a stable operation_id UUID for retries. On code collision choose new_code. This is the only conversion mechanism; copying or moving private files outside their package is forbidden.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "integer"
+        },
+        "skill_id": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "default",
+            "enabled",
+            "disabled"
+          ]
+        }
+      },
+      "required": [
+        "skill_id",
+        "agent_id",
+        "state"
+      ]
+    },
+    "effect": null,
+    "service": "skills",
+    "name": "skill_set_authorization",
+    "description": "Set an agent's generic skill authorization to default, enabled or disabled. Requires team for agents sharing an active team, or all. Personal skills can never be assigned to another agent, including by administrators.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "integer"
+        },
+        "category_id": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "default",
+            "enabled",
+            "disabled"
+          ]
+        }
+      },
+      "required": [
+        "category_id",
+        "agent_id",
+        "state"
+      ]
+    },
+    "effect": null,
+    "service": "skills",
+    "name": "skill_set_category_authorization",
+    "description": "Set an agent's generic category authorization. Requires team for agents sharing an active team, or all. Personal packages have no shared category and cannot be distributed this way.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "administration": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "expected_revision": {
+          "type": "integer"
+        },
+        "skill_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "skill_id",
+        "enabled",
+        "expected_revision"
+      ]
+    },
+    "effect": null,
+    "service": "skills",
+    "name": "skill_set_enabled",
+    "description": "Enable or disable a personal package for its owner, or a generic package for everyone. Generic packages (including system packages) require all scope and administration=True: disabling hides them from runtime skills regardless of agent/category grants, while administrative MCP listing and reading remain available. Personal packages require personal scope for your own, or team within your teams, or all, with administration=True for another owner. Use skill_set_authorization for generic per-agent grants.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "administration": {
+          "type": "boolean"
+        },
+        "expected_revision": {
+          "type": "integer"
+        },
+        "label": {
+          "type": "string"
+        },
+        "skill_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "skill_id",
+        "label",
+        "expected_revision"
+      ]
+    },
+    "effect": null,
+    "service": "skills",
+    "name": "skill_update",
+    "description": "Update a package label using expected_revision. Personal scope manages only your private packages; team can administer packages owned by agents sharing an active team, and all can administer every user package, with administration=True. File contents are edited through File Sharing.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "administration": {
+          "type": "boolean"
+        },
+        "agent_id": {},
+        "include_unavailable": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        }
+      }
+    },
+    "effect": null,
+    "service": "skills",
+    "name": "skills_list",
+    "description": "Discover your usable generic and private personal skills. Management views require the matching live scope; administration=True requires team within the live union of your teams, or all. A foreign target requires that scope and an explicit administrative view. Returns canonical package URIs and stable IDs.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  }
+]

@@ -1,0 +1,32 @@
+[package]
+name = "galaris-app-incident"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+galaris-core-authorize = { path = "../../core/authorize" }
+dbadmin = { path = "../../core/dbadmin" }
+galaris-core-http = { path = "../../core/http" }
+galaris-core-params = { path = "../../core/params" }
+galaris-core-user = { path = "../../core/user" }
+axum.workspace = true
+chrono.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+galaris-core-tls = { path = "../../core/tls" }
+reqwest = { workspace = true, features = ["json", "query"] }

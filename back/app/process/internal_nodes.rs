@@ -21,10 +21,10 @@ use crate::core::{
     user::Actor,
 };
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/internal_nodes/mod.rs"]
 mod tests;
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 pub(super) use tests::verify;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -62,17 +62,17 @@ async fn inspect(
         &mut tx, &actor, &headers, run, agent_id, super::run_access::Access::Read,
     )
     .await?;
-    let delegated = crate::app::services::process_administration_sql().replace("$1", "$4");
+    let access = crate::app::process::capabilities::visibility(&mut tx, agent_id).await?;
     let sql = format!(
         "{PRINCIPALS}, visible AS (
             SELECT r.id FROM public.process_runs r
             LEFT JOIN public.process_definitions d ON d.id=r.process_id
             {SHARE_CONFIG}
-            CROSS JOIN LATERAL ({delegated}) permission
+
             WHERE r.id IN (SELECT child_run_id FROM public.process_node_attempts WHERE node_run_id=$1)
               AND r.deleted_at IS NULL
               AND ((d.deleted_at IS NULL AND d.code IS NOT NULL AND {NATIVE_ACL})
-                   OR ($4 IS NOT NULL AND permission.unambiguous AND permission.delegated))
+                   OR ($4 IS NOT NULL AND ($7::integer[] IS NULL OR r.launcher_agent_id=ANY($7))))
          )
          SELECT jsonb_build_object(
             'id',n.id,'node_key',n.node_key,'status',n.status,'output',n.output,
@@ -107,7 +107,7 @@ async fn inspect(
             .bind(global)
             .bind(agent_id)
             .bind(admin)
-            .bind(run)
+            .bind(run).bind(access.launchers)
             .fetch_optional(&mut *tx)
             .await?
             .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Node occurrence not found"))?;

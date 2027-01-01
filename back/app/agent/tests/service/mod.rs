@@ -1,5 +1,5 @@
 use super::*;
-use crate::core::{store, user, websocket::Wakeup};
+use crate::core::{store, user};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[tokio::test]
@@ -33,8 +33,7 @@ async fn postgres_instance_directories_load_once_and_refresh_after_commit()
             meter.fetch_add(1, Ordering::SeqCst);
             Box::pin(async { Ok(true) })
         }).connect(&url).await?;
-    let Wakeup::Observer(_, connected) = crate::core::websocket::store_wakeup() else { unreachable!() };
-    connected(&pool, true);
+    crate::core::store::connected(&pool, true);
     let peer = pool.clone();
     assert_eq!(count.load(Ordering::SeqCst), 0);
     let (first, second) = tokio::join!(get(&pool, ids[0].0), get(&peer, ids[1].0));
@@ -61,6 +60,6 @@ async fn postgres_instance_directories_load_once_and_refresh_after_commit()
     assert!(get(&peer, ids[1].0).await?.is_none());
     assert_eq!(user::get_by_id(&peer, owner.id).await?.unwrap().display_name.as_deref(), Some("Changed"));
     assert_eq!(count.load(Ordering::SeqCst), 4);
-    connected(&pool, false);
+    crate::core::store::connected(&pool, false);
     Ok(())
 }

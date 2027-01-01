@@ -1,5 +1,3 @@
-pub(crate) use crate::core::util::decode_path as decode;
-
 pub(crate) const MUTABLE: &[&str] = &[
     "append", "copy", "create", "delete", "edit", "info", "list", "move", "rename",
     "read", "search", "write",

@@ -27,7 +27,7 @@ use crate::core::{
 
 const EDIT: &[&str] = &["AGENT_EDIT"];
 
-pub(crate) fn routes() -> Router<AppState> {
+pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/agents/{id}", put(update))
 }

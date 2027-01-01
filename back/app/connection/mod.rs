@@ -7,6 +7,8 @@ mod account_params;
 pub(crate) use account_params::{lock_management_account, lock_param};
 mod administration;
 mod authorization;
+mod availability;
+pub(crate) use availability::AVAILABILITY_CHANGED;
 pub(crate) mod diagnostics;
 mod refresh;
 pub(crate) mod resources;
@@ -102,10 +104,14 @@ pub(crate) async fn ensure_personal(
     let id = sqlx::query_scalar(
         "INSERT INTO public.connections(service_id,user_id,active,singleton_key)
          SELECT id,$1,true,0 FROM public.services WHERE code=$2 AND NOT can_disable
-         ON CONFLICT(service_id,user_id,singleton_key) DO UPDATE SET active=true RETURNING id",
+         ON CONFLICT(service_id,user_id,singleton_key) DO UPDATE SET active=
+            CASE WHEN connections.active THEN true ELSE
+              (SELECT true FROM pg_catalog.pg_notify($3, json_build_array(connections.id,true)::text))
+            END RETURNING id",
     )
     .bind(user)
     .bind(service_code)
+    .bind(AVAILABILITY_CHANGED)
     .fetch_one(db)
     .await?;
     Ok((id, true))
@@ -183,3 +189,5 @@ pub(crate) fn subscribe_to_accounts_and_agents() {
         let _ = lifecycle::INVALIDATIONS.on(lifecycle::ACCOUNT_INVALIDATING, contribute);
     });
 }
+
+pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");

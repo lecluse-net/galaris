@@ -173,7 +173,7 @@ pub(super) async fn create(
     ).bind(id).bind(share).bind(title).bind(owner).bind(agent).bind(code).bind(version)
         .bind(upload.file).bind(upload.stage.sha256()).bind(upload.stage.size() as i64)
         .bind(metadata).bind(user).execute(&mut **tx).await?;
-    record(tx, id, user, agent, "document.create").await?;
+    record(tx, id, user, agent, crate::app::document::events::CREATED).await?;
     Ok(upload)
 }
 
@@ -207,7 +207,7 @@ pub(super) async fn revise(
             "Incompatible document format.",
         ));
     }
-    record(tx, id, user, agent, "document.update").await?;
+    record(tx, id, user, agent, crate::app::document::events::UPDATED).await?;
     Ok(upload)
 }
 

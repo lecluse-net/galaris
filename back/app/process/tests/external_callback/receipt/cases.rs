@@ -2,6 +2,7 @@
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_process_callback_reconciles_lost_dispatch_without_replacing_receipts() {
+    crate::subscribe_process_events();
     use std::sync::Arc;
 
     use super::tests::{seed, send, serve};

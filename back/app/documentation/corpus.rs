@@ -96,7 +96,7 @@ fn bmad_status(text: &str) -> Option<&str> {
 }
 
 #[derive(Debug)]
-pub(crate) enum SourceError {
+pub enum SourceError {
     Io(io::Error),
     Invalid(String),
     Missing,
@@ -128,7 +128,7 @@ impl From<io::Error> for SourceError {
 }
 
 #[derive(Debug)]
-pub(crate) struct Page {
+pub struct Page {
     pub path: String,
     pub title: String,
     pub language: String,
@@ -197,7 +197,7 @@ impl Passage {
 }
 
 #[derive(Debug)]
-pub(crate) struct Corpus {
+pub struct Corpus {
     pub revision: String,
     pub build_version: String,
     pub pages: Vec<Page>,
@@ -242,7 +242,7 @@ impl Corpus {
     }
 }
 
-pub(crate) fn load(root: Option<&Path>) -> Result<Corpus, SourceError> {
+pub fn load(root: Option<&Path>) -> Result<Corpus, SourceError> {
     load_root(
         root.unwrap_or_else(|| Path::new(PACKAGED_ROOT)),
         build_version()?,

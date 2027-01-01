@@ -94,7 +94,7 @@ async fn current(tx: &mut Tx<'_>, actor: &Actor, code: &str) -> Result<(i32, Val
     Ok((revision, graph))
 }
 
-pub(crate) async fn lab_definition(
+pub async fn lab_definition(
     tx: &mut Tx<'_>,
     actor: &Actor,
     code: &str,
@@ -200,7 +200,7 @@ pub(super) fn exact_check(result: &Value, expected: &Value, error: &Value) -> Va
     }
 }
 
-pub(crate) async fn simulate_lab_case(
+pub async fn simulate_lab_case(
     tx: &mut Tx<'_>,
     actor: &Actor,
     code: &str,

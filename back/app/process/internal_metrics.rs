@@ -19,10 +19,10 @@ use crate::core::{
     user::Actor,
 };
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/internal_metrics/mod.rs"]
 mod tests;
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 pub(super) use tests::verify;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -57,12 +57,13 @@ async fn metrics(
         &mut tx, &actor, &headers, id, agent_id, super::run_access::Access::Read,
     )
     .await?;
+    let access = super::capabilities::visibility(&mut tx, agent_id).await?;
     let result: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(accounting_query()))
         .bind(id)
         .bind(actor.user.id)
         .bind(global)
         .bind(agent_id)
-        .bind(admin)
+        .bind(admin).bind(access.launchers)
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -74,8 +75,5 @@ pub(super) fn accounting_query() -> String {
         .replace("/* principals */", PRINCIPALS)
         .replace("/* sharing */", SHARE_CONFIG)
         .replace("/* native acl */", NATIVE_ACL)
-        .replace(
-            "/* delegation */",
-            &crate::app::services::process_administration_sql().replace("$1", "$4"),
-        )
+
 }

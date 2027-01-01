@@ -2,9 +2,9 @@
 //! database transaction and fence late responses on the exact claim.
 use super::{Next, Node, Plan, Run, broker, fail};
 use std::time::Duration;
-use crate::app::process::{native_launch, python_runner::{self, Observation, Runner}};
+use crate::app::process::{native_launch, python_runner,
+    capabilities::{CodeAction, CodeRequest, Observation, code_origin, execute_code}};
 use chrono::Utc;
-use reqwest::Method;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
@@ -24,7 +24,7 @@ pub(super) async fn arm(
     {
         return fail(db, id, "process_unavailable").await;
     }
-    let Some(runner) = Runner::configured() else {
+    let Some(origin) = code_origin().await else {
         return fail(db, id, "remote_python_unavailable").await;
     };
     let Some(inputs) = plan.python_inputs(&node.node_key, data) else {
@@ -35,7 +35,7 @@ pub(super) async fn arm(
         return fail(db, id, "invalid_python_inputs").await;
     };
     native["python"] = json!({
-        "id":node.id, "node":node.node_key, "origin":runner.identity(),
+        "id":node.id, "node":node.node_key, "origin":origin,
         "input_files":files, "submitted":null, "digest":hex::encode(Sha256::digest(bytes)), "started":Utc::now().timestamp()
     });
     sqlx::query("UPDATE public.process_node_runs SET started_at=clock_timestamp(),
@@ -195,7 +195,7 @@ pub(super) async fn poll(
         tx.commit().await?;
         return Ok(Next::Release);
     };
-    let Some(runner) = Runner::configured().filter(|r| job["origin"] == r.identity()) else {
+    let Some(origin) = code_origin().await.filter(|r| job["origin"] == *r) else {
         // Never redirect a pending program, service request or cancellation
         // to an unrelated supervisor after changing the installation.
         return unconfirmed(tx, run.id, &job).await;
@@ -244,23 +244,27 @@ pub(super) async fn poll(
             }
         }
     }
-    let method = if !job["stop"].is_null() {
+    let action = if !job["stop"].is_null() {
         if broker::unresolved(&job) {
             job["uncertain"] = json!(true);
         }
-        payload = None;
         reply_to = None;
         broker::close(&mut tx, run.id, &job).await?;
-        Method::DELETE
-    } else if payload.is_some() {
-        Method::PUT
+        CodeAction::Cancel
+    } else if let Some(payload) = payload {
+        match reply_to {
+            Some(call) => CodeAction::Reply { call, payload },
+            None => CodeAction::Execute(payload),
+        }
     } else {
-        Method::GET
+        CodeAction::Observe
     };
+    let submitting = matches!(action, CodeAction::Execute(_));
+    let cancelling = matches!(action, CodeAction::Cancel);
     // The supervisor returns an observation, even for long-running code.
     // Limit only the HTTP exchange. A missing reply keeps the same invocation
     // and its original submission time, including the receipt retention fence.
-    let timeout_key = if method == Method::PUT && reply_to.is_none() {
+    let timeout_key = if submitting {
         super::super::external_worker::START_TIMEOUT
     } else {
         "PROCESS_REFRESH_TIMEOUT_SECONDS"
@@ -276,7 +280,7 @@ pub(super) async fn poll(
         pool,
         run.id,
         &job,
-        observe(timeout, runner.request(id, method.clone(), payload, reply_to)),
+        observe(timeout, execute_code(CodeRequest { invocation: id, origin, action })),
     )
     .await?
     else {
@@ -297,13 +301,13 @@ pub(super) async fn poll(
             }
         }
         Observation::Capacity => {
-            if first && method == Method::PUT && reply_to.is_none() {
+            if first && submitting {
                 job["submitted"] = Value::Null;
             }
             delay = 5;
         }
         Observation::Unavailable => delay = 5,
-        Observation::Invalid if method == Method::DELETE => {
+        Observation::Invalid if cancelling => {
             return unconfirmed(tx, run.id, &job).await;
         }
         Observation::Unknown => return unconfirmed(tx, run.id, &job).await,
@@ -358,7 +362,7 @@ pub(super) async fn poll(
     if let Some(request) = outbound {
         store(&mut tx, run.id, &job, 6).await?;
         tx.commit().await?;
-        let Some(result) = during(pool, run.id, &job, request.send()).await? else {
+        let Some(result) = during(pool, run.id, &job, request).await? else {
             return Ok(Next::Ready);
         };
         let Some(current) = recover(pool, run.id, &job).await? else {

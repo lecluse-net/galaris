@@ -1,13 +1,13 @@
 //! A free-form reply is committed atomically with the Messenger receipt.
 //! Button decisions and nested workflows have distinct owners.
 use super::*;
-use crate::app::messenger::process_choices::Participant;
+use crate::app::process::capabilities::answers::Participant;
 use sqlx::Row;
 use uuid::Uuid;
 
-pub(crate) const INVALID_FILE: &str = "The file must be an attachment from this human reply and match the requested media type. Nothing was recorded. Ask for the missing file or use its exact URI.";
-pub(crate) const INCOMPLETE: &str = "The human activity is still open. Ask only for the missing information. Do not retry completion without a new human answer.";
-pub(crate) enum Mode {
+pub const INVALID_FILE: &str = "The file must be an attachment from this human reply and match the requested media type. Nothing was recorded. Ask for the missing file or use its exact URI.";
+pub const INCOMPLETE: &str = "The human activity is still open. Ask only for the missing information. Do not retry completion without a new human answer.";
+pub enum Mode {
     Apply(Uuid),
     Direct(Uuid),
     Incomplete(Uuid),
@@ -21,7 +21,7 @@ fn output(
     node: &str,
     meta: &Value,
     args: &Map<String, Value>,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     let activity =
         crate::app::process::execution_plan::iteration::activity(graph, node).ok_or(DENIED)?;
     let question = !meta["question_id"].is_null();
@@ -39,12 +39,6 @@ fn output(
         None => false,
         Some(value) => value.as_bool().ok_or(INVALID)?,
     };
-    if !question && graph["schema_version"] == "galaris.bpmn/v1" && meta["outputs"].is_null() {
-        if typed || !super::super::human_requests::valid_summary(&args["output"]) {
-            return Err(INVALID);
-        }
-        return Ok(Value::Object(raw.clone()));
-    }
     if graph["schema_version"] != "galaris.bpmn/v2" {
         return Err(DENIED);
     }
@@ -114,7 +108,7 @@ fn retained_outputs(
     meta: &Value,
     data: &Value,
     previous: &Value,
-) -> Result<Vec<String>, InferenceError> {
+) -> Result<Vec<String>, CapabilityError> {
     let mut retained = Vec::new();
     for field in meta["outputs"].as_array().into_iter().flatten() {
         let name = field["name"].as_str().ok_or(DENIED)?;
@@ -128,19 +122,19 @@ fn retained_outputs(
         {
             retained.push(name.to_owned());
         } else if field["nullable"] != true {
-            return Err(InferenceError::InvalidRequest(INCOMPLETE));
+            return Err(CapabilityError::InvalidRequest(INCOMPLETE));
         }
     }
     Ok(retained)
 }
 
 #[cfg(test)]
-pub(crate) async fn respond(
+pub async fn respond(
     tx: &mut Tx<'_>,
     participant: &Participant,
     round: Option<Uuid>,
     args: &Map<String, Value>,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     evaluate(
         tx,
         participant,
@@ -150,12 +144,12 @@ pub(crate) async fn respond(
     .await
 }
 
-pub(crate) async fn evaluate(
+pub async fn evaluate(
     tx: &mut Tx<'_>,
     participant: &Participant,
     mode: Mode,
     args: &Map<String, Value>,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     let round = match mode {
         Mode::Apply(id)
         | Mode::Direct(id)
@@ -222,18 +216,20 @@ pub(crate) async fn evaluate(
  .fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
     if !meta["question_id"].is_null() {
         let qid = parse("question_id")?;
-        let (work,node,key,current,agent,node_status,attempt_status):(Uuid,Uuid,String,Value,i32,String,String)=sqlx::query_as(
+        let (work,node,key,current,node_status,attempt_status):(Uuid,Uuid,String,Value,String,String)=sqlx::query_as(
         sqlx::AssertSqlSafe(state_query("SELECT a.work_id,n.id,n.node_key,
         CASE WHEN n.context#>'{activity_question,id}'=to_jsonb($4::uuid) THEN n.context->'activity_question'
              ELSE (SELECT answer FROM jsonb_array_elements(n.context->'activity_questions') answer
-                   WHERE answer->'id'=to_jsonb($4::uuid) AND answer->>'status'='answered') END,w.agent_id,n.status,a.status FROM public.process_node_attempts a
-        JOIN public.process_node_runs n ON n.id=a.node_run_id JOIN public.work w ON w.id=a.work_id
+                   WHERE answer->'id'=to_jsonb($4::uuid) AND answer->>'status'='answered') END,n.status,a.status FROM public.process_node_attempts a
+        JOIN public.process_node_runs n ON n.id=a.node_run_id
         WHERE a.id=$1 AND n.run_id=$2 AND n.context->'human_user_id'=to_jsonb($3::integer)
-        AND n.context->'native_work'=to_jsonb(w.id) AND w.data->'native_process_activity'='true' AND w.requester_user_id=$3
-        AND ($5 OR (w.data#>'{input_request,key}'=to_jsonb($4::uuid) AND n.context#>'{activity_question,id}'=to_jsonb($4::uuid)))
-        AND w.data->>'process_run_id'=n.run_id::text AND w.data->>'process_node_run_id'=n.id::text
-        AND w.deleted_at IS NULL AND NOT w.cancel_requested")))
+        AND a.work_id IS NOT NULL AND n.context->'native_work'=to_jsonb(a.work_id)
+        AND ($5 OR n.context#>'{activity_question,id}'=to_jsonb($4::uuid))")))
         .bind(id).bind(run).bind(participant.user).bind(qid).bind(request.status=="RESOLVED").fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
+        let pending = (request.status != "RESOLVED").then_some(qid);
+        let agent = crate::app::process::capabilities::work::RESPONDENT
+            .emit((&mut *tx, work, run, node, participant.user, pending))
+            .await.map_err(|_| CapabilityError::Storage)?.map_err(storage)?.ok_or(DENIED)?;
         if current["user_id"] != participant.user
             || current["outputs"] != meta["outputs"]
             || super::activity::owner(tx, agent).await? != participant.user
@@ -251,15 +247,9 @@ pub(crate) async fn evaluate(
             {
                 return Err(DENIED);
             }
-            crate::app::orchestration::work::scheduled_admission::answer_input(
-                tx,
-                work,
-                agent,
-                qid,
-                current["question"].as_str().ok_or(DENIED)?,
-                &data,
-            )
-            .await?;
+            crate::app::process::capabilities::work::ANSWER.emit((
+                &mut *tx, work, agent, qid, current["question"].as_str().ok_or(DENIED)?, &data,
+            )).await.map_err(|_| CapabilityError::Storage)??;
             participant.resolve(tx, &request, &data).await?;
             sqlx::query("UPDATE public.process_node_runs SET context=jsonb_set(context,'{activity_question}',(context->'activity_question')||jsonb_build_object('response',$2::jsonb,'status','answered','answered_at',clock_timestamp())) WHERE id=$1")
         .bind(node).bind(&data).execute(&mut **tx).await.map_err(storage)?;
@@ -288,7 +278,7 @@ pub(crate) async fn evaluate(
                 if !media
                     .is_some_and(|media| super::super::run_inputs::media_matches(field, &media))
                 {
-                    return Err(InferenceError::InvalidRequest(INVALID_FILE));
+                    return Err(CapabilityError::InvalidRequest(INVALID_FILE));
                 }
                 checked_files.push(uri.to_owned());
             }

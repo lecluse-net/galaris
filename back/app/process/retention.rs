@@ -78,7 +78,7 @@ async fn batch(db: &mut PgConnection, days: [i32; 4]) -> Result<Counts, ApiError
     evaluate(db, days, false, None).await
 }
 
-pub(crate) async fn serve(pool: sqlx::PgPool, shutdown: CancellationToken) {
+pub async fn serve(pool: sqlx::PgPool, shutdown: CancellationToken) {
     let mut timer = tokio::time::interval(Duration::from_secs(3600));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -222,6 +222,6 @@ async fn evaluate(
         .await?)
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/retention/mod.rs"]
 mod tests;

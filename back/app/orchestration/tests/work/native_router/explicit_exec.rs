@@ -25,6 +25,8 @@ mod files;
 mod mixed_media;
 #[path = "explicit_exec/process_wait.rs"]
 mod process_wait;
+#[path = "explicit_exec/questions.rs"]
+mod questions;
 #[path = "explicit_exec/browser.rs"]
 mod browser;
 #[path = "explicit_exec/recovery.rs"]
@@ -40,6 +42,7 @@ enum Journey {
     Files,
     MixedMedia,
     ProcessWait,
+    Question,
     Browser,
     Summary(Uuid),
     RigHistory,
@@ -143,6 +146,9 @@ async fn postgres_work_http_live_pause_resume_and_restart_from_committed_receipt
 }
 
 async fn explicit_journey(journey: Journey) {
+    // The Work catalogue probes the Process assignment before offering its tools.
+    crate::subscribe_process_events();
+    crate::subscribe_response_events();
     crate::core::tls::install_default();
     let pool = PgPoolOptions::new()
         .max_connections(12)
@@ -200,7 +206,11 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_url = format!("http://{}/v1", listener.local_addr().unwrap());
     let slot = Arc::new(Mutex::new(String::new()));
-    let upstream_app = if journey == Journey::ProcessWait {
+    let upstream_app = if journey == Journey::Question {
+        Router::new()
+            .route("/v1/chat/completions", post(questions::serve))
+            .route("/v1/systemone", post(questions::decide))
+    } else if journey == Journey::ProcessWait {
         Router::new()
             .route("/v1/chat/completions", post(process_wait::serve))
             .with_state(pool.clone())
@@ -308,7 +318,7 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
         shutdown: shutdown.clone(),
     };
     if journey == Journey::SignalRecovery {
-        crate::app::signals::test_work_listener(state.clone()).await;
+        crate::signal_integration::test_work_listener(state.clone()).await;
     }
     let operator = crate::core::user::Actor::authenticate(
         &state, &axum::http::HeaderMap::new(), &owner_token,
@@ -325,6 +335,7 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
     let port = if journey.uses_claude() { 8000 } else { 0 };
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
     let base = format!("http://{}/api/work", listener.local_addr().unwrap());
+    let question_state = state.clone();
     let server = tokio::spawn(async move {
         axum::serve(
             listener,
@@ -354,7 +365,25 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
     let (mut stop, mut settle, mut work_worker, mut inference_worker) = start_workers();
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
+    if journey == Journey::Question {
+        let restart = async {
+            stop.cancel();
+            work_worker.await.unwrap();
+            inference_worker.await.unwrap();
+            start_workers()
+        };
+        let (_, _, work, inference) = Box::pin(questions::journey(
+            &question_state, &operator, client, &base, agent, editor, &owner_token, standard_provider, restart,
+        )).await;
+        shutdown.cancel();
+        work.await.unwrap();
+        inference.await.unwrap();
+        server.abort();
+        upstream.abort();
+        return;
+    }
     let tool_journey: Option<futures_util::future::LocalBoxFuture<'_, ()>> = match journey {
+        Journey::Question => unreachable!(),
         Journey::ProcessWait => Some(Box::pin(process_wait::journey(
             &pool,
             client,

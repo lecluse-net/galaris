@@ -9,6 +9,7 @@ pub(crate) use file_directory::seed_goal;
 mod models;
 pub(crate) mod native;
 mod principal;
+pub(crate) mod process_requests;
 mod privileges;
 pub(crate) mod system;
 pub(crate) mod tokens;

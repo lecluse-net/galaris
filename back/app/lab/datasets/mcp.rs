@@ -13,7 +13,7 @@ use super::{
     configuration,
     runs::{Campaign, ResultRow, Run},
 };
-use crate::app::{inference::contracts::InferenceError, services::native_capabilities::LabRead};
+use crate::app::{inference::contracts::InferenceError, lab::tools::LabRead};
 use futures_util::TryStreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};

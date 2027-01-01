@@ -131,7 +131,7 @@ pub(crate) async fn capture(
     } else {
         None
     };
-    if decision.is_none() {
+    if decision.is_none() && choice.kind!="question" {
         let required: &[&str] = if mail {
             &["PERMISSION_DECIDE", "MAIL_EDIT"]
         } else {
@@ -180,14 +180,11 @@ pub(crate) async fn capture(
     if !retry {
         match choice.kind.as_str() {
             "process_human_activity" => {
-                if !crate::app::process::human_requests::answer_decision(
-                    tx,
-                    id,
-                    target.agent_id,
-                    target.requester,
-                    decision.ok_or_else(conflict)?,
-                )
-                .await?
+                #[cfg(test)]
+                crate::subscribe_response_events();
+                if !super::questions::PROCESS_CHOICE.emit((
+                    tx,id,target.agent_id,target.requester,decision.ok_or_else(conflict)?
+                )).await.map_err(|_|ApiError::internal())??
                 {
                     return Err(conflict());
                 }
@@ -218,13 +215,18 @@ pub(crate) async fn capture(
                 ))
                 .await?;
             }
-            "mail_approval" => {}
+            "question" | "mail_approval" => {}
             _ => return Err(conflict()),
         }
     }
     let token = mail.then(Uuid::new_v4);
     if choice.kind != "remembered_permission" {
-        let resolution = json!({"interaction_id":id,"kind":choice.kind,"option_id":option,"metadata":choice.metadata,"text":label});
+        let mut resolution = json!({"interaction_id":id,"kind":choice.kind,"option_id":option,"metadata":choice.metadata,"text":label});
+        if choice.kind=="question" {
+            let answer=json!({"text":label,"option_id":option,"attachments":[]});
+            if !super::questions::deliver(tx,target,id,&answer).await? {return Err(conflict())}
+            resolution["answer"]=answer;
+        }
         let changed=sqlx::query(
             "UPDATE public.messenger_interactions SET
                  status=CASE WHEN $2::uuid IS NULL THEN 'RESOLVED' ELSE 'PROCESSING' END,

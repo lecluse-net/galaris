@@ -10,6 +10,7 @@ use sqlx::{Acquire, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::app::{
+    messenger::mail_tools,
     services::agent_management,
     contact::mcp as contact,
     conversation::inference::{
@@ -19,7 +20,7 @@ use crate::app::{
     inference::contracts::InferenceError,
     project::mcp as project,
     services::native_capabilities as caps,
-    services::tools::Tools,
+    tools::Tools,
     services::{
         delegated_connections,
         native_capabilities::ContactDelegation,
@@ -415,10 +416,18 @@ pub(crate) enum Outcome {
     Observed(Value, ObservedReferences),
     Rejected(Value),
     ApprovalRequired(Uuid),
+    /// A domain may already have recorded a receipt and own the next attempt.
+    WaitingForInput(InputWait),
+}
+
+pub(crate) enum InputWait {
+    Reply,
+    Domain(Value),
 }
 
 #[derive(Clone, Copy)]
 enum Tool {
+    AskQuestion,
     AskReferrer,
     Review(caps::ReviewOperation),
     ProcessQuestion,
@@ -448,7 +457,7 @@ enum Tool {
     #[cfg(target_os="linux")]
     Pdf,
     Calendar(caps::calendar::Operation),
-    Mail(caps::mail::Read),
+    Mail(mail_tools::Read),
     ConsoleStatus,
     Browser(&'static caps::Tool),
     SearchWeb,
@@ -483,6 +492,7 @@ enum Tool {
 }
 
 enum Permit {
+    AskQuestion(i32),
     AskReferrer(crate::app::goal::mcp::question::Question),
     Review(crate::app::goal::mcp::review::Review),
     ProcessQuestion(crate::app::process::mcp::activity::question::Question),
@@ -511,7 +521,7 @@ enum Permit {
     Recipient(recipient::Grant),
     ChatDirectory,
     Calendar(crate::app::calendar::mcp::Permit),
-    Mail(caps::mail::Read,[u8;32]),
+    Mail(mail_tools::Read,[u8;32]),
     ConsoleStatus([u8;32]),
     Browser,
     SearchWeb,
@@ -587,7 +597,7 @@ impl Tool {
             .into_iter()
             .chain(caps::DocumentRead::ALL.map(Self::DocumentRead))
             .chain(caps::calendar::Operation::ALL.map(Self::Calendar))
-            .chain(caps::mail::Read::ALL.map(Self::Mail))
+            .chain(mail_tools::Read::ALL.map(Self::Mail))
             .chain([Self::ConsoleStatus, Self::SearchWeb])
             .chain(caps::browser::TOOLS.iter().map(Self::Browser))
             .chain([
@@ -625,6 +635,7 @@ impl Tool {
                 Self::ProcessPending,
                 Self::ProcessRespond,
                 Self::Choice,
+                Self::AskQuestion,
                 Self::AskReferrer,
                 Self::ProcessQuestion,
                 Self::ProcessComplete,
@@ -708,6 +719,7 @@ impl Tool {
             #[cfg(target_os="linux")]
             Self::Media(op)=>op.tool().name,
             Self::Review(op) => op.tool().name,
+            Self::AskQuestion => crate::app::messenger::questions::TOOL,
             Self::AskReferrer => caps::ASK_REFERRER.name,
             Self::ProcessQuestion => caps::PROCESS_QUESTION.name,
             Self::ProcessComplete => caps::PROCESS_COMPLETE.name,
@@ -779,8 +791,8 @@ impl Tool {
             | Self::VoiceStart
             | Self::Calendar(caps::calendar::Operation::Create) => EffectPolicy::NonIdempotent,
             Self::Calendar(op) if op.change().is_some() => EffectPolicy::NonIdempotent,
-            Self::Mail(caps::mail::Read::Change(_))=>EffectPolicy::NonIdempotent,
-            Self::Mail(caps::mail::Read::Process)=>EffectPolicy::Idempotent,
+            Self::Mail(mail_tools::Read::Change(_))=>EffectPolicy::NonIdempotent,
+            Self::Mail(mail_tools::Read::Process)=>EffectPolicy::Idempotent,
             Self::Process(op) if op.conservative_policy() => EffectPolicy::NonIdempotent,
             Self::Package(_)
             | Self::Source(_)
@@ -815,7 +827,7 @@ impl Tool {
             | Self::WorkControl(_)
             | Self::ProcessPrepare | Self::ProcessStart | Self::ProcessRespond | Self::Choice
             | Self::Screenshot | Self::Repository | Self::DocumentShow => EffectPolicy::NonIdempotent,
-            Self::AskReferrer => EffectPolicy::NonIdempotent,
+            Self::AskQuestion | Self::AskReferrer => EffectPolicy::NonIdempotent,
             Self::Review(caps::ReviewOperation::Evidence) => EffectPolicy::Read,
             Self::Review(caps::ReviewOperation::Learn | caps::ReviewOperation::Record) => EffectPolicy::Idempotent,
             Self::ProcessQuestion | Self::ProcessComplete | Self::WorkUpdate => {
@@ -944,6 +956,23 @@ impl Tool {
                 let (service,connection)=op.account(tx,agent).await?;
                 let review=Box::pin(crate::app::goal::mcp::review::Review::admit(tx,claim.work_id,agent,op)).await?;
                 (service,connection,op.tool().description,op.schema(),None,Permit::Review(review))
+            }
+            Self::AskQuestion => {
+                let (claim, _) = context.work()?;
+                let user = access.work_requester()?.ok_or(InferenceError::Forbidden)?;
+                let (service,connection)=caps::room_account(tx,agent,Some(&caps::ASK_QUESTION)).await?;
+                if access.work()?.messenger_connection_id.is_some_and(|id|id!=connection) {
+                    crate::app::messenger::referrer::Route::for_work(tx,claim.work_id,agent,user).await?.ok_or(InferenceError::Forbidden)?;
+                } else {
+                    let recipient=crate::app::messenger::process_choices::Recipient::admit(tx,agent,user).await?;
+                    if recipient.identity() != (user,service,connection) { return Err(InferenceError::Forbidden); }
+                }
+                if crate::app::orchestration::work::inference::process_operation::scoped(claim) {
+                    return Err(InferenceError::Forbidden);
+                }
+                (service, connection,
+                    caps::ASK_QUESTION.description,
+                    crate::app::messenger::questions::Question::schema(), None, Permit::AskQuestion(user))
             }
             Self::AskReferrer => {
                 let (claim, _) = context.work()?;
@@ -1282,7 +1311,7 @@ impl Tool {
                     service,
                     connection,
                     op.tool().description,
-                    crate::app::process::mcp::schema(op),
+                    crate::app::services::process_commands::schema(op),
                     None,
                     Permit::Process(op, Sha256::digest(level.as_bytes()).into()),
                 )
@@ -1831,6 +1860,7 @@ impl Tool {
                     Permit::Media(_,hash)=>Some(*hash),
                     Permit::Package(permit) => permit.signature(),
                     Permit::Review(review) => Some(review.signature()),
+                    Permit::AskQuestion(user) => Some(Sha256::digest(user.to_be_bytes()).into()),
                     Permit::AskReferrer(q) => Some(q.signature()),
                     Permit::ProcessQuestion(q) => Some(q.signature()),
                     Permit::ProcessComplete(activity) => Some(activity.signature()),
@@ -1921,6 +1951,7 @@ pub(crate) async fn execution_catalogue(
                         | "process_respond"
                         | "chat_choice_resolve"
                         | "goal_retrospective_learn"
+                        | crate::app::messenger::questions::TOOL
                         | "goal_ask_referrer"
                         | "goal_retrospective_record"
                         | "process_activity_complete"
@@ -2152,7 +2183,7 @@ pub(crate) async fn console_probe(
     if !call.arguments.is_empty() {
         return Err(InferenceError::InvalidRequest("console_status takes no arguments."));
     }
-    Box::pin(crate::app::console::Probe::admit(tx,key,binding.agent)).await
+    Box::pin(caps::console::probe(tx,key,binding.agent)).await
 }
 
 pub(crate) async fn summary_reader(
@@ -2226,6 +2257,11 @@ async fn invoke_admitted(
     ))
     .await?;
     let result = match &outcome {
+        Outcome::WaitingForInput(InputWait::Reply) => {
+            savepoint.commit().await.map_err(|_| InferenceError::Storage)?;
+            return Ok(outcome);
+        }
+        Outcome::WaitingForInput(InputWait::Domain(value)) |
         Outcome::Completed(value) | Outcome::Rejected(value) => value,
         Outcome::Observed(..) | Outcome::ApprovalRequired(_) => return Err(InferenceError::Forbidden),
     };
@@ -2312,7 +2348,7 @@ pub(crate) async fn verify_receipt_with_key(
         match call.tool_name.as_str() {
             "process_prepare"|"process_start_conversation"=>{
                 let inputs=Box::pin(prepare_inputs(tx,context,binding,call)).await?;
-                return inputs.verify(tx,call.tool_name=="process_start_conversation",result).await
+                return inputs.verify(tx,call.tool_name=="process_start_conversation",result).await.map_err(Into::into)
             }
             #[cfg(target_os="linux")]
             "chat_screenshot" => {
@@ -2486,7 +2522,7 @@ pub(crate) async fn verify_receipt_with_key(
             if result == INVALID_TOOL_ARGUMENTS || result == READ_UNAVAILABLE {
                 return Ok(());
             }
-            return Box::pin(crate::app::process::mcp::authorize_observation(
+            return Box::pin(crate::app::services::process_commands::authorize_observation(
                 tx, binding.agent, op, &call.arguments, result, binding.connection.filter(|_| binding.ask), None,
             )).await;
         }
@@ -2518,7 +2554,7 @@ pub(crate) async fn verify_receipt_with_key(
                 || result.as_str() == Some(INVALID_TOOL_ARGUMENTS) => Ok(()),
             Permit::Project(_) => project::verify_result(tx, binding.agent, &binding.name, result, binding.connection.filter(|_| binding.ask)).await,
             Permit::Process(_, _) if matches!(result.as_str(), Some(INVALID_TOOL_ARGUMENTS | READ_UNAVAILABLE)) => Ok(()),
-            Permit::Process(op, _) => Box::pin(crate::app::process::mcp::authorize_observation(
+            Permit::Process(op, _) => Box::pin(crate::app::services::process_commands::authorize_observation(
                 tx, binding.agent, op, &call.arguments, result, binding.connection.filter(|_| binding.ask), None,
             )).await,
             _ => Err(InferenceError::Forbidden),
@@ -2536,11 +2572,11 @@ pub(crate) async fn verify_receipt_with_key(
         return Ok(());
     }
     if matches!(permit, Permit::Browser | Permit::VoiceStart(..) | Permit::VoiceStop(..)) { return Ok(()); }
-    if matches!(permit,Permit::Mail(caps::mail::Read::Change(_),_)){
+    if matches!(permit,Permit::Mail(mail_tools::Read::Change(_),_)){
         let current=Box::pin(mail_plan(tx,context,binding,call,encryption.ok_or(InferenceError::Forbidden)?)).await?;
         return if !current.pending(){Ok(())}else{Err(InferenceError::Forbidden)};
     }
-    if matches!(permit,Permit::Mail(caps::mail::Read::Process,_)){
+    if matches!(permit,Permit::Mail(mail_tools::Read::Process,_)){
         let current=Box::pin(mail_plan(tx,context,binding,call,encryption.ok_or(InferenceError::Forbidden)?)).await?;
         return current.verify_processing(result)
     }
@@ -2623,7 +2659,7 @@ pub(crate) async fn verify_receipt_with_key(
         .await;
     }
     if let Permit::Process(op, _) = permit {
-        return Box::pin(crate::app::process::mcp::authorize_observation(
+        return Box::pin(crate::app::services::process_commands::authorize_observation(
             tx, binding.agent, op, &call.arguments, result, binding.connection.filter(|_| binding.ask), None,
         )).await;
     }
@@ -2645,8 +2681,15 @@ pub(crate) async fn verify_receipt_with_key(
         return crate::app::orchestration::work::progress::verify_read(tx, claim, *lease, uri, result).await;
     }
     if let Permit::Review(review) = &permit {
-        let current=Box::pin(review.call(tx,&call.arguments,Some(result))).await?;
+        let (current, _) = Box::pin(service_skill::review_result(tx, review, &call.arguments, Some(result), false)).await?;
         return (current==*result).then_some(()).ok_or(InferenceError::Forbidden);
+    }
+    if let Permit::AskQuestion(user) = permit {
+        if result.as_str() == Some(INVALID_TOOL_ARGUMENTS) {
+            return Ok(());
+        }
+        let (claim, _) = context.work()?;
+        return crate::app::messenger::questions::verify(tx,call.operation_id,claim.work_id,claim.agent_id,user,result).await;
     }
     if let Permit::AskReferrer(q) = &permit {
         let current=Box::pin(q.call(tx,&call.arguments,call.operation_id,false)).await?;
@@ -2659,7 +2702,7 @@ pub(crate) async fn verify_receipt_with_key(
             .ok_or(InferenceError::Forbidden);
     }
     if let Permit::ProcessComplete(activity) = &permit {
-        return activity.verify(&call.arguments, result);
+        return activity.verify(&call.arguments, result).map_err(Into::into);
     }
     if result.is_string() || binding.name == caps::WORK_UPDATE.name {
         return Ok(());
@@ -3002,7 +3045,7 @@ async fn dispatch_admitted(
             .await?
         }
         Permit::Process(op, _) => {
-            match Box::pin(crate::app::process::mcp::read_observed(
+            match Box::pin(crate::app::services::process_commands::read_observed(
                 tx, binding.agent, op, &call.arguments, binding.connection.filter(|_| binding.ask),
             )).await {
                 Ok((value, Some(ids))) => Outcome::Observed(value, ObservedReferences::ProcessMetrics(ids)),
@@ -3062,7 +3105,7 @@ async fn dispatch_admitted(
             }
             Err(service_detail::ReadError::Storage) => return Err(InferenceError::Storage),
         },
-        Permit::Mail(caps::mail::Read::Process,_)=>{
+        Permit::Mail(mail_tools::Read::Process,_)=>{
             let plan=Box::pin(mail_plan(tx,context,binding,call,encryption.ok_or(InferenceError::Forbidden)?)).await?;
             Outcome::Completed(plan.process(tx).await?)
         }
@@ -3083,9 +3126,9 @@ async fn dispatch_admitted(
             Err(error) => return Err(error),
         },
         Permit::ProcessPending(participant) => match Box::pin(
-            crate::app::process::mcp::pending::read(tx, &participant, &call.arguments),
+            crate::app::process::mcp::pending::read(tx, &participant.into_session(), &call.arguments),
         )
-        .await
+        .await.map_err(InferenceError::from)
         {
             Ok(value) => Outcome::Completed(value),
             Err(InferenceError::InvalidRequest(_)) => invalid(),
@@ -3397,26 +3440,44 @@ async fn dispatch_admitted(
                 Err(error) => return Err(error),
             }
         }
-        Permit::Review(review) => match Box::pin(review.call(tx,&call.arguments,None)).await {
-            Ok(value)=>Outcome::Completed(value),
+        Permit::Review(review) => match Box::pin(service_skill::review_result(tx, &review, &call.arguments, None, false)).await {
+            Ok((value, _))=>Outcome::Completed(value),
             Err(InferenceError::InvalidRequest(_))=>invalid(),
             Err(error)=>return Err(error),
         },
         Permit::AskReferrer(q) => match Box::pin(q.call(tx,&call.arguments,call.operation_id,true)).await {
-            Ok(value)=>Outcome::Completed(value),
+            Ok(value)=>Outcome::WaitingForInput(InputWait::Domain(value)),
             Err(InferenceError::InvalidRequest(_))=>invalid(),
             Err(error)=>return Err(error),
         },
-        Permit::ProcessQuestion(q) => match Box::pin(q.call(tx, &call.arguments, true)).await {
+        Permit::ProcessQuestion(q) => match Box::pin(q.call(tx, &call.arguments, true)).await.map_err(InferenceError::from) {
+            Ok(value) if value["waiting_for_human"]==true => Outcome::WaitingForInput(InputWait::Domain(value)),
             Ok(value) => Outcome::Completed(value),
             Err(InferenceError::InvalidRequest(_)) => invalid(),
             Err(error) => return Err(error),
         },
-        Permit::ProcessComplete(activity) => match activity.complete(tx, &call.arguments).await {
+        Permit::ProcessComplete(activity) => match activity.complete(tx, &call.arguments).await.map_err(InferenceError::from) {
             Ok(value) => Outcome::Completed(value),
             Err(InferenceError::InvalidRequest(_)) => invalid(),
             Err(error) => return Err(error),
         },
+        Permit::AskQuestion(user) => {
+            use crate::app::messenger::questions::{publish,Prompt,Address,Question};
+            let Some(question)=Question::parse(Value::Object(call.arguments.clone())) else {
+                return Ok(invalid());
+            };
+            let (claim,lease)=context.work()?;
+            let room:Option<String>=sqlx::query_scalar(
+                "SELECT CASE WHEN message_platform='internal' THEN message_group_id END
+                 FROM work WHERE id=$1 AND agent_id=$2 AND lease_token=$3 AND requester_user_id=$4")
+                .bind(claim.work_id).bind(claim.agent_id).bind(lease).bind(user)
+                .fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?
+                .ok_or(InferenceError::Forbidden)?;
+            let address=Address{id:call.operation_id,work:claim.work_id,attempt:claim.attempt_id,
+                agent:claim.agent_id,user,room:room.and_then(|id|id.parse().ok())};
+            publish(tx,Prompt::Work(address,question)).await?;
+            Outcome::WaitingForInput(InputWait::Reply)
+        }
         Permit::WorkUpdate => {
             let (claim, lease_token) = context.work()?;
             let mut args = call.arguments.clone();
@@ -3501,7 +3562,7 @@ pub(crate) async fn prepare_inputs(tx:&mut Tx<'_>,context:&Context,binding:&Bind
  let Context::Conversation{claim,requester,..}=context else{return Err(InferenceError::Forbidden)};
  let mut arguments=call.arguments.clone();
  if call.tool_name=="process_start_conversation" && arguments.remove("occurrence").is_some_and(|v|v!=1){return Err(InferenceError::Forbidden)}
- crate::app::process::mcp::preparation::inputs(tx,claim.agent_id,*requester,room,claim.round_id,Value::Object(arguments)).await
+ crate::app::process::mcp::preparation::inputs(tx,claim.agent_id,*requester,room,claim.round_id,Value::Object(arguments)).await.map_err(Into::into)
 }
 
 pub(crate) async fn resolve_choice(

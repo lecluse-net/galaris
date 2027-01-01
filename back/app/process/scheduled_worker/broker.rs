@@ -2,13 +2,13 @@
 //! the frozen node, under the live launcher's and agent's permissions.
 use super::{Plan, Run};
 use crate::app::process::{native_launch, python_runner};
-use crate::app::services::rest;
+use crate::app::process::capabilities::rest;
 use crate::core::crypto::Encryption;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "../tests/scheduled_worker/broker/mod.rs"]
 mod tests;
 
@@ -131,21 +131,13 @@ pub(super) fn finish(job: &mut Value, result: Result<Value, rest::Error>) {
     }
 }
 
-use crate::app::{orchestration::checkpoint::effects::EffectCall, inference::contracts::InferenceError};
-use crate::app::mcp::native;
-use crate::app::orchestration::work::inference::process_operation;
-use sha2::{Digest, Sha256};
+use crate::app::process::capabilities::{tools, unavailable};
 use sqlx::Acquire;
 
 pub(super) async fn close(tx: &mut Tx<'_>, run: Uuid, job: &Value) -> Result<(), sqlx::Error> {
     if let Ok(work) = serde_json::from_value::<Uuid>(job["broker"]["work"].clone()) {
-        process_operation::close(
-            tx,
-            run,
-            work,
-            job["broker"]["reply"]["status"] == "completed",
-        )
-        .await?;
+        tools::CLOSE.emit((tx, run, work, job["broker"]["reply"]["status"] == "completed"))
+            .await.map_err(unavailable)??;
     }
     Ok(())
 }
@@ -165,7 +157,7 @@ async fn invoke(
         reject(job);
         return close(tx, run.id, job).await;
     };
-    let operation = process_operation::Operation {
+    let operation = tools::Operation {
         run: run.id,
         node,
         call: id,
@@ -175,9 +167,10 @@ async fn invoke(
         name,
     };
     let mut effect = tx.begin().await?;
-    let result = Box::pin(dispatch(&mut effect, &operation, &job["broker"], key)).await;
+    let result = tools::INVOKE.emit((&mut effect, operation, &job["broker"], key))
+        .await.map_err(unavailable)?;
     match result {
-        Err(InferenceError::Storage) => {
+        Err(tools::Error::Storage) => {
             effect.rollback().await?;
             return Err(sqlx::Error::Protocol(
                 "Could not save an isolated service receipt".into(),
@@ -187,15 +180,15 @@ async fn invoke(
             effect.rollback().await?;
             reject(job);
         }
-        Ok((outcome, binding)) => {
+        Ok((work, outcome)) => {
             effect.commit().await?;
-            job["broker"]["work"] = json!(operation.id());
+            job["broker"]["work"] = json!(work);
             match outcome {
-                native::Outcome::Completed(value) | native::Outcome::Observed(value, _) => {
+                tools::Outcome::Completed(value) => {
                     job["broker"]["reply"] = json!({"status":"completed","output":{"value":value}});
                 }
-                native::Outcome::Rejected(_) => reject(job),
-                native::Outcome::ApprovalRequired(request) => {
+                tools::Outcome::Rejected => reject(job),
+                tools::Outcome::ApprovalRequired(request, binding) => {
                     job["broker"]["approval"] = json!(request);
                     job["broker"]["binding"] = json!(binding);
                     return Ok(());
@@ -204,60 +197,4 @@ async fn invoke(
         }
     }
     close(tx, run.id, job).await
-}
-
-async fn dispatch(
-    tx: &mut Tx<'_>,
-    operation: &process_operation::Operation<'_>,
-    broker: &Value,
-    key: Option<&Encryption>,
-) -> Result<(native::Outcome, String), InferenceError> {
-    let denied = InferenceError::Forbidden;
-    let key = key.ok_or(denied)?;
-    let (claim, lease_token) = operation.admit(tx).await?;
-    let turn_id = claim.run_id;
-    let context = native::Context::Work { claim, lease_token };
-    let tool = native::catalogue_with_key(tx, &context, Some(key))
-        .await?
-        .into_iter()
-        .find(|tool| tool.name == operation.name)
-        .ok_or(denied)?;
-    let arguments = broker["call"]["arguments"]
-        .as_object()
-        .cloned()
-        .ok_or(denied)?;
-    let mut binding = tool.for_call(&arguments).binding;
-    let call = EffectCall {
-        operation_id: operation.id(),
-        turn_id,
-        tool_call_id: operation.call.to_string(),
-        tool_name: tool.name,
-        arguments,
-        policy: tool.policy,
-    };
-    binding.bind_contact_account(tx, &call).await?;
-    let fingerprint = hex::encode(Sha256::digest(
-        serde_json::to_vec(&binding).map_err(|_| denied)?,
-    ));
-    let outcome = if let Some(request) = broker.get("approval") {
-        if broker["binding"] != fingerprint || !binding.requires_approval() {
-            return Err(denied);
-        }
-        let request = serde_json::from_value(request.clone()).map_err(|_| denied)?;
-        Box::pin(native::resume(tx, &context, &binding, &call, request, key)).await?
-    } else {
-        let outcome = Box::pin(native::invoke_with_approval(
-            tx, &context, &binding, &call, key,
-        ))
-        .await?;
-        if let native::Outcome::ApprovalRequired(request) = &outcome {
-            let native::Context::Work { claim, lease_token } = &context else {
-                return Err(denied);
-            };
-            process_operation::park(tx, key, claim, *lease_token, *request, &binding, &call)
-                .await?;
-        }
-        outcome
-    };
-    Ok((outcome, fingerprint))
 }

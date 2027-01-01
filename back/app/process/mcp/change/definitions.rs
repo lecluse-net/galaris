@@ -7,7 +7,7 @@ use crate::app::process::{
 };
 use sha2::{Digest, Sha256};
 
-fn title(args: &Value) -> Result<Option<&str>, InferenceError> {
+fn title(args: &Value) -> Result<Option<&str>, CapabilityError> {
     args["title"]
         .as_str()
         .map(|value| value.trim())
@@ -20,7 +20,7 @@ fn title(args: &Value) -> Result<Option<&str>, InferenceError> {
         })
         .transpose()
 }
-fn code(op: Change, args: &Value) -> Result<&str, InferenceError> {
+fn code(op: Change, args: &Value) -> Result<&str, CapabilityError> {
     let field = if op == Change::New {
         "code"
     } else {
@@ -38,7 +38,7 @@ async fn content(
     op: Change,
     args: &Value,
     id: Option<i32>,
-) -> Result<Source, InferenceError> {
+) -> Result<Source, CapabilityError> {
     // Revisions own both their XML and the import map that resolved it.
     if op == Change::Restore {
         return sqlx::query_as(
@@ -94,7 +94,7 @@ async fn content(
     .await
     .map_err(|e| {
         if e.status().is_server_error() {
-            InferenceError::Storage
+            CapabilityError::Storage
         } else {
             INVALID
         }
@@ -102,7 +102,7 @@ async fn content(
     Ok((xml, sources.or(previous)))
 }
 
-fn digest(xml: &str, sources: Option<&Value>) -> Result<String, InferenceError> {
+fn digest(xml: &str, sources: Option<&Value>) -> Result<String, CapabilityError> {
     let mut hash = Sha256::new();
     hash.update(xml.as_bytes());
     if let Some(sources) = sources {
@@ -116,7 +116,7 @@ async fn administrative(
     tx: &mut Tx<'_>,
     caller: i32,
     level: &str,
-) -> Result<Option<Vec<i32>>, InferenceError> {
+) -> Result<Option<Vec<i32>>, CapabilityError> {
     match level {
         "all" => Ok(None),
         "team" => Ok(Some(
@@ -133,13 +133,13 @@ pub(super) async fn snapshot(
     level: &str,
     op: Change,
     args: &Value,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     let code = code(op, args)?;
     title(args)?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('galaris-process-code:'||$1::text,0))")
         .bind(code).execute(&mut **tx).await.map_err(storage)?;
     let service: i32 =
-        crate::app::services::management_read::lock_by_code(tx, "galaris")
+        crate::app::process::capabilities::engines::lock_by_code(tx, "galaris")
             .await
             .map_err(storage)?
             .ok_or(DENIED)?;
@@ -225,7 +225,7 @@ pub(super) async fn snapshot(
             .await
             .map_err(|e| {
                 if e.status().is_server_error() {
-                    InferenceError::Storage
+                    CapabilityError::Storage
                 } else {
                     INVALID
                 }
@@ -244,7 +244,7 @@ pub(super) async fn apply(
     op: Change,
     args: &Value,
     before: &Value,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     let owner = integer(before.get("editor").unwrap_or(&before["owner"]["id"]))?;
     let code = code(op, args)?;
     let id = if op == Change::New {
@@ -305,5 +305,5 @@ pub(super) async fn apply(
     Ok(value)
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 include!("../../tests/mcp/change/definitions/cases.rs");

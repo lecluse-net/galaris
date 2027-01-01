@@ -6,12 +6,22 @@ use sqlx::PgPool;
 use tokio::time::{self, Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    app::{inference::configured_embeddings, services::native_capabilities::documentation_index_needed},
-    core::crypto::Encryption,
-};
+use crate::core::{crypto::Encryption, events::{Reply, Request}};
 
 use super::{SearchError, Snapshots, search::index_embeddings};
+
+pub static INDEX_NEEDED: Request<for<'a> fn(&'a mut sqlx::PgConnection) -> Reply<'a, Result<bool, ()>>> =
+    Request::new("documentation.index_needed");
+
+pub struct EmbeddingModel {
+    pub key: String,
+    pub embed: Box<dyn for<'a> FnOnce(Option<&'a Encryption>, Vec<String>)
+        -> Reply<'a, Result<Vec<Vec<f32>>, ()>> + Send>,
+}
+
+pub static EMBEDDING_MODEL: Request<for<'a> fn(&'a mut sqlx::PgConnection)
+    -> Reply<'a, Result<Option<EmbeddingModel>, sqlx::Error>>> =
+    Request::new("documentation.embedding_model");
 
 const PERIOD: Duration = Duration::from_secs(30);
 const FIRST_RETRY: Duration = Duration::from_secs(60);
@@ -101,13 +111,19 @@ impl Indexer {
             return Ok(Outcome::CoolingDown);
         }
         let mut tx = pool.begin().await?;
-        if !documentation_index_needed(&mut tx)
+        #[cfg(all(test, galaris_server))]
+        crate::bind_domain_adapters();
+        if !INDEX_NEEDED.emit(&mut *tx)
             .await
+            .map_err(|error| sqlx::Error::Protocol(error.to_string()))?
             .map_err(|_| Error::Policy)?
         {
             return Ok(Outcome::Idle);
         }
-        let Some(model) = configured_embeddings::current(&mut tx).await? else {
+        let Some(model) = EMBEDDING_MODEL.emit(&mut *tx)
+            .await
+            .map_err(|error| sqlx::Error::Protocol(error.to_string()))??
+        else {
             return Ok(Outcome::Idle);
         };
         // Python and Rust share this transaction lock. Neither another worker
@@ -121,10 +137,9 @@ impl Indexer {
             return Ok(Outcome::Busy);
         }
         let corpus = self.sources.current().await.map_err(Error::Source)?;
-        let key = model.key();
+        let key = model.key;
         let update = index_embeddings(&corpus, &key, BATCH_SIZE, &mut tx, |texts| async move {
-            model
-                .embed(encryption, texts)
+            (model.embed)(encryption, texts)
                 .await
                 .map_err(|_| SearchError::Provider)
         })
@@ -146,7 +161,7 @@ impl Indexer {
 
 /// Keep lexical reads available while semantic maintenance is slow or failing.
 /// Worker cancellation or a tick deadline drops its transaction and lock.
-pub(crate) async fn serve_indexing(
+pub async fn serve_indexing(
     pool: PgPool,
     encryption: Option<Arc<Encryption>>,
     sources: Snapshots,
@@ -177,6 +192,6 @@ pub(crate) async fn serve_indexing(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/indexing/mod.rs"]
 mod tests;

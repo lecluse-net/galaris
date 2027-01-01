@@ -4,7 +4,7 @@ JOIN public.process_node_attempts a ON a.node_run_id=n.id
 WHERE n.status IN ('waiting','cancelling') AND r.engine_code='galaris'
   AND r.status IN ('running','cancelling') AND r.deleted_at IS NULL AND r.finished_at IS NULL
   AND a.work_id IS NULL AND a.child_run_id IS NULL
-  AND (a.status IN ('rest_ready','returned','completed','failed','cancelled')
+  AND (a.status='rest_ready'
        OR (a.status='started' AND CASE WHEN pg_input_is_valid(a.receipt->>'lease_until','timestamptz')
           THEN (a.receipt->>'lease_until')::timestamptz<=statement_timestamp() ELSE false END))
   AND r.engine_metadata#>>'{native,status}' IN ('running','cancelling')
@@ -13,12 +13,8 @@ WHERE n.status IN ('waiting','cancelling') AND r.engine_code='galaris'
        OR CASE WHEN pg_input_is_valid(r.engine_metadata#>>'{native,lease_until}','timestamptz')
           THEN (r.engine_metadata#>>'{native,lease_until}')::timestamptz<=statement_timestamp() ELSE false END)
   AND r.launch_snapshot#>>'{definition,graph,schema_version}'='galaris.bpmn/v2'
-  AND (CASE WHEN n.context ? 'native_rest' THEN
-      n.context->'native_rest'=to_jsonb(a.id)
-      AND a.status IN ('rest_ready','started')
-      AND n.context->>'rest_uncertain' IS DISTINCT FROM 'true'
-      ELSE jsonb_path_exists(r.launch_snapshot #> '{definition,graph}',
-      '$.nodes[*] ? (@.id == $key && @.kind == "rest")',jsonb_build_object('key',n.node_key)) END)
+  AND n.context->'native_rest'=to_jsonb(a.id)
+  AND n.context->>'rest_uncertain' IS DISTINCT FROM 'true'
   AND NOT EXISTS (SELECT FROM public.process_node_attempts newer WHERE newer.node_run_id=n.id AND newer.number>a.number)
   AND (coalesce(r.engine_metadata#>>'{native,paused}','false')='false'
       OR r.engine_metadata#>>'{native,step_pending}'='true'

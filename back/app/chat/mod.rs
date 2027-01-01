@@ -59,3 +59,5 @@ pub(crate) const MODULE: Module = Module {
     actions: &[&conversation_migration::MERGE_LEGACY_CONVERSATION],
     ..Module::new("app.chat")
 };
+
+pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");

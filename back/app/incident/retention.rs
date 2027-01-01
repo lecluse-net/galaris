@@ -10,7 +10,7 @@ use crate::core::params;
 const RETENTION_PARAM: &str = "INCIDENT_TRACE_RETENTION_DAYS";
 const BATCH_SIZE: i64 = 100;
 
-pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
+pub async fn serve(pool: PgPool, shutdown: CancellationToken) {
     let mut timer = interval(Duration::from_secs(3_600));
     timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {

@@ -148,6 +148,7 @@ async fn fixture(
 #[ignore = "requires synchronized disposable PostgreSQL and exclusive Messenger settings"]
 async fn postgres_matrix_delivery_rechecks_account_and_room_and_journals_effects()
 -> Result<(), Error> {
+    crate::subscribe_response_events();
     crate::core::tls::install_default();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
     assert_eq!(

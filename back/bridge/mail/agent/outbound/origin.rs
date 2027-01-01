@@ -16,7 +16,7 @@ impl Origin {
     pub(in crate::bridge::mail::agent) async fn admit(
         tx: &mut Transaction<'_, Postgres>,
         agent: i32,
-        account: &crate::app::services::native_capabilities::mail::Account,
+        account: &crate::app::messenger::mail_tools::Account,
         fingerprint: &str,
         filters: &Value,
         protocol: &Value,

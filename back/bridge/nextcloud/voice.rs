@@ -39,7 +39,7 @@ impl Drop for Registration {
     }
 }
 
-pub(crate) async fn listen<C: Session>(
+pub async fn listen<C: Session>(
     state: AppState,
     scope: C::Scope,
     account: Arc<C::Account>,
@@ -204,11 +204,11 @@ async fn connect<C: Session>(
     failed
 }
 
-pub(crate) fn valid_room(room: &str) -> bool {
+pub fn valid_room(room: &str) -> bool {
     ocs::token(room)
 }
 
-pub(crate) async fn dial<C: Session>(
+pub async fn dial<C: Session>(
     state: &AppState,
     scope: C::Scope,
     account: &C::Account,
@@ -228,11 +228,11 @@ pub(crate) async fn dial<C: Session>(
     connect(state, scope, account, stop, &ring, call, Some(dial)).await
 }
 
-pub(crate) const PROTOCOL: &str = super::talk::PROTOCOL;
-pub(crate) const LABEL: &str = super::talk::LABEL;
+pub const PROTOCOL: &str = super::talk::PROTOCOL;
+pub const LABEL: &str = super::talk::LABEL;
 
 // The application admits and owns the session. The adapter owns signaling and media.
-pub(crate) trait Session: Send + Sized + 'static {
+pub trait Session: Send + Sized + 'static {
     type Account: Account + 'static;
     type Scope: Copy + Send + Sync + 'static;
     type Peer: MediaPeer;
@@ -249,14 +249,14 @@ pub(crate) trait Session: Send + Sized + 'static {
     fn finish(self, failed: bool) -> impl Future<Output = ()> + Send;
 }
 
-pub(crate) struct IceServer {
+pub struct IceServer {
     pub urls: Vec<String>,
     pub username: Option<String>,
     pub credential: Option<String>,
 }
 
 /// Media belongs to the host. Signaling never selects or opens a Chat session.
-pub(crate) trait MediaPeer: Clone + Send + Sync + 'static {
+pub trait MediaPeer: Clone + Send + Sync + 'static {
     type Audio: Send + 'static;
     fn publish(servers: Vec<IceServer>) -> impl Future<Output=Result<(Self,String,Self::Audio),()>> + Send;
     fn subscribe(sdp: &str, servers: Vec<IceServer>) -> impl Future<Output=Result<(Self,String,Self::Audio),()>> + Send;

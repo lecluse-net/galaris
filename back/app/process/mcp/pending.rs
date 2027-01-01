@@ -1,12 +1,12 @@
 //! List the assigned human's live requests. Closing an attempt, changing
 //! participant or cancelling the run invalidates the previously returned page.
 use super::*;
-use crate::app::messenger::process_choices::Participant;
-pub(crate) async fn read(
+use crate::app::process::capabilities::answers::Participant;
+pub async fn read(
     tx: &mut Tx<'_>,
     participant: &Participant,
     args: &Map<String, Value>,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     if args.keys().any(|k| k != "page") {
         return Err(INVALID);
     }
@@ -36,7 +36,7 @@ async fn active(
     tx: &mut Tx<'_>,
     participant: &Participant,
     meta: &Value,
-) -> Result<bool, InferenceError> {
+) -> Result<bool, CapabilityError> {
     if meta["assigned_user_id"] != participant.user {
         return Ok(false);
     }
@@ -71,12 +71,12 @@ async fn active(
 
 // A response from the same turn can legitimately remove an item from the
 // page. Revalidate each prior item against a live or completed assignment.
-pub(crate) async fn verify(
+pub async fn verify(
     tx: &mut Tx<'_>,
     participant: &Participant,
     args: &Map<String, Value>,
     result: &Value,
-) -> Result<(), InferenceError> {
+) -> Result<(), CapabilityError> {
     let live = read(tx, participant, args).await?;
     if &live == result {
         return Ok(());
@@ -117,45 +117,44 @@ pub(crate) async fn verify(
 }
 
 /// Recheck the assignment behind an activity question before repeating it.
-pub(crate) async fn reminder_active(
+pub async fn reminder_active(
     tx: &mut Tx<'_>,
     id: uuid::Uuid,
     agent: i32,
     user: i32,
+    attempt: uuid::Uuid,
+    run: &Value,
+    question: &str,
+    room: &str,
 ) -> Result<bool, sqlx::Error> {
-    let active = sqlx::query(
-        "SELECT a.id FROM public.messenger_interactions i
-         JOIN public.process_node_attempts a ON a.id=CASE WHEN pg_input_is_valid(i.metadata->>'attempt_id','uuid')
-           THEN (i.metadata->>'attempt_id')::uuid END
+    let active = sqlx::query_scalar::<_, uuid::Uuid>(
+        "SELECT a.work_id FROM public.process_node_attempts a
          JOIN public.process_node_runs n ON n.id=a.node_run_id
          JOIN public.process_runs r ON r.id=n.run_id
-         JOIN public.work w ON w.id=a.work_id
-         WHERE i.id=$1 AND i.agent_id=$2 AND i.metadata->'assigned_user_id'=to_jsonb($3::integer)
-           AND i.metadata->'question_id'=to_jsonb(i.id) AND i.metadata->'run_id'=to_jsonb(r.id)
-           AND a.status='accepted' AND n.status='waiting' AND n.context->'human_user_id'=to_jsonb($3::integer)
-           AND n.context#>>'{activity_question,status}'='pending' AND n.context#>'{activity_question,id}'=to_jsonb(i.id)
+         WHERE a.id=$4 AND to_jsonb(r.id)=$5 AND a.status='accepted' AND n.status='waiting' AND n.context->'human_user_id'=to_jsonb($3::integer)
+           AND n.context#>>'{activity_question,status}'='pending' AND n.context#>'{activity_question,id}'=to_jsonb($1::uuid)
            AND n.context#>'{activity_question,user_id}'=to_jsonb($3::integer)
-           AND n.context#>>'{activity_question,question}'=i.body
-           AND n.context#>>'{human_request_delivery,room_id}'=i.room_id
+           AND n.context#>>'{activity_question,question}'= $6
+           AND n.context#>>'{human_request_delivery,room_id}'= $7
            AND r.status IN ('waiting','running','queued') AND r.engine_code='galaris' AND r.deleted_at IS NULL
            AND r.launcher_agent_id=$2 AND r.requester_user_id=$3
            AND coalesce(r.engine_metadata#>>'{native,cancel_requested}','false')='false'
-           AND n.context->'native_work'=to_jsonb(w.id) AND w.data->'native_process_activity'='true'
-           AND w.agent_id=$2 AND w.requester_user_id=$3 AND w.data#>'{input_request,key}'=to_jsonb(i.id)
-           AND w.status='DISPATCH' AND w.paused AND NOT w.cancel_requested AND w.deleted_at IS NULL
-         FOR SHARE OF r,n,a,w",
+           AND n.context->'native_work'=to_jsonb(a.work_id)
+         FOR SHARE OF r,n,a",
     )
     .bind(id)
     .bind(agent)
-    .bind(user)
+    .bind(user).bind(attempt).bind(run).bind(question).bind(room)
     .fetch_optional(&mut **tx)
     .await?;
-    if active.is_none() {
+    let Some(work) = active else { return Ok(false); };
+    if !crate::app::process::capabilities::work::REMINDER.emit((&mut *tx, work, id, agent, user))
+        .await.map_err(crate::app::process::capabilities::unavailable)?? {
         return Ok(false);
     }
     match super::activity::owner(tx, agent).await {
         Ok(owner) => Ok(owner == user),
-        Err(InferenceError::Storage) => Err(sqlx::Error::Protocol("Activity access unavailable".into())),
+        Err(CapabilityError::Storage) => Err(sqlx::Error::Protocol("Activity access unavailable".into())),
         Err(_) => Ok(false),
     }
 }

@@ -2,7 +2,7 @@
 //! agent and verify its physical bytes before discarding the durable output.
 use super::RepairError;
 use crate::{
-    app::{document, file_share, messenger, process},
+    app::{document, file_share, messenger},
     core::http::AppState,
     core::storage::{DiskError, DiskIdentity, configured_file_root, file_key},
 };
@@ -40,7 +40,7 @@ pub(super) async fn verify(
     } else if uri.starts_with("chat://") {
         messenger::agent_chat_attachment_sql().to_owned()
     } else if uri.starts_with("galaris://processes/runs/") {
-        process::agent_attachment_sql()
+        file_share::process_directory::agent_attachment_sql()
     } else {
         return Err(RepairError::Conflict);
     };

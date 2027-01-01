@@ -33,7 +33,7 @@ pub(super) const RECEIPT_KEY: &str = "agent_inference_receipts";
 mod approval;
 pub(crate) mod checkpoint;
 pub(crate) use approval::{
-    WaitingTool, approval_room, lock_chat_approval, parked_tool, suspend_for_tool,
+    WaitingTool, lock_chat_approval, parked_tool, suspend_for_tool,
     verified_tools, verify_publication, waiting_tool,
 };
 

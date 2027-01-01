@@ -1,0 +1,113 @@
+[
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "memory_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "memory_id"
+      ]
+    },
+    "effect": null,
+    "service": "memory",
+    "name": "memory_forget",
+    "description": "Permanently forget one of your memories, including every stored revision. Use the exact UUID returned by file_search on memory://. Items directly representing Contacts, Documents, Files or other source-owned resources cannot be forgotten here. A personal fact linked to those resources remains forgettable.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "contradicts_memory_id": {},
+        "expected_revision": {},
+        "fact": {},
+        "keywords": {},
+        "temporal": {},
+        "title": {
+          "type": "string"
+        }
+      }
+    },
+    "effect": null,
+    "service": "memory",
+    "name": "memory_remember",
+    "description": "Store one durable governed memory as one atomic structured fact. Supply fact with subject_ref (an existing Contact or Document URI; omit for the current contact or agent), one snake_case predicate and one raw scalar value or {ref: URI}. Keep paragraphs and summaries out of value. If one assertion could change while another stays true, use separate calls. For example, save report_day=friday and report_format=pdf separately. Skip any combined recap. The server records attribution and timestamps separately. Legacy content accepts a structured fact encoded as JSON, never prose or HTML. Use sparingly for an explicit memory request, a correction, or an especially important confirmed fact worth retaining immediately. Leave routine extraction and duplicate checking to Dream; skip equivalent known memories. Storage is immediate and auditable. Never store contact emails, phone numbers, postal addresses or messaging identifiers here: Contacts handles them separately. Keep a person's preferences or decisions without their coordinates. For a correction or conflicting claim about a known personal memory, supply contradicts_memory_id and its expected_revision: both claims are preserved with an explicit contradiction link. A changed target requires rereading; never guess its UUID. Keywords may be an array of strings or a JSON-encoded array string. Optional temporal contains partial year/month/day/weekday (Monday=1..Sunday=7)/hour/minute in Galaris's configured timezone. Unset components are wildcards. An anchor excludes automatic recall outside its period and forces priority inclusion when it matches, subject to access and context budgets. Use it for intended reminders, not historical timestamps or ordinary facts; never default to today.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "room_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "room_id"
+      ]
+    },
+    "effect": null,
+    "service": "memory",
+    "name": "memory_summarize",
+    "description": "Extract separate atomic facts from room messages, including linked subjects, raw values, decisions, commitments and open questions. Supply limit to select the most recent messages. Existing memories are preserved; no raw-transcript fallback on model failure. Use only when the conversation is explicitly worth retaining.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        }
+      }
+    },
+    "effect": null,
+    "service": "memory",
+    "name": "memory_upcoming",
+    "description": "List accessible memories matching now or the configured upcoming time window, independently of text similarity. Use offset to read further pages. Does not schedule notifications.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  }
+]

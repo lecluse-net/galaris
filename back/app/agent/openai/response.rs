@@ -1,6 +1,6 @@
 use super::*;
 
-pub(crate) struct Completion {
+pub struct Completion {
     id: String,
     created: i64,
     pub stream: bool,

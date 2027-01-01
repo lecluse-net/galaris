@@ -11,6 +11,8 @@ pub(crate) mod directory_search;
 pub(crate) mod directory_receipts;
 pub(crate) mod goal_directory;
 pub(crate) mod process_directory;
+pub(crate) mod process_requests;
+mod process_attachments;
 pub(crate) mod resource_directory;
 pub(crate) mod skill_directory;
 #[cfg(target_os = "linux")]
@@ -165,3 +167,5 @@ pub(crate) const EVENTS: crate::core::websocket::EventPolicy = crate::core::webs
         })
     },
 };
+
+pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");

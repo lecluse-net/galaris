@@ -103,7 +103,7 @@ async fn postgres_chat_history_limits_only_the_model_context()
     sqlx::query("UPDATE messenger_messages SET created_at='2024-07-15 10:34:56+00',
         metadata=metadata || '{\"sender_display_name\":\"Synthetic Alex\"}'::jsonb WHERE id=ANY($1)")
         .bind(&ids).execute(&mut *db).await?;
-    let context = history(&mut db, &target, ids[25]).await?;
+    let context = history(&mut db, &target, ids[25], crate::app::inference::facade::strip_history_headers).await?;
     assert_eq!(context.len(), 24);
     for (index, message) in context[..23].iter().enumerate() {
         assert_eq!(message.role, PromptRole::User);
@@ -117,7 +117,7 @@ async fn postgres_chat_history_limits_only_the_model_context()
     ).await.unwrap();
     sqlx::query("UPDATE messenger_messages SET contact_memory_item_id=$1 WHERE id=$2")
         .bind(contact).bind(ids[1]).execute(&mut *db).await?;
-    let attributed = history(&mut db, &target, ids[25]).await?;
+    let attributed = history(&mut db, &target, ids[25], crate::app::inference::facade::strip_history_headers).await?;
     assert!(attributed[0].content.ends_with(&format!(
         " | Alex Lee (user:{}; contact:{contact}) | human] Message 1", target.requester
     )));
@@ -141,7 +141,7 @@ async fn postgres_chat_history_limits_only_the_model_context()
                 .execute(&mut *db)
                 .await?;
         }
-        let updated = history(&mut db, &target, ids[25]).await?;
+        let updated = history(&mut db, &target, ids[25], crate::app::inference::facade::strip_history_headers).await?;
         assert_eq!(updated.len(), messages);
         assert_eq!(updated.last().unwrap().content.split_once(" | human] ").unwrap().1, "界".repeat(chars));
     }

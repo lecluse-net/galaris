@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::{inference::embedded_anthropic::fixture, llm::fixture_catalog::with_catalog_slot};
 use crate::app::{
-    inference::worker, process::mcp::change, services::native_capabilities::ProcessChange,
+    inference::worker, process::mcp::change, process::mcp::Change as ProcessChange,
     orchestration::work::native_text,
 };
 use axum::{Json, routing::post};
@@ -257,7 +257,7 @@ async fn activity(
             .await?;
         assert!(matches!(
             change::snapshot(&mut tx, agent, "usage", op, &args, operation, Some(&key)).await,
-            Err(crate::app::inference::contracts::InferenceError::Forbidden)
+            Err(crate::app::process::capabilities::CapabilityError::Forbidden)
         ));
         sqlx::query("UPDATE public.agents SET user_id=$2 WHERE id=$1")
             .bind(executor)
@@ -282,6 +282,9 @@ async fn activity(
     let run: Uuid = serde_json::from_value(result["run_id"].clone())?;
     tx.commit().await?;
     if with_rest {
+        for _ in 0..3 {
+            assert!(Box::pin(scheduled_worker::step_selected(&pool, Some(&key), Some(run))).await?);
+        }
         let attempt: Uuid = sqlx::query_scalar(
             "SELECT a.id FROM process_node_attempts a JOIN process_node_runs n
             ON n.id=a.node_run_id WHERE n.run_id=$1 AND a.status='rest_ready'",
@@ -295,12 +298,15 @@ async fn activity(
         }
         assert_eq!(effects.load(Ordering::SeqCst), 1);
         assert!(scheduled_worker::step_selected(&pool, Some(&key), Some(run)).await?);
+        assert!(Box::pin(scheduled_worker::step_selected(&pool, Some(&key), Some(run))).await?);
         let amount:i32=sqlx::query_scalar("SELECT (a.input#>>'{amount,value}')::int FROM process_node_attempts a
             JOIN process_node_runs n ON n.id=a.node_run_id WHERE n.run_id=$1 AND n.node_key='Check'")
             .bind(run).fetch_one(&pool).await?;
         assert_eq!(amount, 12);
     } else if deliver {
-        assert!(scheduled_worker::step_selected(&pool, Some(&key), Some(run)).await?);
+        for _ in 0..3 {
+            assert!(Box::pin(scheduled_worker::step_selected(&pool, Some(&key), Some(run))).await?);
+        }
     } else {
         for _ in 0..3 {
             assert!(Box::pin(scheduled_worker::step_with_key(&pool, Some(&key))).await?)
@@ -406,7 +412,7 @@ pub(super) async fn submit(
         process::mcp::reply::{Mode, evaluate, respond},
     };
     let mut tx = pool.begin().await?;
-    let participant = Participant::lock(&mut tx, agent, user, room).await?;
+    let participant = Participant::lock(&mut tx, agent, user, room).await?.into_session();
     let round = Uuid::new_v4();
     let message:Uuid=sqlx::query_scalar("INSERT INTO public.messenger_messages(id,messenger_room_id,connection_id,service_id,remote_message_id,direction,platform,user_id,requester_user_id,messenger_user_id,sender_messenger_user_id,text,status)
  SELECT gen_random_uuid(),r.id,r.connection_id,u.service_id,$3,'inbound','internal',u.external_id,$2,u.id,u.id,'14','admitted'
@@ -475,7 +481,7 @@ pub(super) async fn submit(
         // Chat can verify the response after commit while the worker claims
         // the next step. Neither the run nor its completed attempt may block.
         let mut replay = pool.begin().await?;
-        let participant = Participant::lock(&mut replay, agent, user, room).await?;
+        let participant = Participant::lock(&mut replay, agent, user, room).await?.into_session();
         let receipt = evaluate(&mut replay, &participant, Mode::Receipt, values).await?;
         assert_eq!(receipt["completed"], true);
         assert_eq!(receipt["applied"], false);

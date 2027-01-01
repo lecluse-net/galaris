@@ -4,6 +4,7 @@ mod catalogue;
 pub(crate) mod change;
 mod content;
 mod edit;
+pub(crate) mod projections;
 mod models;
 mod privileges;
 mod read;
@@ -21,3 +22,5 @@ pub(crate) const MODULE: Module = Module {
     privileges: privileges::DEFINITIONS,
     ..Module::new("app.topic")
 };
+
+pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");

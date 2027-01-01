@@ -1,0 +1,29 @@
+[package]
+name = "galaris-bridge-samba"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+# Tests using server subscriptions or cross-domain fixtures run in the backend harness.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(galaris_server)'] }
+
+[dependencies]
+galaris-core-storage = { path = "../../core/storage" }
+galaris-core-util = { path = "../../core/util" }
+axum.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+mime_guess.workspace = true
+regex.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+unicode-normalization.workspace = true
+url.workspace = true
+uuid.workspace = true

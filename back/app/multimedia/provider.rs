@@ -4,7 +4,26 @@ use serde_json::Value;
 use url::Url;
 
 use super::contracts::{self, ArtifactSource, ExchangeError};
-use crate::{app::llm::provider_resources, bridge};
+use crate::{app::llm::provider_resources, core::events::Reply};
+
+type Exchange<'a> = Reply<'a, Result<contracts::Observation, ExchangeError>>;
+type Submit = for<'a> fn(&'a Transport, &'a contracts::Request) -> Exchange<'a>;
+
+pub(crate) struct Adapters {
+    pub openrouter: Submit,
+    pub elevenlabs: Submit,
+    pub suno: for<'a> fn(&'a Transport, &'a contracts::Request, &'a str) -> Exchange<'a>,
+    pub suno_poll: for<'a> fn(&'a Transport, &'a str) -> Exchange<'a>,
+    pub suno_model: fn(&str) -> bool,
+}
+
+pub(crate) static ADAPTERS: std::sync::OnceLock<Adapters> = std::sync::OnceLock::new();
+
+fn adapters() -> &'static Adapters {
+    #[cfg(test)]
+    crate::bind_domain_adapters();
+    ADAPTERS.get().expect("Multimedia provider bindings")
+}
 
 pub(crate) struct Transport {
     client: reqwest::Client,
@@ -167,10 +186,10 @@ pub(crate) fn supported_model(operation: &str, provider: &str, model: &str) -> b
         }
         ("music_generate", "openrouter") => !model.is_empty(),
         ("music_generate", "elevenlabs") => model.starts_with("music_"),
-        ("music_generate", "sunoapi") => bridge::sunoapi::generation::model_supported(model),
+        ("music_generate", "sunoapi") => (adapters().suno_model)(model),
         ("sound_generate", "sunoapi") => model
             .strip_prefix("sound:")
-            .is_some_and(bridge::sunoapi::generation::model_supported),
+            .is_some_and(adapters().suno_model),
         ("sound_generate", "elevenlabs") => model.starts_with("eleven_text_to_sound"),
         _ => false,
     }
@@ -203,9 +222,9 @@ impl Provider {
             return Err(ExchangeError::InvalidRequest);
         }
         match self {
-            Self::OpenRouter => bridge::openrouter::generation::submit(transport, input).await,
-            Self::SunoApi => bridge::sunoapi::generation::submit(transport, input, callback).await,
-            Self::ElevenLabs => bridge::elevenlabs::generation::submit(transport, input).await,
+            Self::OpenRouter => (adapters().openrouter)(transport, input).await,
+            Self::SunoApi => (adapters().suno)(transport, input, callback).await,
+            Self::ElevenLabs => (adapters().elevenlabs)(transport, input).await,
         }
     }
 
@@ -219,7 +238,7 @@ impl Provider {
             return Err(ExchangeError::InvalidRequest);
         }
         match self {
-            Self::SunoApi => bridge::sunoapi::generation::poll(transport, external_id).await,
+            Self::SunoApi => (adapters().suno_poll)(transport, external_id).await,
             Self::OpenRouter | Self::ElevenLabs => Err(ExchangeError::InvalidRequest),
         }
     }

@@ -46,6 +46,7 @@ async fn bot(State(sends): State<Sends>, request: Request) -> Json<Value> {
 #[ignore = "requires synchronized disposable Rust integration PostgreSQL"]
 async fn postgres_telegram_delivery_rechecks_authority_and_never_resends_unknown_effects()
 -> Result<(), Box<dyn Error>> {
+    crate::subscribe_response_events();
     let settings = Settings::from_env()?;
     assert_eq!(settings.app_env, "test");
     assert_eq!(settings.database.name, "rust_test");

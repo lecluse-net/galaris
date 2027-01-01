@@ -1,7 +1,16 @@
 //! Trace disclosure needs two distinct accounts and a live supervisor.
 //! The grant is for a bounded, immutable response, never a future query.
 use super::*;
+use crate::app::incident::inspection::{self as incident_inspection, InspectionError};
 use crate::app::services::native_capabilities::{self as native, Inspection};
+
+fn incident_error(error: InspectionError) -> InferenceError {
+    match error {
+        InspectionError::Forbidden => InferenceError::Forbidden,
+        InspectionError::InvalidSelection => InferenceError::InvalidRequest("Invalid incident selection."),
+        InspectionError::Storage => InferenceError::Storage,
+    }
+}
 
 #[derive(serde::Serialize)]
 pub(crate) struct Grant {
@@ -17,15 +26,15 @@ impl Grant {
     pub(crate) async fn authorize_observation(
         self, db: &mut Tx<'_>, op: Inspection, args: Value, result: &Value,
     ) -> Result<(), InferenceError> {
-        use crate::app::{conversation, incident, inference, multimedia};
+        use crate::app::{conversation, inference, multimedia};
         let denied = InferenceError::Forbidden;
         let id = |field: &str| serde_json::from_value::<Uuid>(args[field].clone()).map_err(|_| denied);
         match op {
             Inspection::Calls => inference::inspection::verify_list(db, self.owner, self.members, args, result).await,
             Inspection::Call => inference::inspection::verify_detail(db, self.owner, self.members.as_deref(), args, result).await,
-            Inspection::Incidents | Inspection::Incident => incident::inspection::authorize_observation(
+            Inspection::Incidents | Inspection::Incident => incident_inspection::authorize_observation(
                 db, self.members.as_deref(), op == Inspection::Incidents, &args, result,
-            ).await,
+            ).await.map_err(incident_error),
             Inspection::Round | Inspection::Voice => {
                 let voice = op == Inspection::Voice;
                 let round = id(if voice { "turn_id" } else { "round_id" })?;
@@ -114,13 +123,14 @@ impl Grant {
             .await;
         }
         if inspection.incident() {
-            return crate::app::incident::inspection::inspect(
+            return incident_inspection::inspect(
                 db,
                 self.members.as_deref(),
                 inspection == Inspection::Incidents,
                 args,
             )
-            .await;
+            .await
+            .map_err(incident_error);
         }
         crate::app::inference::inspection::inspect(
             db,

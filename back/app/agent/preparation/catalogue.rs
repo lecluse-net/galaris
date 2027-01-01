@@ -370,7 +370,7 @@ async fn persist_delete_group(
     Ok(())
 }
 
-pub(in crate::app::agent) async fn apply_reference(
+pub(in super::super) async fn apply_reference(
     tx: &mut Transaction<'_, Postgres>,
     operation: crate::app::agent::directory::management::Change,
     manager: i32,

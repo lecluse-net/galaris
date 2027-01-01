@@ -42,6 +42,7 @@ fn category_label_is_trimmed_and_rejects_empty_or_oversized_values() {
 }
 
 pub(in crate::app::goal) async fn user(pool: &PgPool, role: &[&str]) -> (i32, String) {
+    crate::subscribe_scheduled_events();
     let identity = Uuid::new_v4();
     let id: i32 = sqlx::query_scalar(
         "INSERT INTO users (email, hashed_password, is_active)
@@ -185,7 +186,7 @@ async fn postgres_goal_create_resume_and_queue_with_live_referrer_and_private_tr
         routes().with_state(state.clone()),
         state.clone(),
         "https://example.invalid",
-        &crate::app::realtime::POLICIES,
+        &crate::WEBSOCKET_POLICIES,
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let uri = format!("http://{}/api/goals", listener.local_addr().unwrap());

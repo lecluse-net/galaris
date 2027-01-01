@@ -129,7 +129,7 @@ impl Carrier {
         ).bind(self.id).bind(&self.metadata).bind(user)
         .fetch_optional(&mut *db).await?.ok_or_else(conflict)?;
         self.lock_version = version;
-        websocket::notify(db, "document.update", None, notice).await?;
+        websocket::notify(db, crate::app::document::events::UPDATED, None, notice).await?;
         Ok(())
     }
 }

@@ -1,12 +1,18 @@
 //! Use the Incident journal's own read projections. Titles, counters and
 //! remediation in a pattern aggregate incidents across unrelated agents.
 use super::read;
-use crate::app::inference::contracts::InferenceError;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug)]
+pub enum InspectionError {
+    Forbidden,
+    InvalidSelection,
+    Storage,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,10 +42,10 @@ fn size() -> i64 {
     50
 }
 
-pub(crate) async fn authorize_observation(
+pub async fn authorize_observation(
     db: &mut PgConnection, members: Option<&[i32]>, list: bool, args: &Value, result: &Value,
-) -> Result<(), InferenceError> {
-    let denied = InferenceError::Forbidden;
+) -> Result<(), InspectionError> {
+    let denied = InspectionError::Forbidden;
     // Ignore diagnostic contents here. Only the returned identities determine access.
     #[derive(Deserialize)]
     struct Identity {
@@ -72,19 +78,18 @@ pub(crate) async fn authorize_observation(
           WHERE i.id=ANY($1) AND ($2::int[] IS NULL OR i.agent_id=ANY($2))
             AND ($3 OR EXISTS (SELECT FROM public.failure_incident_traces t WHERE t.incident_id=i.id FOR SHARE))
           ORDER BY i.id FOR SHARE OF i",
-    ).bind(&ids).bind(members).bind(list).fetch_all(db).await.map_err(|_| InferenceError::Storage)?;
+    ).bind(&ids).bind(members).bind(list).fetch_all(db).await.map_err(|_| InspectionError::Storage)?;
     (visible.len() == ids.len()).then_some(()).ok_or(denied)
 }
 
-pub(crate) async fn inspect(
+pub async fn inspect(
     db: &mut PgConnection,
     members: Option<&[i32]>,
     list: bool,
     args: Value,
-) -> Result<String, InferenceError> {
-    let invalid = || InferenceError::InvalidRequest("Invalid incident selection.");
+) -> Result<String, InspectionError> {
     let output = if list {
-        let q: List = serde_json::from_value(args).map_err(|_| invalid())?;
+        let q: List = serde_json::from_value(args).map_err(|_| InspectionError::InvalidSelection)?;
         if q.page < 1
             || q.page_size < 1
             || q.occurred_from
@@ -95,7 +100,7 @@ pub(crate) async fn inspect(
                 .flatten()
                 .any(|value| value.contains('\0'))
         {
-            return Err(invalid());
+            return Err(InspectionError::InvalidSelection);
         }
         let rows = read::incidents(
             db,
@@ -112,16 +117,16 @@ pub(crate) async fn inspect(
             },
         )
         .await
-        .map_err(|_| InferenceError::Storage)?;
+        .map_err(|_| InspectionError::Storage)?;
         serde_json::to_string(&rows)
     } else {
-        let q: Selection = serde_json::from_value(args).map_err(|_| invalid())?;
+        let q: Selection = serde_json::from_value(args).map_err(|_| InspectionError::InvalidSelection)?;
         let detail = read::detail(db, q.incident_id, members)
             .await
-            .map_err(|_| InferenceError::Storage)?
-            .ok_or(InferenceError::Forbidden)?;
+            .map_err(|_| InspectionError::Storage)?
+            .ok_or(InspectionError::Forbidden)?;
         serde_json::to_string(&detail)
     }
-    .map_err(|_| InferenceError::Storage)?;
+    .map_err(|_| InspectionError::Storage)?;
     Ok(output)
 }

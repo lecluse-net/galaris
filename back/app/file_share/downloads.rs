@@ -181,11 +181,11 @@ async fn records(
     query: Option<&str>,
     projection: Projection,
 ) -> Result<Vec<Record>, ApiError> {
-    use crate::app::{messenger, process};
+    use crate::app::messenger;
     static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         include_str!("downloads/accessible.sql")
             .replace("/* chat account */", messenger::agent_chat_account_sql())
-            .replace("/* process */", &process::agent_attachment_sql())
+            .replace("/* process */", &super::process_directory::agent_attachment_sql())
     });
     Ok(sqlx::query_as::<_, Record>(SQL.as_str())
         .bind(agent)
@@ -382,7 +382,7 @@ pub(super) async fn agent_source(
              CROSS JOIN LATERAL (SELECT $2::text AS uri, f.sha256 AS digest) source
              CROSS JOIN LATERAL ({}) p
              WHERE f.id=p.file_id AND f.id=$3",
-            crate::app::process::agent_attachment_sql()
+            super::process_directory::agent_attachment_sql()
         ));
         sqlx::query_scalar::<_, Uuid>(PROCESS_FILE.as_str())
         .bind(agent)

@@ -21,12 +21,12 @@ use crate::core::{
 
 const ACCESS: &str = "TEAM_ACCESS";
 const MEMBERS_EDIT: &str = "TEAM_MEMBERS_EDIT";
-pub(crate) type Project = fn(&mut PgConnection) -> BoxFuture<'_, Result<(), sqlx::Error>>;
+pub type Project = fn(&mut PgConnection) -> BoxFuture<'_, Result<(), sqlx::Error>>;
 
 #[derive(Clone, Copy)]
 struct Projection(Project);
 
-pub(crate) fn routes(project: Project) -> Router<AppState> {
+pub fn routes(project: Project) -> Router<AppState> {
     Router::new()
         .route("/api/agents/teams/agents", get(agents))
         .route(

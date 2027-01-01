@@ -4,6 +4,7 @@ use crate::app::process::{lab_run_evidence, launch_lab_case};
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_process_lab_replay_and_visibility_follow_live_grants() {
+    crate::subscribe_process_events();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

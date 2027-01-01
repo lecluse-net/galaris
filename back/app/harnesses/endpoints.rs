@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::changes;
 use crate::{
-    app::inference::transport::provider_transport,
+    app::llm::provider_resources,
     core::{http::{ApiError, AppState}, params::reveal_managed_secret},
 };
 
@@ -141,8 +141,7 @@ fn credential(
 }
 
 async fn discover(base_url: &str, token: Option<&str>) -> Result<Vec<String>, ApiError> {
-    let transport = provider_transport().map_err(|_| unavailable())?;
-    let client = transport.inner().ok_or_else(unavailable)?;
+    let client = provider_resources::client().map_err(|_| unavailable())?;
     let mut request = client.get(format!("{base_url}/models"))
         .header("Accept", "application/json");
     if let Some(value) = token {

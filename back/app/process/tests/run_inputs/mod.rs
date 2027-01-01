@@ -46,6 +46,7 @@ const XML: &str = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/M
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL and a disposable file store"]
 async fn postgres_process_run_inputs_upload_revision_revalidation_and_release_once() {
+    crate::subscribe_process_events();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

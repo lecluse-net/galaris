@@ -62,7 +62,7 @@ pub(super) async fn read(
                     .any(|tool| tool["name"] == "documentation_catalog" && tool["enabled"] == true)
             })
     });
-    let skills = crate::app::skill::runtime::active_shared_codes(tx, id, documentation).await?;
+    let skills = (crate::modules::TOOL_SOURCES.active_shared_codes)(tx, id, documentation).await?;
     payload["agent_configuration"] = config;
     payload["available_tools"] = Value::Array(tools);
     payload["active_skills"] = json!(skills);

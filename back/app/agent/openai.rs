@@ -19,11 +19,11 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 mod janus;
 mod response;
-pub(crate) use response::Completion;
+pub use response::Completion;
 type Tx<'a> = Transaction<'a, Postgres>;
-pub(crate) const PRIVILEGE: &[&str] = &["AGENT_API_ACCESS"];
+pub const PRIVILEGE: &[&str] = &["AGENT_API_ACCESS"];
 
-pub(crate) fn routes() -> Router<AppState> {
+pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/agent/openai/models", get(agents))
         .route("/api/janus/openai/models", get(aliases))
@@ -70,12 +70,12 @@ async fn aliases(
 }
 
 /// Return true only for technical system messages to omit from the dialogue.
-pub(crate) trait SystemContext {
+pub trait SystemContext {
     fn consume(&mut self, content: &str) -> Result<bool, ApiError>;
 }
 
 #[derive(Deserialize)]
-pub(crate) struct Request<C> {
+pub struct Request<C> {
     model: String,
     #[serde(default)]
     pub messages: Vec<Message>,
@@ -89,7 +89,7 @@ pub(crate) struct Request<C> {
     pub context: C,
 }
 #[derive(Deserialize)]
-pub(crate) struct Message {
+pub struct Message {
     pub role: String,
     #[serde(default)]
     content: Value,
@@ -124,7 +124,7 @@ impl Message {
     }
 }
 
-pub(crate) enum Selection {
+pub enum Selection {
     Control(Response),
     Run(i32, String, Completion),
 }
@@ -169,7 +169,7 @@ impl<C: SystemContext> Request<C> {
         Ok(())
     }
 
-    pub(crate) async fn select(
+    pub async fn select(
         &mut self,
         db: &mut Tx<'_>,
         actor: &Actor,

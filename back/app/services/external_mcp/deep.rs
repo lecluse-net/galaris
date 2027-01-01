@@ -1,7 +1,7 @@
 //! Direct sessions use the existing REST and MCP transports. Discover remote
 //! schemas only on demand so an offline service cannot block the other tools.
 use super::*;
-use crate::app::services::{rest, team_directory::PolicyScope};
+use crate::app::{rest, services::{rest_access, team_directory::PolicyScope}};
 use capabilities::{Capability, State};
 use sqlx::PgPool;
 
@@ -26,7 +26,7 @@ impl Operation {
     }
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::Rest => "rest_request",
+            Self::Rest => rest::NAME,
             Self::List => "mcp_list_tools",
             Self::Call => "mcp_call_tool",
         }
@@ -50,9 +50,7 @@ impl Operation {
     }
     pub(crate) fn description(self) -> &'static str {
         match self {
-            Self::Rest => {
-                "Call a connected REST API by exact service_code. Use a relative path. Supply JSON, text, file_uri for raw bytes, or form with optional files. Use exact readable file URIs. The connection supplies credentials. Check the HTTP status and body before reporting success."
-            }
+            Self::Rest => rest::DESCRIPTION,
             Self::List => {
                 "List the current authorized MCP tools and input schemas of one connected service by exact service_code."
             }
@@ -69,14 +67,7 @@ impl Operation {
             Self::List => (),
             Self::Rest => {
                 schema["required"] = json!(["service_code", "request"]);
-                schema["properties"]["request"] = json!({"type":"object","additionalProperties":false,
-                    "properties":{"path":{"type":"string"},"method":{"type":"string","enum":["GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS"]},
-                    "params":{"type":"object"},"headers":{"type":"object"},"json_body":{},"text_body":{"type":"string"},
-                        "file_uri":{"type":"string"},
-                        "files":{"type":"array","items":{"type":"object","additionalProperties":false,
-                            "required":["field","uri"],"properties":{"field":{"type":"string"},"uri":{"type":"string"},
-                            "filename":{"type":"string"},"content_type":{"type":"string"}}}},
-                        "form":{"type":"object","additionalProperties":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]}}}});
+                schema["properties"]["request"] = rest::request_schema();
             }
             Self::Call => {
                 schema["required"] = json!(["service_code", "name", "arguments"]);
@@ -364,9 +355,9 @@ impl Plan {
                 }
                 let mut input = args["request"].clone();
                 let uploads =
-                    Box::pin(rest::uploads::prepare(tx, agent, manager, &mut input)).await?;
+                    Box::pin(rest_access::uploads(tx, agent, manager, &mut input)).await?;
                 let (service, connection, mut request) =
-                    rest::resolve(tx, Some(key), agent, code, Some(target), &input)
+                    rest_access::resolve(tx, Some(key), agent, code, Some(target), &input)
                         .await
                         .map_err(rest_error)?;
                 let version = crate::app::services::service_reads::locked_account_version(
@@ -374,9 +365,9 @@ impl Plan {
                 )
                 .await
                 .map_err(|_| STORAGE)?;
-                let stamp = if let Some(uploads) = uploads {
-                    let identity = json!([version, uploads.identity]);
-                    uploads.install(&mut request).map_err(rest_error)?;
+                let stamp = if let Some((account, uploads)) = uploads {
+                    let entries = uploads.install(&mut request).map_err(rest_error)?;
+                    let identity = json!([version, [account, entries]]);
                     key.authenticate(
                         b"galaris-deep-rest-uploads/v1",
                         identity.to_string().as_bytes(),

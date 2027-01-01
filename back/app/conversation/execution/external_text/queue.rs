@@ -102,7 +102,7 @@ async fn poll(
             dispatch(&mut tx, store, key, round).await.map(|_| ())
         } else if round.is_some() || scope.protocol != "telegram" {
             // Recheck the live contact and identity after a pause or deferral.
-            admit_observed_text(&mut tx, scope, source)
+            request_external(&mut tx, scope, source)
                 .await
                 .map(|_| ())
                 .map_err(ingress)
@@ -130,7 +130,7 @@ pub(in crate::app::conversation) async fn observe(
     crate::app::messenger::external_reply::observed_binding(tx, scope, key, &input)
         .await
         .map_err(|_| DENIED)?;
-    admit_observed_text(tx, scope, source)
+    request_external(tx, scope, source)
         .await
         .map_err(ingress)?;
     Ok(())

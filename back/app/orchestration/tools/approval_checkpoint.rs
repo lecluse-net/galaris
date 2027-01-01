@@ -29,6 +29,13 @@ struct Saved {
     remaining: Queue,
 }
 
+fn question(context: &Context, batch: &Batch) -> Option<Uuid> {
+    let (call, binding) = batch.queued.front()?;
+    (matches!(context, Context::Work { .. }) && batch.queued.len() == 1
+        && call.tool_name == crate::app::messenger::questions::TOOL && !approval::required(context,binding))
+        .then_some(call.operation_id)
+}
+
 fn pending(context: &Context, batch: &Batch) -> Vec<Uuid> {
     batch
         .queued
@@ -53,10 +60,11 @@ impl PendingBatch {
             "SELECT a.id FROM llm_inferences i
                JOIN llm_inference_attempts a ON i.id=a.inference_id AND i.generation=a.number
                JOIN llm_calls c ON c.inference_attempt_id=a.id
-              WHERE i.id=$1 AND c.id=$2 AND i.request ? 'run_file'",
+              WHERE i.id=$1 AND c.id=$2 AND (i.request ? 'run_file' OR $3)",
         )
         .bind(inference)
         .bind(turn)
+        .bind(self.human_reply)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|_| STORAGE)?;
@@ -98,7 +106,7 @@ impl Turn {
             .await
             .map_err(|_| STORAGE)?;
         let marker = json!({"attempt":attempt,"turn":turn,"settled":settled,
-                           "waits":waits,"blob":blob});
+                           "waits":waits,"blob":blob,"question":question(&self.context,batch)});
         let result = sqlx::query(
             "UPDATE llm_inferences i SET revision=revision+1,
                  authority=jsonb_set(authority,'{approval_batch}',$2::jsonb)
@@ -127,7 +135,8 @@ impl Turn {
         // is recorded by finish_tool_turn_in after the usage is available.
         if settled {
             record_control(tx, inference).await.map_err(|_| STORAGE)?;
-        } else if let Context::Work { claim, lease_token } = &self.context {
+        } else if question(&self.context,batch).is_none()
+            && let Context::Work { claim, lease_token } = &self.context {
             checkpoint::mark_approval_batch(tx, claim, *lease_token, inference).await?;
         }
         Ok(())
@@ -160,7 +169,8 @@ impl Saved {
         context: Context,
     ) -> Result<PendingBatch, InferenceError> {
         let journal = EffectJournal::read(self.journal, request.run_id).map_err(|_| DENIED)?;
-        if self.version != 1
+        let human = question(&context,&self.batch);
+        if marker["question"] != json!(human) || self.version != 1
             || self.inference != claim.lease.inference_id
             || self.attempt != claim.lease.attempt_id
             || marker["attempt"] != json!(self.attempt)
@@ -215,7 +225,7 @@ impl Saved {
                     .map_or(0, |i| i + 1);
                 wire = advance_wire(&wire, &self.reads[first..])?;
             }
-        } else if self.batch.first != self.reads.len() || pending(&context, &self.batch).is_empty()
+        } else if self.batch.first != self.reads.len() || (human.is_none() && pending(&context, &self.batch).is_empty())
         {
             return Err(DENIED);
         }
@@ -228,6 +238,7 @@ impl Saved {
             remaining: self.remaining,
         };
         Ok(PendingBatch {
+            human_reply: human.is_some(),
             turn: Turn {
                 history: self.history,
                 allowance: self.allowance,
@@ -250,7 +261,7 @@ pub(super) async fn resume(
     shutdown: &CancellationToken,
 ) -> Result<Option<Resume>, InferenceError> {
     let inference = claim.lease.inference_id;
-    if claim.request.get("run_file").is_none() {
+    if claim.request.get("run_file").is_none() && !matches!(request.origin, InferenceOrigin::Work { .. }) {
         return Ok(None);
     }
     let Some(marker) = sqlx::query_scalar::<_, Value>(
@@ -304,7 +315,7 @@ pub(super) async fn resume(
     // A user may pause or resume while the sealed batch is being read.
     // That flag is independent of the immutable continuation.
     let current = locked(&mut tx, claim).await?.ok_or(DENIED)?;
-    if ["attempt", "turn", "settled", "waits", "blob"]
+    if ["attempt", "turn", "settled", "waits", "blob", "question"]
         .iter()
         .any(|field| current[*field] != marker[*field])
     {

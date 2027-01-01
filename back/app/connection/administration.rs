@@ -388,6 +388,7 @@ pub(crate) struct ConsoleProvision<'a> {
     pub(crate) agent: i32,
     pub(crate) agent_code: String,
     pub(crate) active_before: bool,
+    created: bool,
     pub(crate) before: super::runtime::ConnectionValues,
 }
 
@@ -503,7 +504,7 @@ async fn prepare_console<'a>(
     };
     let before = super::runtime::console_values(&mut tx, connection, agent, false)
         .await?.ok_or_else(ApiError::internal)?;
-    Ok(ConsoleProvision { tx, pool, params_written: false, configuration, connection, agent, agent_code, active_before, before })
+    Ok(ConsoleProvision { tx, pool, params_written: false, configuration, connection, agent, agent_code, active_before, created: rows.is_empty(), before })
 }
 
 impl ConsoleProvision<'_> {
@@ -521,6 +522,9 @@ impl ConsoleProvision<'_> {
         if !self.active_before {
             sqlx::query("UPDATE public.connections SET active=true WHERE id=$1")
                 .bind(self.connection).execute(&mut *self.tx).await?;
+            if !self.created {
+                super::availability::changed(&mut self.tx, self.connection, true).await?;
+            }
             tables.push("connections");
         }
         if self.params_written {

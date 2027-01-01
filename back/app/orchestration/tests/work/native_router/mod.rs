@@ -226,7 +226,7 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
         let api = routes()
             .merge(crate::app::inference::embedded_anthropic::routes())
             .merge(crate::app::agent::openai::routes())
-            .merge(native_text::openai::routes().layer(axum::Extension(crate::bridge::n8n::EXECUTION_LOOKUP)));
+            .merge(native_text::openai::routes().layer(axum::Extension(crate::bridge::n8n::execution_lookup())));
         axum::serve(
             listener,
             api.with_state(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),

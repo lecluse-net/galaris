@@ -1,6 +1,13 @@
-use crate::modules::Module;
-
-pub(crate) const MODULE: Module = Module::new("bridge.samba");
+pub const MODULE_NAME: &str = "bridge.samba";
 
 mod client;
-pub(crate) use client::Client;
+pub use client::Client;
+
+pub struct Entry {
+    pub path: String,
+    pub directory: bool,
+    pub size: u64,
+    pub modified: Option<String>,
+    pub mime: String,
+    pub etag: Option<String>,
+}

@@ -1,0 +1,1025 @@
+[
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "agent_id"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_avatar_delete",
+    "description": "Remove an agent avatar.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "integer"
+        },
+        "instructions": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent_id"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_avatar_generate",
+    "description": "Generate or regenerate and replace another agent's avatar using your image model. Pass the user's appearance and style instructions, including realistic human portraits. Uses the target's saved identity, personality and job as context. Waits for registration and returns registered=true on success; no separate image Tool is required. Stores a JPEG within 500x500 pixels.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": "_avatar_available"
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "integer"
+        },
+        "uri": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent_id",
+        "uri"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_avatar_set",
+    "description": "Replace an agent avatar from an authorized canonical resource URI; validates image bytes and dimensions.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "agent_id": {
+          "type": "integer"
+        },
+        "service_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent_id",
+        "service_code"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_connection_create",
+    "description": "Create one optional Service connection for a managed agent. Administrative delegation requires a human.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "account_email": {},
+        "agent_id": {
+          "type": "integer"
+        },
+        "service_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent_id",
+        "service_code"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_connection_delete",
+    "description": "Delete an optional connection and its parameters and local function permissions.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "account_email": {},
+        "agent_id": {
+          "type": "integer"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "service_code": {
+          "type": "string"
+        },
+        "skip": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "agent_id",
+        "service_code"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_connection_function_list",
+    "description": "List local/global function states and effective permissions, including inactive connections.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "account_email": {},
+        "agent_id": {
+          "type": "integer"
+        },
+        "function_name": {
+          "type": "string"
+        },
+        "service_code": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "default",
+            "enabled",
+            "disabled",
+            "ask"
+          ]
+        }
+      },
+      "required": [
+        "agent_id",
+        "service_code",
+        "function_name",
+        "state"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_connection_function_set",
+    "description": "Set default/enabled/disabled locally. System functions and administrative delegation are protected.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "account_email": {},
+        "agent_id": {
+          "type": "integer"
+        },
+        "service_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent_id",
+        "service_code"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_connection_get",
+    "description": "Read a connection and effective parameters with secrets masked.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "active_only": {
+          "type": "boolean"
+        },
+        "agent_id": {
+          "type": "integer"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "service_code": {},
+        "skip": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "agent_id"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_connection_list",
+    "description": "List managed agent connections, including inactive connections.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "account_email": {},
+        "agent_id": {
+          "type": "integer"
+        },
+        "param_name": {
+          "type": "string"
+        },
+        "service_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent_id",
+        "service_code",
+        "param_name"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_connection_param_delete",
+    "description": "Remove a local parameter override and restore inheritance.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "account_email": {},
+        "agent_id": {
+          "type": "integer"
+        },
+        "params": {
+          "type": "object"
+        },
+        "service_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent_id",
+        "service_code",
+        "params"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_connection_params_set",
+    "description": "Validate local parameters, encrypt secrets and return masked values.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "account_email": {},
+        "active": {
+          "type": "boolean"
+        },
+        "agent_id": {
+          "type": "integer"
+        },
+        "service_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent_id",
+        "service_code",
+        "active"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_connection_update",
+    "description": "Activate/deactivate a connection without changing its target or Service.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "configuration": {}
+      },
+      "required": [
+        "configuration"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_create",
+    "description": "Create an agent with an embedded Harness (Rig Core by default), a human manager and HTML personality/job description.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "agent_id"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_delete",
+    "description": "Soft-delete an agent in the delegated management scope.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "agent_id"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_get",
+    "description": "Return JSON with agent_id and the complete profile, including full job and personality text, using an ID obtained from agent_list. Includes its live galaris://agent/<id> URI for file_read under existing access rights, and galaris://agent/<id>/avatar when a photo exists. Pass the photo URI directly to image_read for visual analysis; file_read returns its binary bytes as base64. No document is created.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "configuration": {}
+      },
+      "required": [
+        "configuration"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_group_create",
+    "description": "Create a shared group/team; requires global management and team edit rights.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "group_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "group_id"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_group_delete",
+    "description": "Soft-delete a shared team, detach legacy group references and revoke its memberships.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "skip": {
+          "type": "integer"
+        }
+      }
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_group_list",
+    "description": "List shared agent groups/teams.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "changes": {},
+        "group_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "group_id",
+        "changes"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_group_update",
+    "description": "Rename or reorder a shared group/team.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "agent_id"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_harness_blockers",
+    "description": "List WorkItems blocking a Harness change, using full Work URIs. Does not terminate WorkItems.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "agent_id"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_harness_get",
+    "description": "Read a managed agent's selected Harness and public execution settings.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "integer"
+        },
+        "driver_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent_id"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_harness_reset",
+    "description": "Select an available embedded Harness by driver code. Omit the code to restore Rig Core. The regular Work blockers apply.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "integer"
+        },
+        "harness_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent_id",
+        "harness_id"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_harness_set",
+    "description": "Select an existing Harness, respecting open WorkItems.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "team_id": {},
+        "team_name": {}
+      }
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_list",
+    "description": "List Galaris agents in compact JSON pages with ID, profile URI, photo avatar_uri (null if absent), code, name and job title. Optionally filter by team_id or exact team_name (case-insensitive); both filters intersect. Follow next_offset until null; a page may contain fewer than limit entries to stay bounded. Keep the same team filters on subsequent pages. Use agent_get for full profiles and assigned models, or team_list and team_members for teams and their human/agent members.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "category": {
+          "type": "string",
+          "enum": [
+            "managers",
+            "profiles",
+            "voices",
+            "harnesses"
+          ]
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "skip": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "category"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_options",
+    "description": "List selectable managers, LLM profiles, voices or existing Harnesses without credentials.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "integer"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "search": {
+          "type": "string"
+        },
+        "skip": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "agent_id"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_service_list",
+    "description": "List configurable Services, public parameter schemas and mandatory status.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "integer"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "skip": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "agent_id"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_team_list",
+    "description": "List shared teams and the target's membership.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "integer"
+        },
+        "present": {
+          "type": "boolean"
+        },
+        "team_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "agent_id",
+        "team_id",
+        "present"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_team_set",
+    "description": "Idempotently add or remove a target's shared team membership.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "configuration": {}
+      },
+      "required": [
+        "configuration"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_title_create",
+    "description": "Create a shared title with its existing M/F gender contract; requires global management.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "title_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "title_id"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_title_delete",
+    "description": "Delete an unused shared title; referenced titles cannot be removed.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "skip": {
+          "type": "integer"
+        }
+      }
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_title_list",
+    "description": "List existing titles and their gender values.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "changes": {},
+        "title_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "title_id",
+        "changes"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_title_update",
+    "description": "Update a shared title; requires global management.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "integer"
+        },
+        "changes": {}
+      },
+      "required": [
+        "agent_id",
+        "changes"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "agent_update",
+    "description": "Update explicitly supplied agent fields; null clears nullable fields. Code and Harness are immutable here.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "search": {
+          "type": "string"
+        }
+      }
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "team_list",
+    "description": "Discover shared teams across this Galaris instance, including empty teams, with IDs, name/description previews and counts of active humans and non-deleted agents. Search is a literal case-insensitive name substring. Use team_members(team_id) for the roster. Follow next_offset until null, preserving search. Pages can be shorter than limit. No AgentAdmin delegation or document is required; no contact or management rights are granted.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "kind": {},
+        "limit": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "search": {
+          "type": "string"
+        },
+        "team_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "team_id"
+      ]
+    },
+    "effect": null,
+    "service": "agent",
+    "name": "team_members",
+    "description": "List one team's active human users and non-deleted agents using a team_id from team_list. Each identity is the pair (kind, id): user and agent IDs can overlap. Optionally filter kind=agent/user and a literal case-insensitive name substring search. Follow next_offset until null, preserving team_id, kind and search; pages can be shorter than limit. Unknown/deleted teams fail. Human emails and account details are excluded. Discovery grants no contact, sharing or management rights.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  }
+]

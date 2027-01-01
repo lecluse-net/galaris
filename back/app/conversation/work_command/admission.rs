@@ -107,7 +107,7 @@ pub(crate) async fn admit(
     .await?;
     const PROMPT: &str = "ai.work-objective-system-prompt";
     let system_prompt = crate::app::orchestration::prompts::render(db, target.agent_id, "work-objective", &[PROMPT]).await?;
-    let history = native_input::history(db, target, command.message_id).await?;
+    let history = native_input::history(db, target, command.message_id, crate::app::inference::facade::strip_history_headers).await?;
     let chronology = history
         .into_iter()
         .filter_map(|message| {

@@ -153,11 +153,11 @@ fn update_error(error: UpdateError) -> ApiError {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/sharing_router/mod.rs"]
 pub(super) mod tests;
 
-pub(crate) async fn chat_readers(
+pub async fn chat_readers(
     db: &mut PgConnection,
     actor: &Actor,
     code: &str,

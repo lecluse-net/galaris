@@ -1,7 +1,6 @@
 //! Validate the activity extension without resolving or executing its contents.
 
 use super::{actors, trim_legacy};
-use crate::app::services::persisted_tool_call::canonical_persisted_tool_call;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -20,7 +19,6 @@ pub(super) fn activity_kind(
 pub(super) fn read(
     kind: &str,
     config: &mut BTreeMap<String, Value>,
-    typed: bool,
     roles: &actors::Roles,
 ) -> Option<()> {
     for key in [
@@ -63,7 +61,7 @@ pub(super) fn read(
         ) && !match kind {
             "tool_call" => matches!(key.as_str(), "tool" | "tool_arguments" | "input"),
             "program" => matches!(key.as_str(), "program_uri" | "input"),
-            "rest" => matches!(key.as_str(), "tool_code" | "service_code" | "request"),
+            "rest" => matches!(key.as_str(), "service_code" | "request"),
             _ => false,
         }
     }) {
@@ -76,44 +74,21 @@ pub(super) fn read(
     }
     for field in ["preprocess", "postprocess", "code"] {
         if let Some(value) = config.get(field)
-            && (!typed || !value.is_string())
+            && !value.is_string()
         {
             return None;
         }
     }
     if let Some(actor) = config.get("actor").filter(|value| !value.is_null()) {
         let role = roles.get(actor.as_str()?)?;
-        if typed && kind != "code" && *role != actors::Kind::Agent {
+        if kind != "code" && *role != actors::Kind::Agent {
             return None;
         }
     }
     match kind {
-        "tool_call" => {
-            let tool = config.get("tool")?.as_str()?.to_owned();
-            let arguments = config
-                .get_mut("tool_arguments")
-                .and_then(Value::as_object_mut);
-            let canonical = canonical_persisted_tool_call(&tool, arguments).ok()?;
-            if trim_legacy(&canonical).is_empty() {
-                return None;
-            }
-            config.insert("tool".into(), Value::String(canonical));
-        }
-        "rest" => {
-            if let Some(legacy) = config.remove("tool_code") {
-                if config
-                    .get("service_code")
-                    .is_some_and(|declared| *declared != legacy)
-                {
-                    return None;
-                }
-                config.insert("service_code".into(), legacy);
-            }
-            if !typed || trim_legacy(config.get("service_code")?.as_str()?).is_empty() {
-                return None;
-            }
-        }
-        "code" if !typed || trim_legacy(config.get("code")?.as_str()?).is_empty() => return None,
+        "tool_call" if trim_legacy(config.get("tool")?.as_str()?).is_empty() => return None,
+        "rest" if trim_legacy(config.get("service_code")?.as_str()?).is_empty() => return None,
+        "code" if trim_legacy(config.get("code")?.as_str()?).is_empty() => return None,
         _ => (),
     }
     Some(())

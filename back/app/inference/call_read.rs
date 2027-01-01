@@ -14,9 +14,9 @@ mod queries;
 pub(super) mod tools;
 pub(super) use queries::{History, Page, Selection, history, list, preview};
 
-pub(crate) const ACCESS: &[&str] = &["LLM_CALL_ACCESS", "LLM_CALL_CONTROL"];
+pub(super) const ACCESS: &[&str] = &["LLM_CALL_ACCESS", "LLM_CALL_CONTROL"];
 
-pub(crate) async fn call_access(
+pub(super) async fn call_access(
     db: &mut PgConnection,
     actor: &Actor,
 ) -> Result<(bool, bool), sqlx::Error> {
@@ -146,7 +146,7 @@ pub(super) async fn running(
     RawCall::page(db, rows).await
 }
 
-pub(crate) async fn archived_notice(
+pub(super) async fn archived_notice(
     db: &mut PgConnection,
     owner: Option<i32>,
     id: Uuid,
@@ -164,7 +164,7 @@ pub(crate) async fn archived_notice(
 
 /// Authorize an opaque invalidation after commit. Terminal calls remain
 /// visible to this check so readers can remove them from their active list.
-pub(crate) async fn visible_notice(
+pub(super) async fn visible_notice(
     db: &mut PgConnection,
     owner: Option<i32>,
     id: Uuid,

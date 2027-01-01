@@ -176,6 +176,7 @@ pub(crate) async fn apply(
                 .await
                 .map_err(storage)?;
             if updated.rows_affected() != 0 {
+                super::availability::changed(tx, account()?, active).await.map_err(storage)?;
                 crate::core::store::stage(tx, &["connections"]).await.map_err(storage)?;
             }
         }

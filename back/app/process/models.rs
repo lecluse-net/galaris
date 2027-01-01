@@ -1,6 +1,6 @@
 use crate::core::dbadmin::model::{Column as C, Index as I, Model};
 
-pub(super) const MODELS: &[&Model] = &[
+pub const MODELS: &[&Model] = &[
     &PROCESS_DEFINITION_GRANTS,
     &PROCESS_DEFINITION_REVISIONS,
     &PROCESS_DEFINITIONS,

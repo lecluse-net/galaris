@@ -1,9 +1,8 @@
 //! Work-scoped sessions. The executor checks the same owner on every operation.
 //! Only private file references and authorized observations enter the journal.
-use super::{render::settings_in, render_browser};
+use super::{render::settings_in, render_browser, tools as browser};
 use crate::app::{
     connection::runtime, inference::contracts::InferenceError,
-    services::native_capabilities::browser,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -31,7 +30,7 @@ struct Input {
 /// never a schema received from a client or another tool.
 fn validate(name: &str, schema: &Value, arguments: &Value) -> Result<(), InferenceError> {
     static INPUTS: LazyLock<BTreeMap<&str, OnceLock<Option<Input>>>> = LazyLock::new(|| {
-        browser::TOOLS.iter().map(|tool| (tool.name, OnceLock::new())).collect()
+        browser::TOOLS.into_iter().map(|(name, _, _)| (name, OnceLock::new())).collect()
     });
     let input = INPUTS.get(name).ok_or(INVALID)?
         .get_or_init(|| {

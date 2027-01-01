@@ -12,6 +12,14 @@ SELECT ARRAY(
     ORDER BY next_attempt_at,id LIMIT 20
 ) AS deferred,
 ARRAY(
+    SELECT w.id FROM work w JOIN work_attempts a ON a.work_id=w.id AND a.attempt_number=w.attempt_count
+    WHERE w.status='EXEC' AND w.lease_owner=$1 AND w.lease_token IS NULL AND w.data ? 'parked_question'
+      AND NOT w.cancel_requested AND NOT w.paused AND w.deleted_at IS NULL
+      AND a.status='CLAIMED' AND a.data ? 'question_answer'
+      AND a.data->'pending_question'=w.data->'parked_question'
+    ORDER BY w.updated_at,w.id
+) AS questions,
+ARRAY(
     SELECT w.id FROM waiting w
     JOIN public.work_attempts a ON a.work_id=w.id AND a.attempt_number=w.attempt_count
     WHERE $3 AND NOT w.paused AND a.status='WAITING_CHILDREN'

@@ -15,17 +15,17 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{
-    app::file_share,
+    app::process::capabilities::files::{RESOURCE, THUMBNAIL, Describe},
     core::{
         http::{ApiError, AppState},
         user::Actor,
     },
 };
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/variable_content/mod.rs"]
 mod tests;
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 pub(super) use tests::verify;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -118,7 +118,7 @@ async fn read<const CONTENT: bool>(
         None
     };
     let (tx, agent, uri) = resolve(&state, &actor, &headers, run, &filters).await?;
-    let mut response = file_share::agent_resource(tx, agent, &uri, preview, &headers).await?;
+    let mut response = RESOURCE.emit((tx, agent, uri.as_str(), preview, &headers)).await.map_err(|_| ApiError::internal())??;
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("private, no-store"),
@@ -177,7 +177,7 @@ async fn thumbnail(
                 "Thumbnail unavailable",
             ));
         }
-        file_share::agent_resource(tx, agent, &uri, preview, &HeaderMap::new()).await
+        RESOURCE.emit((tx, agent, uri.as_str(), preview, &HeaderMap::new())).await.map_err(|_| ApiError::internal())?
     };
     let describe = || async {
         let response = source(None).await?;
@@ -186,5 +186,7 @@ async fn thumbnail(
             .map_err(|_| invalid())?;
         serde_json::from_slice::<Value>(&bytes).map_err(|_| ApiError::internal())
     };
-    file_share::resource_thumbnail(describe, source(Some(false))).await
+    let snapshot: Describe<'_> = Box::new(|| Box::pin(describe()));
+    THUMBNAIL.emit((snapshot, Box::pin(source(Some(false))) as crate::core::events::Reply<'_, _>))
+        .await.map_err(|_| ApiError::internal())?
 }

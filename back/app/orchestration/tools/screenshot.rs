@@ -1,7 +1,26 @@
 //! Commit the prompt before waiting for Desktop. Never hold a transaction
 //! while the participant selects a window or decides whether to share it.
 use super::*;
-use crate::app::chat::desktop_screen::consent;
+use crate::{app::conversation::inference::RoundClaim, core::events::Reply};
+
+type Response<'a, T> = Reply<'a, Result<T, InferenceError>>;
+
+pub(crate) struct Consent {
+    pub begin: for<'a, 'db> fn(&'a mut Tx<'db>, &'a RoundClaim, &'a str) -> Response<'a, Uuid>,
+    pub cancel: for<'a> fn(&'a PgPool, &'a RoundClaim, Uuid) -> Response<'a, ()>,
+    pub take: for<'a> fn(&'a PgPool, &'a RoundClaim, Uuid, &'a Encryption) -> Response<'a, Option<Vec<u8>>>,
+    pub publish: for<'a, 'db> fn(&'a mut Tx<'db>, i32, Uuid, Vec<u8>) -> Response<'a, Value>,
+    pub declined: &'static str,
+    pub expired: &'static str,
+}
+
+pub(crate) static CONSENT: std::sync::OnceLock<Consent> = std::sync::OnceLock::new();
+
+fn consent() -> &'static Consent {
+    #[cfg(test)]
+    crate::bind_domain_adapters();
+    CONSENT.get().expect("Desktop consent binding")
+}
 
 const DENIED: InferenceError = InferenceError::Forbidden;
 const STORAGE: InferenceError = InferenceError::Storage;
@@ -37,7 +56,7 @@ pub(super) async fn prepare(
     };
     turn.verify(tx, Some(key)).await?;
     native::verify(tx, &turn.context, &binding, &call).await?;
-    let id = consent::begin_in(tx, claim, reason).await?;
+    let id = (consent().begin)(tx, claim, reason).await?;
     let turn = Turn {
         history: turn.history.clone(),
         allowance: turn.allowance,
@@ -83,7 +102,7 @@ impl Pending {
                     }
                     _=poll.tick()=>{
                         poll.after(Duration::from_secs(2));
-                        if let Some(image) = consent::take(pool, claim, self.id, key).await? {
+                        if let Some(image) = (consent().take)(pool, claim, self.id, key).await? {
                             return Ok(image);
                         }
                     }
@@ -92,7 +111,7 @@ impl Pending {
         };
         let response = wait.await;
         if response.is_err() {
-            consent::cancel(pool, claim, self.id).await?;
+            (consent().cancel)(pool, claim, self.id).await?;
         }
         let mut tx = pool.begin().await.map_err(|_| STORAGE)?;
         store
@@ -103,9 +122,9 @@ impl Pending {
         native::verify(&mut tx, &self.turn.context, &self.binding, &self.call).await?;
         let outcome = match response {
             Ok(image) => Outcome::Completed(
-                consent::publish(&mut tx, claim.agent_id, self.call.operation_id, image).await?,
+                (consent().publish)(&mut tx, claim.agent_id, self.call.operation_id, image).await?,
             ),
-            Err(InferenceError::Unavailable(msg @ (consent::DECLINED | consent::EXPIRED))) => {
+            Err(InferenceError::Unavailable(msg)) if msg == consent().declined || msg == consent().expired => {
                 Outcome::Rejected(json!(msg))
             }
             Err(e) => return Err(e),

@@ -15,42 +15,42 @@ use crate::core::{
     user::{self, Actor, Manager, team},
 };
 
-pub(in crate::app::agent) mod catalogue;
+pub(super) mod catalogue;
 mod titles;
 
 const READ: &[&str] = &["AGENT_ACCESS", "AGENT_EDIT"];
 const EDIT: &[&str] = &["AGENT_EDIT"];
 const ALL: &[&str] = &["AGENT_MANAGE_ALL"];
 
-pub(crate) type DriverCatalogue = fn(&AppState) -> Vec<DriverInfo>;
+pub type DriverCatalogue = fn(&AppState) -> Vec<DriverInfo>;
 
 /// HTTP compatibility projection. Runtime metadata is provided at composition.
 #[derive(Serialize)]
-pub(crate) struct DriverInfo {
-    pub(crate) name: &'static str,
-    pub(crate) label_key: &'static str,
-    pub(crate) available: bool,
-    pub(crate) manages_runtime: bool,
-    pub(crate) transport: &'static str,
-    pub(crate) default_for_creation: bool,
-    pub(crate) enabled: bool,
-    pub(crate) configured: bool,
-    pub(crate) ready: bool,
-    pub(crate) reason: Option<&'static str>,
-    pub(crate) supports_streaming: bool,
-    pub(crate) supports_cancellation: bool,
-    pub(crate) use_planner: bool,
-    pub(crate) execution_efforts: Vec<&'static str>,
-    pub(crate) uses_llm_calls: bool,
+pub struct DriverInfo {
+    pub name: &'static str,
+    pub label_key: &'static str,
+    pub available: bool,
+    pub manages_runtime: bool,
+    pub transport: &'static str,
+    pub default_for_creation: bool,
+    pub enabled: bool,
+    pub configured: bool,
+    pub ready: bool,
+    pub reason: Option<&'static str>,
+    pub supports_streaming: bool,
+    pub supports_cancellation: bool,
+    pub use_planner: bool,
+    pub execution_efforts: Vec<&'static str>,
+    pub uses_llm_calls: bool,
 }
 
-pub(crate) fn routes(drivers: DriverCatalogue) -> Router<AppState> {
+pub fn routes(drivers: DriverCatalogue) -> Router<AppState> {
     shared_routes()
         .route("/api/agents/drivers", get(list_drivers))
         .layer(Extension(drivers))
 }
 
-pub(crate) fn shared_routes() -> Router<AppState> {
+pub fn shared_routes() -> Router<AppState> {
     Router::new()
         .route(
             "/api/agents/titles",
@@ -226,4 +226,4 @@ async fn list_drivers(
 
 #[cfg(test)]
 #[path = "tests/preparation/mod.rs"]
-pub(crate) mod tests;
+pub mod tests;

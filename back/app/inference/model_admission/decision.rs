@@ -78,6 +78,7 @@ enum DecisionUsage {
     ContactOwner {
         agent_id: i32,
     },
+    QuestionReply { agent_id:i32, role_id:Option<i32>, room:Uuid },
     MemoryDuplicate {
         agent_id: i32,
         role_id: Option<i32>,
@@ -179,6 +180,14 @@ impl DecisionProfileBinding {
         check_requester(db, requester, true).await
     }
 
+    pub(crate) fn question_scope(&self) -> Option<(i32, Option<i32>,Uuid)> {
+        if let DecisionUsage::QuestionReply {agent_id,role_id,room}=self.usage
+            && agent_id>0 && self.goal_agent_id.is_none() {
+            return Some((agent_id,role_id,room));
+        }
+        None
+    }
+
     pub(crate) fn memory_scope(&self) -> Option<(i32, Option<i32>)> {
         if let DecisionUsage::MemoryDuplicate { agent_id, role_id } = self.usage
             && agent_id > 0
@@ -275,7 +284,7 @@ impl DecisionProfileBinding {
                 .map_err(storage_error)?
                 .ok_or(CHANGED_PROFILE)?;
             read_memory_profile(connection, selected, lock).await
-        } else if let Some(agent) = self.process_reply_agent() {
+        } else if let Some(agent) = self.process_reply_agent().or_else(|| self.question_scope().map(|s|s.0)) {
             let selected = effective_goal_profile_id(connection, agent, lock)
                 .await
                 .map_err(storage_error)?
@@ -595,6 +604,17 @@ pub(crate) async fn resolve_process_reply_in(
     Ok(bind_profile_in(
         connection, Some(encryption), requester, profile, DecisionUsage::ProcessReply { agent_id },
     ).await?.map(|(binding, _)| binding))
+}
+
+pub(crate) async fn resolve_question_in(
+    connection:&mut PgConnection,encryption:Option<&Encryption>,agent_id:i32,
+    role_id:Option<i32>,requester:i32,room:Uuid,
+) -> Result<Option<DecisionProfileBinding>,InferenceError> {
+    let Some(id)=effective_goal_profile_id(connection,agent_id,true).await.map_err(storage_error)?
+        else {return Ok(None)};
+    let profile=read_process_reply_profile(connection,id,true).await.map_err(storage_error)?.ok_or(CHANGED_PROFILE)?;
+    Ok(bind_profile_in(connection,encryption,requester,profile,
+        DecisionUsage::QuestionReply{agent_id,role_id,room}).await?.map(|(binding,_)|binding))
 }
 
 pub(crate) async fn resolve_memory_duplicate_in(

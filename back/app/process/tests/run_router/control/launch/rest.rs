@@ -2,6 +2,11 @@ use super::*;
 use crate::app::process::rest_activities;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+async fn advance_run(pool: &sqlx::PgPool, run: Uuid) -> Result<(), sqlx::Error> {
+    while Box::pin(crate::app::process::scheduled_worker::step_selected(pool, None, Some(run))).await? {}
+    Ok(())
+}
+
 const XML: &str = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:g="https://galaris.ai/bpmn/v1">
 <process id="Process" isExecutable="true">
 <extensionElements><g:workflow>{"schema_version":"galaris.bpmn/v2","token_semantics":"galaris",
@@ -150,6 +155,7 @@ async fn postgres_process_http_launch_rest_sends_once_and_replays_terminal_recei
     assert_eq!(a["run_id"], b["run_id"]);
     assert_ne!(a["deduplicated"], b["deduplicated"]);
     let run = Uuid::parse_str(a["run_id"].as_str().unwrap())?;
+    advance_run(&pool, run).await?;
     let (attempt,receipt):(Uuid,Value)=sqlx::query_as(
         "SELECT a.id,a.receipt FROM process_node_attempts a JOIN process_node_runs n ON n.id=a.node_run_id
         WHERE n.run_id=$1 AND n.node_key='Rest' AND n.status='waiting' AND a.status='rest_ready'")
@@ -169,6 +175,7 @@ async fn postgres_process_http_launch_rest_sends_once_and_replays_terminal_recei
     for _ in 0..2 {
         rest_activities::step(&pool, attempt, None).await?;
     }
+    advance_run(&pool, run).await?;
     let output: Value =
         sqlx::query_scalar("SELECT output FROM process_runs WHERE id=$1 AND status='success'")
             .bind(run)
@@ -201,6 +208,7 @@ async fn postgres_process_http_launch_rest_sends_once_and_replays_terminal_recei
     assert_ne!(next, run);
     assert_eq!(b["run_id"], a["run_id"]);
     assert_ne!(a["deduplicated"], b["deduplicated"]);
+    advance_run(&pool, next).await?;
     let receipt: Value = sqlx::query_scalar(
         "SELECT a.receipt FROM process_node_attempts a
         JOIN process_node_runs n ON n.id=a.node_run_id WHERE n.run_id=$1 AND a.status='rest_ready'",
@@ -227,6 +235,7 @@ async fn postgres_process_http_launch_rest_sends_once_and_replays_terminal_recei
         .execute(&pool)
         .await?;
     rest_activities::step(&pool, failed, None).await?;
+    advance_run(&pool, next).await?;
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     sqlx::query("UPDATE services SET rest_config=$2 WHERE code=$1")
         .bind(&code)
@@ -250,10 +259,11 @@ async fn postgres_process_http_launch_rest_sends_once_and_replays_terminal_recei
     let (a, b) = tokio::join!(resume(revision), resume(revision));
     let a = a?.json::<Value>().await?;
     let b = b?.json::<Value>().await?;
-    assert_eq!(a["status"], "running", "{a}");
+    assert_eq!(a["status"], "queued", "{a}");
     assert_eq!(a["run_id"], b["run_id"], "{b}");
     assert_ne!(a["deduplicated"], b["deduplicated"]);
     let resumed: Uuid = serde_json::from_value(a["run_id"].clone())?;
+    advance_run(&pool, resumed).await?;
     let attempt: Uuid = sqlx::query_scalar(
         "SELECT a.id FROM process_node_attempts a JOIN process_node_runs n ON n.id=a.node_run_id
         WHERE n.run_id=$1 AND n.admission_order=1 AND n.node_key='Rest' AND a.status='rest_ready'",
@@ -264,6 +274,7 @@ async fn postgres_process_http_launch_rest_sends_once_and_replays_terminal_recei
     for _ in 0..3 {
         rest_activities::step(&pool, attempt, None).await?;
     }
+    advance_run(&pool, resumed).await?;
     let nodes:Vec<String>=sqlx::query_scalar("SELECT node_key FROM process_node_runs WHERE run_id=$1 AND status='success' ORDER BY admission_order")
         .bind(resumed).fetch_all(&pool).await?;
     assert_eq!(nodes, ["Rest", "End"]);
@@ -290,7 +301,7 @@ async fn postgres_process_http_launch_rest_sends_once_and_replays_terminal_recei
         .await?
         .json::<Value>()
         .await?;
-    assert_eq!(result["status"], "running", "{result}");
+    assert_eq!(result["status"], "queued", "{result}");
     let chain_id: Uuid = serde_json::from_value(result["run_id"].clone())?;
     let pending = |run: Uuid| {
         sqlx::query_scalar::<_, Uuid>(
@@ -300,6 +311,7 @@ async fn postgres_process_http_launch_rest_sends_once_and_replays_terminal_recei
         .bind(run)
         .fetch_one(&pool)
     };
+    advance_run(&pool, chain_id).await?;
     let first = pending(chain_id).await?;
     rest_activities::step(&pool, first, None).await?;
     let (a, b) = tokio::join!(
@@ -308,6 +320,7 @@ async fn postgres_process_http_launch_rest_sends_once_and_replays_terminal_recei
     );
     a?;
     b?;
+    advance_run(&pool, chain_id).await?;
     let second = pending(chain_id).await?;
     assert_ne!(first, second);
     sqlx::query("UPDATE services SET rest_config=NULL WHERE code=$1")
@@ -315,6 +328,7 @@ async fn postgres_process_http_launch_rest_sends_once_and_replays_terminal_recei
         .execute(&pool)
         .await?;
     rest_activities::step(&pool, second, None).await?;
+    advance_run(&pool, chain_id).await?;
     assert_eq!(deliveries.load(Ordering::SeqCst), 0);
     sqlx::query("UPDATE services SET rest_config=$2 WHERE code=$1")
         .bind(&code)
@@ -330,8 +344,9 @@ async fn postgres_process_http_launch_rest_sends_once_and_replays_terminal_recei
         .await?
         .json::<Value>()
         .await?;
-    assert_eq!(continued["status"], "running", "{continued}");
+    assert_eq!(continued["status"], "queued", "{continued}");
     let final_run: Uuid = serde_json::from_value(continued["run_id"].clone())?;
+    advance_run(&pool, final_run).await?;
     let last = pending(final_run).await?;
     // The provider receipt commits while the background worker is offline.
     // A replacement worker must apply it without another HTTP request.
@@ -341,18 +356,7 @@ async fn postgres_process_http_launch_rest_sends_once_and_replays_terminal_recei
             .bind(last).fetch_one(&pool).await?,
         "returned",
     );
-    let stop = CancellationToken::new();
-    let worker = tokio::spawn(rest_activities::serve(pool.clone(), stop.clone(), None));
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while sqlx::query_scalar::<_, bool>("SELECT status='running' FROM process_runs WHERE id=$1")
-            .bind(final_run).fetch_one(&pool).await?
-        {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        Ok::<_, sqlx::Error>(())
-    }).await??;
-    stop.cancel();
-    worker.await?;
+    advance_run(&pool, final_run).await?;
     rest_activities::step(&pool, last, None).await?;
     let output: Value =
         sqlx::query_scalar("SELECT output FROM process_runs WHERE id=$1 AND status='success'")
@@ -389,10 +393,12 @@ async fn postgres_process_http_launch_rest_sends_once_and_replays_terminal_recei
     assert!(large.status().is_success(), "{}", large.text().await?);
     let response: Value = large.json().await?;
     let run: Uuid = serde_json::from_value(response["run_id"].clone())?;
+    advance_run(&pool, run).await?;
     let last = pending(run).await?;
     for _ in 0..3 {
         rest_activities::step(&pool, last, None).await?;
     }
+    advance_run(&pool, run).await?;
     let output: Value =
         sqlx::query_scalar("SELECT output FROM process_runs WHERE id=$1 AND status='success'")
             .bind(run)
@@ -521,7 +527,7 @@ async fn postgres_process_http_launch_rest_sends_once_and_replays_terminal_recei
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_process_mcp_launch_rest_binds_account_and_rechecks_grant()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::app::{process::mcp::change, services::native_capabilities::ProcessChange};
+    use crate::app::{process::mcp::change, process::mcp::Change as ProcessChange};
     let pool = disposable_database().await;
     let marker = Uuid::new_v4().simple().to_string();
     let owner = user(
@@ -661,8 +667,9 @@ async fn postgres_process_mcp_launch_rest_binds_account_and_rechecks_grant()
         let run: Uuid = serde_json::from_value(first["run_id"].clone())?;
         assert_ne!(run, previous);
         previous = run;
-        let attempt:Uuid=sqlx::query_scalar("SELECT a.id FROM process_node_attempts a JOIN process_node_runs n ON n.id=a.node_run_id WHERE n.run_id=$1 AND a.status='rest_ready'").bind(run).fetch_one(&mut *tx).await?;
         tx.commit().await?;
+        advance_run(&pool, run).await?;
+        let attempt:Uuid=sqlx::query_scalar("SELECT a.id FROM process_node_attempts a JOIN process_node_runs n ON n.id=a.node_run_id WHERE n.run_id=$1 AND a.status='rest_ready'").bind(run).fetch_one(&pool).await?;
         if scenario == "replaced" {
             sqlx::query("WITH old AS (UPDATE connections SET active=false WHERE id=$1 RETURNING service_id,agent_id)
                 INSERT INTO connections(service_id,agent_id,active,singleton_key) SELECT service_id,agent_id,true,NULL FROM old")
@@ -676,6 +683,7 @@ async fn postgres_process_mcp_launch_rest_binds_account_and_rechecks_grant()
         for _ in 0..3 {
             rest_activities::step(&pool, attempt, Some(&key)).await?;
         }
+        advance_run(&pool, run).await?;
         let attempt = if matches!(scenario, "chain" | "replace_downstream") {
             let next:Uuid=sqlx::query_scalar("SELECT a.id FROM process_node_attempts a JOIN process_node_runs n ON n.id=a.node_run_id WHERE n.run_id=$1 AND n.node_key='Deliver' AND a.status='rest_ready'").bind(run).fetch_one(&pool).await?;
             if scenario == "replace_downstream" {
@@ -686,6 +694,7 @@ async fn postgres_process_mcp_launch_rest_binds_account_and_rechecks_grant()
             for _ in 0..3 {
                 rest_activities::step(&pool, next, Some(&key)).await?;
             }
+            advance_run(&pool, run).await?;
             next
         } else {
             attempt

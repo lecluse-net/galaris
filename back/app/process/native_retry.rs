@@ -180,9 +180,6 @@ pub(super) fn restart_inputs(
     }
     let graph = &snapshot["definition"]["graph"];
     let unsupported = || invalid("Unsupported frozen Process definition");
-    if graph["schema_version"] == "galaris.bpmn/v1" {
-        return original.as_object().cloned().ok_or_else(unsupported);
-    }
     if graph["schema_version"] != "galaris.bpmn/v2" {
         return Err(unsupported());
     }

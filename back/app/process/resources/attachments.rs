@@ -1,23 +1,14 @@
 //! An attachment is a resource of its native run. Neither a known file UUID
 //! nor the source URI stored on an import grants access to the underlying file.
 
-use crate::{app::inference::contracts::InferenceError, core::storage};
+use crate::{app::process::capabilities::CapabilityError, core::storage};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
-#[derive(sqlx::FromRow)]
-struct Attachment {
-    id: Uuid,
-    uri: String,
-    name: String,
-    media_type: String,
-    size: i64,
-    checksum: String,
-    storage_key: String,
-}
+use crate::app::process::capabilities::files::{Attachment, SELECT};
 
 impl Attachment {
     fn metadata(self) -> Value {
@@ -28,13 +19,13 @@ impl Attachment {
 
 /// A Chat result can name an attachment only while both the launching agent
 /// and the original human participant can still read this exact run.
-pub(crate) async fn reply_names(
+pub async fn reply_names(
     tx: &mut Tx<'_>,
     run: Uuid,
     agent: i32,
     user: i32,
     files: &[Uuid],
-) -> Result<Vec<(String, String)>, InferenceError> {
+) -> Result<Vec<(String, String)>, CapabilityError> {
     use super::{LOCKED_NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
     if files.is_empty() {
         return Ok(Vec::new());
@@ -69,51 +60,32 @@ async fn selected(
     files: Option<&[Uuid]>,
     offset: i64,
     limit: i64,
-) -> Result<Vec<Attachment>, InferenceError> {
+) -> Result<Vec<Attachment>, CapabilityError> {
     super::runs::authorize(tx, agent, run).await?;
-    let delegation = crate::app::services::process_administration_sql().replace("$1", "$5");
-    let rows=sqlx::query_as::<_,Attachment>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT f.id,l.uri,f.name,f.media_type,f.size_bytes AS size,f.sha256 AS checksum,f.storage_key
-           FROM public.process_run_files l JOIN public.files f ON f.id=l.file_id
-           JOIN public.process_runs r ON r.id=l.run_id
-           CROSS JOIN LATERAL ({delegation}) permission
-           WHERE l.run_id=$1 AND ($2::uuid[] IS NULL OR f.id=ANY($2))
-             AND (permission.delegated OR EXISTS (SELECT FROM public.file_agent_access rights
-                  WHERE rights.file_id=f.id AND rights.agent_id=$5 AND rights.in_process))
-             AND l.uri COLLATE "C"='galaris://processes/runs/'||l.run_id::text||'/attachments/'||f.id::text
-             AND l.deleted_at IS NULL AND f.deleted_at IS NULL AND f.purged_at IS NULL
-             AND f.backend='disk'
-           ORDER BY l.position,l.created_at,l.id LIMIT $3 OFFSET $4 FOR SHARE OF l,f"#)))
-        .bind(run).bind(files).bind(limit).bind(offset).bind(agent)
-        .fetch_all(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
-    if rows
-        .iter()
-        .any(|row| row.storage_key != storage::file_key(row.id))
-    {
-        return Err(InferenceError::Forbidden);
-    }
-    Ok(rows)
+    let access = crate::app::process::capabilities::visibility(tx, Some(agent)).await.map_err(super::storage)?;
+    SELECT.emit((tx, agent, run, files, offset, limit, access.launchers))
+        .await.map_err(|_| CapabilityError::Storage)?
 }
 
-pub(crate) async fn authorize_observation(
+pub async fn authorize_observation(
     tx: &mut Tx<'_>, agent: i32, run: Uuid, files: &[Uuid],
-) -> Result<(), InferenceError> {
-    let count = i64::try_from(files.len()).map_err(|_| InferenceError::Storage)?;
+) -> Result<(), CapabilityError> {
+    let count = i64::try_from(files.len()).map_err(|_| CapabilityError::Storage)?;
     let records = selected(tx, agent, run, Some(files), 0, count).await?;
     let ids = records.iter().map(|row| row.id).collect::<std::collections::BTreeSet<_>>();
-    (ids.len() == files.len()).then_some(()).ok_or(InferenceError::Forbidden)
+    (ids.len() == files.len()).then_some(()).ok_or(CapabilityError::Forbidden)
 }
 
-pub(crate) async fn list(
+pub async fn list(
     tx: &mut Tx<'_>,
     agent: i32,
     run: Uuid,
     offset: i64,
     limit: i64,
-) -> Result<Vec<Value>, InferenceError> {
+) -> Result<Vec<Value>, CapabilityError> {
     // The directory requests one extra row to establish its next cursor.
     if offset < 0 || limit < 1 {
-        return Err(InferenceError::InvalidRequest(
+        return Err(CapabilityError::InvalidRequest(
             "Invalid Process attachment page.",
         ));
     }
@@ -124,26 +96,26 @@ pub(crate) async fn list(
         .collect())
 }
 
-pub(crate) async fn fetch(
+pub async fn fetch(
     tx: &mut Tx<'_>,
     agent: i32,
     run: Uuid,
     file: Uuid,
     content: bool,
-) -> Result<(Value, Option<Vec<u8>>), InferenceError> {
+) -> Result<(Value, Option<Vec<u8>>), CapabilityError> {
     let item = selected(tx, agent, run, Some(&[file]), 0, 1)
         .await?
         .pop()
-        .ok_or(InferenceError::Forbidden)?;
+        .ok_or(CapabilityError::Forbidden)?;
     let bytes = if content {
         // The link and file remain share-locked during the verified disk read.
-        let root = storage::configured_file_root().ok_or(InferenceError::Storage)?;
+        let root = storage::configured_file_root().ok_or(CapabilityError::Storage)?;
         Some(
             storage::read_immutable_file(tx, &root, file)
                 .await
                 .map_err(|error| match error {
-                    storage::DiskError::Database(_) => InferenceError::Storage,
-                    _ => InferenceError::Forbidden,
+                    storage::DiskError::Database(_) => CapabilityError::Storage,
+                    _ => CapabilityError::Forbidden,
                 })?,
         )
     } else {
@@ -152,6 +124,6 @@ pub(crate) async fn fetch(
     Ok((item.metadata(), bytes))
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "../tests/resources/attachments/mod.rs"]
 mod tests;

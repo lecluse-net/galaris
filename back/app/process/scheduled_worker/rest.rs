@@ -7,7 +7,7 @@ use crate::app::process::{
     bpmn_linear_compiler::call_profile,
     execution_plan::iteration::activity,
     mcp::preparation::collection::normalize,
-    python_runner::{self, Runner},
+    python_runner, capabilities::code_origin,
     rest_activities::scheduled as rest,
 };
 use serde_json::Map;
@@ -143,11 +143,11 @@ pub(super) async fn step(
                 Patch::new()
             }
         } else if native["python"].is_null() {
-            let Some(runner) = Runner::configured() else {
+            let Some(origin) = code_origin().await else {
                 return Ok(Failed("remote_python_unavailable"));
             };
             let mut job = json!({"id":Uuid::new_v5(&node.id,phase.as_bytes()),"occurrence":node.id,
-                "phase":phase,"phase_values":values,"node":node.node_key,"origin":runner.identity(),
+                "phase":phase,"phase_values":values,"node":node.node_key,"origin":origin,
                 "input_files":files,"submitted":null,"started":chrono::Utc::now().timestamp()});
             let Some(bytes) = payload(snapshot, &node.node_key, &job) else {
                 return Ok(Failed("invalid_python_inputs"));

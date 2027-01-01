@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::{metrics, realtime};
 use crate::{
-    app::orchestration::work::{ProcessResult, resolve_process_await},
+    app::process::capabilities::{unavailable, work::{ProcessResult, RESOLVE}},
     core::{
         http::{ApiError, AppState, localized},
         params,
@@ -24,7 +24,7 @@ use crate::{
 
 mod receipt;
 mod sanitize;
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/external_callback/mod.rs"]
 pub(super) mod tests;
 pub(super) use receipt::reconcile;
@@ -469,18 +469,8 @@ pub(super) async fn resolve(
            AND status IN ('success','error','cancelled') FOR UPDATE"
     ).bind(run).fetch_optional(&mut **tx).await?;
     if let Some((child, label, status, output, error)) = row {
-        resolve_process_await(
-            tx,
-            ProcessResult {
-                run,
-                child,
-                label,
-                status,
-                output,
-                error,
-            },
-        )
-        .await?;
+        let result = ProcessResult { run, child, label, status, output, error };
+        RESOLVE.emit((&mut *tx, result)).await.map_err(unavailable)??;
         sqlx::query("UPDATE public.process_runs SET await_resolved_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1")
         .bind(run).execute(&mut **tx).await?;
     }

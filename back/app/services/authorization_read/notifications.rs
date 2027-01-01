@@ -4,14 +4,13 @@
 use super::{Scope, Tx, detail, storage};
 use crate::{
     app::{
-        inference::contracts::InferenceError, messenger::process_choices::Recipient,
+        inference::contracts::InferenceError,
         services::authorization_read_router::titles_for,
     },
     core::{authorize, http::AppState, crypto::Encryption},
 };
 use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};
-use serde_json::json;
 use sqlx::{FromRow, PgConnection, PgPool};
 use tokio::time::{Duration, MissedTickBehavior};
 use uuid::Uuid;
@@ -19,11 +18,11 @@ use uuid::Uuid;
 /// Postgres releases these hints only when the action transaction commits.
 /// Recipients reread the durable journal, including after listener recovery.
 pub(in crate::app::services) async fn requested(db: &mut PgConnection) -> Result<(), sqlx::Error> {
-    crate::core::websocket::notify(db, "approval.request", None, serde_json::Value::Null).await
+    crate::core::websocket::notify(db, crate::app::signals::APPROVAL_REQUEST, None, serde_json::Value::Null).await
 }
 
 pub(in crate::app::services) async fn changed(db: &mut PgConnection) -> Result<(), sqlx::Error> {
-    crate::core::websocket::notify(db, "approval.wake", None, serde_json::Value::Null).await
+    crate::core::websocket::notify(db, crate::app::signals::APPROVAL_WAKE, None, serde_json::Value::Null).await
 }
 
 pub(crate) async fn serve(state: AppState) {
@@ -168,33 +167,18 @@ async fn deliver(db: &mut Tx<'_>, key: &Encryption, lease: &Lease) -> Result<boo
             .fetch_one(&mut **db)
             .await
             .map_err(storage)?;
-    let [title, allow, deny, all, none, once, connection, runtime] = match language.as_str() {
+    let [once, connection, runtime] = match language.as_str() {
         "fr" => [
-            "Demande d’autorisation",
-            "Autoriser une fois",
-            "Refuser une fois",
-            "Toujours autoriser",
-            "Toujours interdire",
             "Cette décision concerne uniquement cette action.",
             "Le choix permanent s’applique à cette fonction sur cette connexion.",
             "Le choix permanent s’applique à cet agent et à cette action tant que la configuration du harnais reste identique.",
         ],
         "zh" => [
-            "授权请求",
-            "允许一次",
-            "拒绝一次",
-            "始终允许",
-            "始终拒绝",
             "此决定仅适用于本次操作。",
             "永久决定适用于此连接上的此功能。",
             "在此代理的运行配置保持不变时，可以为这一操作记住此决定。",
         ],
         _ => [
-            "Permission request",
-            "Allow once",
-            "Deny once",
-            "Always allow",
-            "Always deny",
             "This decision applies only to this action.",
             "A remembered choice applies to this function on this connection.",
             "A remembered choice applies to this agent and action while its Harness configuration stays the same.",
@@ -222,36 +206,15 @@ async fn deliver(db: &mut Tx<'_>, key: &Encryption, lease: &Lease) -> Result<boo
     }) else {
         return Ok(false);
     };
-    let Some(recipient) = Recipient::permission_manager(db, lease.agent, user)
-        .await
-        .map_err(storage)?
-    else {
-        return Err(InferenceError::Forbidden);
+    use crate::app::messenger::questions::{ApprovalNotice, Prompt, publish};
+    let notice = ApprovalNotice {
+        agent: lease.agent, user, id: lease.id, work, room, language,
+        capability: review.summary.capability_name,
+        preview: review.summary.preview,
+        scope: review.decision_scope.unwrap_or(once),
+        can_remember: review.can_remember,
     };
-    // Work takes the attempt and approval owner before its room, also
-    // when dispatching a directory prompt inline. Keep that lock order.
-    let room = if let Some(work) = work {
-        crate::app::orchestration::work::execution::approval_room(db, work, lease.agent, user).await?
-    } else {
-        room
-    };
-    let mut options = vec![
-        json!({"id":"allow","label":allow}),
-        json!({"id":"deny","label":deny}),
-    ];
-    if review.can_remember {
-        options.push(json!({"id":"allow_always","label":all}));
-        options.push(json!({"id":"deny_always","label":none}));
-    }
-    let body = format!(
-        "{} · {}\n{}",
-        review.summary.capability_name,
-        review.summary.preview,
-        review.decision_scope.unwrap_or(once)
-    );
-    let interaction = recipient
-        .ask_authorization(db, lease.id, title, &body, &language, json!(options), room)
-        .await?;
+    let interaction = publish(db, Prompt::Authorization(notice)).await?;
     // A concurrent decision, expiration, or a worker that reclaimed this
     // lease must cause the entire Chat write to roll back.
     let linked=sqlx::query(

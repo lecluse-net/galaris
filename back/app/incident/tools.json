@@ -1,0 +1,58 @@
+[
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "incident_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "incident_id"
+      ]
+    },
+    "effect": null,
+    "service": "galaris",
+    "name": "incident_get",
+    "description": "Inspect one failure incident by its exact UUID returned by incidents_list. Returns its correlations, sanitized trace, redaction/truncation metadata and hash. Rechecks the active Galaris administration connection and personal/team/all scope. Global pattern diagnosis, remediation and counters are included only with all scope. Read-only: does not resolve, purge or replay the incident.",
+    "default": "disabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "category": {},
+        "kind": {},
+        "occurred_from": {},
+        "occurred_until": {},
+        "page": {
+          "type": "integer"
+        },
+        "page_size": {
+          "type": "integer"
+        },
+        "recovered": {},
+        "search": {}
+      }
+    },
+    "effect": null,
+    "service": "galaris",
+    "name": "incidents_list",
+    "description": "List persisted LLM and tool failure incidents, newest first, within your live personal/team/all Galaris administration scope. Returns items, total, page and page_size without traces; use incident_get with a returned ID for full diagnostics. Optional occurred_from/occurred_until are inclusive ISO datetimes with timezone offsets. Pages default to 50. Global pattern status/counts require all scope.",
+    "default": "disabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  }
+]

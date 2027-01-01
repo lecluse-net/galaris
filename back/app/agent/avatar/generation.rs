@@ -19,7 +19,7 @@ use crate::core::{
     user::Actor,
 };
 
-pub(crate) enum Error {
+pub enum Error {
     Unavailable,
     Forbidden,
     Capacity,
@@ -30,7 +30,7 @@ pub(crate) enum Error {
     ProviderFailed,
 }
 
-pub(crate) enum Dispatch<R> {
+pub enum Dispatch<R> {
     Generated(Vec<u8>),
     Retry(R),
 }
@@ -38,7 +38,7 @@ pub(crate) enum Dispatch<R> {
 /// An admitted attempt can be sent only after the caller commits.
 /// A retry requires a new admission under the original target's lock.
 #[async_trait::async_trait]
-pub(crate) trait PortraitAttempt: Sized + Send + 'static {
+pub trait PortraitAttempt: Sized + Send + 'static {
     type Retry: Send;
 
     async fn available(
@@ -57,7 +57,7 @@ pub(crate) trait PortraitAttempt: Sized + Send + 'static {
     ) -> Result<Self, Error>;
 }
 
-pub(crate) fn routes<A: PortraitAttempt>() -> Router<AppState> {
+pub fn routes<A: PortraitAttempt>() -> Router<AppState> {
     Router::new()
         .route("/api/agents/{id}/avatar/generate", post(generate::<A>))
         .layer(DefaultBodyLimit::disable())
@@ -235,7 +235,7 @@ async fn lock_snapshot(
     Ok(target)
 }
 
-pub(crate) async fn delegated_snapshot(
+pub async fn delegated_snapshot(
     tx: &mut Transaction<'_, Postgres>,
     id: i32,
 ) -> Result<Option<Value>, sqlx::Error> {
@@ -247,7 +247,7 @@ pub(crate) async fn delegated_snapshot(
     ))
 }
 
-pub(crate) async fn delegated_prompt(
+pub async fn delegated_prompt(
     tx: &mut Transaction<'_, Postgres>,
     id: i32,
     instructions: &str,
@@ -257,14 +257,14 @@ pub(crate) async fn delegated_prompt(
         .map(|target| portrait_prompt(&target, instructions)))
 }
 
-pub(crate) async fn delegated_jpeg(bytes: Vec<u8>) -> Option<Vec<u8>> {
+pub async fn delegated_jpeg(bytes: Vec<u8>) -> Option<Vec<u8>> {
     tokio::task::spawn_blocking(move || normalize(&bytes))
         .await
         .ok()
         .flatten()
 }
 
-pub(crate) async fn publish_delegated(
+pub async fn publish_delegated(
     tx: &mut Transaction<'_, Postgres>,
     id: i32,
     manager: i32,

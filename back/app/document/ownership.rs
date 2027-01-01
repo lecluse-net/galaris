@@ -218,7 +218,7 @@ async fn change_owner(
         super::realtime::publish_public(&mut tx, &output).await?;
     }
     if transfer {
-        websocket::notify(&mut tx, "document.invalidate", None, json!({})).await?;
+        websocket::notify(&mut tx, crate::app::document::events::INVALIDATED, None, json!({})).await?;
     }
     tx.commit().await?;
     if refresh {

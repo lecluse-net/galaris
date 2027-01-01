@@ -193,11 +193,11 @@ impl Question {
             let title = format!("Goal · {}", s.title);
             let room = match &self.recipient {
                 Destination::Chat(chat) => {
-                    chat.send_goal(tx, id, &title, body, metadata.clone())
+                    crate::app::messenger::questions::publish(tx, crate::app::messenger::questions::Prompt::Goal(chat,id,&title,body,metadata.clone()))
                         .await?
                 }
                 Destination::External(route) => {
-                    route.stage(tx, id, &title, body, metadata.clone()).await?
+                    crate::app::messenger::questions::publish(tx,crate::app::messenger::questions::Prompt::ExternalGoal(route,id,&title,body,metadata.clone())).await?
                 }
             };
             referrer::stage(

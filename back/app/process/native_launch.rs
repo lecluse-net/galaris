@@ -380,27 +380,14 @@ pub(super) async fn admit_in(
     } else {
         None
     };
-    let plan = if http.is_some() && super::rest_start::direct(&graph) {
-        None
-    } else {
-        Plan::for_requester(&graph, agent, actor.user.id)
-    };
-    let (selected, supplied) = if let Some(plan) = &plan {
-        if key.is_some_and(|k| k.starts_with("lab-process-case:"))
-            && plan.human_assignees().next().is_some()
-        {
-            return Err(invalid("Lab cannot dispatch human requests"));
-        }
-        (plan.start.as_str(), plan.input(input).map_err(invalid)?)
-    } else if http.is_some() && super::rest_start::direct(&graph) {
-        if let Some(tail) = Plan::mixed(&graph) {
-            check_plan(tx, actor, agent, &tail).await?;
-        }
-        super::rest_start::inputs(&graph, input, true, checkpoint.is_some())
-            .ok_or_else(unsupported)?
-    } else {
-        return Err(unsupported());
-    };
+    let plan = Plan::for_requester(&graph, agent, actor.user.id).ok_or_else(unsupported)?;
+    if key.is_some_and(|k| k.starts_with("lab-process-case:"))
+        && plan.human_assignees().next().is_some()
+    {
+        return Err(invalid("Lab cannot dispatch human requests"));
+    }
+    let selected = plan.start.as_str();
+    let supplied = plan.input(input).map_err(invalid)?;
     if start.is_some_and(|s| s != selected) {
         return Err(invalid("Invalid Process Start Event"));
     }
@@ -467,32 +454,12 @@ pub(super) async fn admit_in(
         provided: input,
         fingerprint: &fingerprint,
     };
-    let Some(plan) = plan else {
-        let id = super::rest_start::admit(
-            tx,
-            agent,
-            definition,
-            row,
-            graph,
-            supplied,
-            key,
-            origin,
-            super::rest_start::Launcher::Http(
-                human,
-                http.ok_or_else(unsupported)?.encryption.as_deref(),
-            ),
-        )
-        .await?;
-        return Ok(Receipt {
-            id,
-            status: "running".into(),
-            engine_run_id: Some(id.to_string()),
-            deduplicated: false,
-            start_event_id: None,
-            owned: true,
-        });
-    };
     check_plan(tx, actor, agent, &plan).await?;
+    if let Some(http) = http {
+        super::rest_activities::preflight(
+            tx, http.encryption.as_deref(), agent, &graph, &supplied, origin.get("retry_checkpoint"),
+        ).await?;
+    }
     let id = scheduled_admission::enqueue(
         tx,
         agent,

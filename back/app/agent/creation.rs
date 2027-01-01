@@ -29,11 +29,11 @@ pub(super) mod preferences;
 const EDIT: &[&str] = &["AGENT_EDIT"];
 const TEAM_PRIVILEGES: [&str; 2] = ["TEAM_ACCESS", "TEAM_MEMBERS_EDIT"];
 
-pub(crate) type Initializer = fn(&mut PgConnection, i32) -> BoxFuture<'_, Result<(), DbAdminError>>;
-pub(crate) type DocumentAccess =
+pub type Initializer = fn(&mut PgConnection, i32) -> BoxFuture<'_, Result<(), DbAdminError>>;
+pub type DocumentAccess =
     fn(&mut PgConnection, i32) -> BoxFuture<'_, Result<(), sqlx::Error>>;
 
-pub(crate) fn routes() -> Router<AppState> {
+pub fn routes() -> Router<AppState> {
     Router::new().route("/api/agents", post(create))
 }
 

@@ -1,19 +1,18 @@
-use crate::modules::Module;
-
+pub mod capabilities;
 mod agent_call;
-pub(crate) use agent_call::{AgentCorrelation,ExecutionLookup};
+pub use agent_call::{AgentCorrelation,ExecutionLookup};
 mod bpmn_linear_compiler;
-pub(crate) mod browser;
+pub mod browser;
 mod document_format_migration;
 mod decisions;
 mod definition_history;
 mod definition_detail;
 
 /// Committed changes can make a definition eligible for projection.
-pub(crate) const DEFINITION_CHANGED: &str = "process.definition_changed";
-pub(crate) static DEFINITION_SIGNALS: std::sync::LazyLock<crate::core::events::Events<()>> =
+pub const DEFINITION_CHANGED: &str = "process.definition_changed";
+pub static DEFINITION_SIGNALS: std::sync::LazyLock<crate::core::events::Events<()>> =
     std::sync::LazyLock::new(Default::default);
-pub(crate) use definition_detail::compiled as compiled_definition;
+pub use definition_detail::compiled as compiled_definition;
 mod definition_archive;
 mod definition_store;
 mod definition_write;
@@ -23,32 +22,32 @@ mod definition_owner;
 mod definition_maintenance;
 mod definition_list;
 mod collaborations;
-pub(crate) mod message_flows;
+pub mod message_flows;
 mod people;
 mod resource_options;
-pub(crate) mod resources;
-pub(crate) use decisions::authorize_decision;
+pub mod resources;
+pub use decisions::{authorize_decision, record_attempt};
 mod execution_plan;
 mod python_runner;
-mod legacy_graph;
-pub(crate) mod human_requests;
-pub(crate) mod external_discovery;
-pub(crate) mod mcp;
+pub mod code_transport;
+pub mod human_requests;
+pub mod external_discovery;
+pub mod mcp;
 mod models;
 mod privileges;
-pub(crate) mod realtime;
+pub mod realtime;
 mod references;
-pub(crate) use references::{ProcessReference, data_usages, reference_titles};
+pub use references::{ProcessReference, data_usages, reference_titles};
 mod run_access;
-pub(crate) mod replacement;
+pub mod replacement;
 mod run_router;
 mod run_delete;
 mod run_list;
 mod external_definitions;
 mod engine_services;
 mod operations;
-pub(crate) mod retention;
-pub(crate) mod rest_activities;
+pub mod retention;
+pub mod rest_activities;
 mod catalogue;
 mod children;
 mod internal_activities;
@@ -62,7 +61,7 @@ mod internal_files;
 mod variable_content;
 mod export;
 mod memory_output;
-pub(crate) use memory_output::{
+pub use memory_output::{
     AVAILABLE_SUCCESSES, MemoryDefinition, memory_definition, memory_output, memory_run,
 };
 mod external_edits;
@@ -70,46 +69,45 @@ mod external_callback;
 mod external_admission;
 mod external_dispatch;
 mod external_sync;
-pub(crate) mod external_worker;
+pub mod external_worker;
 mod external_refresh;
 mod external_cancel;
 mod metrics;
 mod provenance;
 mod variable_history;
-pub(crate) use run_router::{room_runs, work_evidence};
+pub use run_router::{room_runs, work_evidence};
 mod scheduled_control;
 mod native_launch;
 mod launch_files;
-mod rest_start;
 mod native_retry;
 mod simulation;
 mod lab_simulation;
-pub(crate) use lab_simulation::{lab_definition, simulate_lab_case};
-pub(crate) use simulation::simulate;
+pub use lab_simulation::{lab_definition, simulate_lab_case};
+pub use simulation::simulate;
 mod lab;
-pub(crate) use lab::{
+pub use lab::{
     TERMINAL_RUN_IDS, agent_can_read_native, lab_run_evidence, lab_source, launch_lab_case, lock_native_source,
     lock_visible_revision,
 };
 #[cfg(test)]
-pub(crate) use lab::advance_lab_run;
+pub use lab::advance_lab_run;
 mod run_inputs;
 mod run_events;
-pub(crate) mod signal_deliveries;
-pub(crate) mod signal_starts;
-pub(crate) use scheduled_control::cancel_lab_run;
-pub(crate) mod scheduled_admission;
-pub(crate) mod scheduled_definition;
+pub mod signal_deliveries;
+pub mod signal_starts;
+pub use scheduled_control::cancel_lab_run;
+pub mod scheduled_admission;
+pub mod scheduled_definition;
 mod scheduled_run_router;
-pub(crate) mod setup_status;
-pub(crate) mod scheduled_status;
-pub(crate) mod scheduled_worker;
+pub mod setup_status;
+pub mod scheduled_status;
+pub mod scheduled_worker;
 mod sharing_router;
-pub(crate) use sharing_router::chat_readers;
+pub use sharing_router::chat_readers;
 
 /// Dataset reference discovery uses definition access for both definitions
 /// and runs. Bind viewer, global agent management, acting agent and admin as $2–$5.
-pub(crate) fn definition_read_sql() -> String {
+pub fn definition_read_sql() -> String {
     format!(
         "{} SELECT d.id,d.label,d.code,d.bpmn_xml,{} AS can_write FROM public.process_definitions d {}
          WHERE d.deleted_at IS NULL AND d.code IS NOT NULL AND {}",
@@ -117,19 +115,7 @@ pub(crate) fn definition_read_sql() -> String {
     )
 }
 
-/// Apply the native definition policy as a single acting Agent, without
-/// human management or PROCESS_ADMIN privileges. Bind the Agent as $1.
-pub(crate) fn agent_attachment_sql() -> String {
-    let agent_policy = |sql: &str| sql.replace("$2", "NULL::integer")
-        .replace("$3", "false").replace("$4", "$1").replace("$5", "false");
-    include_str!("agent_attachment.sql")
-        .replace("/* principals */", &agent_policy(run_access::PRINCIPALS))
-        .replace("/* sharing */", run_access::SHARE_CONFIG)
-        .replace("/* read definition */", &agent_policy(run_access::NATIVE_ACL))
-        .replace("/* local delegation */", crate::app::services::process_administration_sql())
-}
-
-pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
+pub fn routes() -> axum::Router<crate::core::http::AppState> {
     let router = scheduled_run_router::profile_routes()
         .merge(run_router::routes())
         .merge(people::routes())
@@ -182,16 +168,13 @@ pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
     router
 }
 
-pub(crate) const MODULE: Module = Module {
-    models: models::MODELS,
-    privileges: privileges::DEFINITIONS,
-    actions: &[&document_format_migration::TRANSFER],
-    ..Module::new("app.process")
-};
+pub use document_format_migration::TRANSFER;
+pub use models::MODELS;
+pub use privileges::DEFINITIONS as PRIVILEGES;
 
 /// Live participation requires both the Agent's definition access and the
 /// human reader's own access. Parameters are Agent, user, global and admin.
-pub(crate) fn active_round_runs_sql() -> String {
+pub fn active_round_runs_sql() -> String {
     let candidate = run_access::visible_run_projection(
         "r.id, r.status, r.engine_code, r.created_at, r.started_at, r.updated_at, r.finished_at,
          r.launch_snapshot, r.engine_metadata",
@@ -210,7 +193,7 @@ pub(crate) fn active_round_runs_sql() -> String {
 
 /// Process runs launched from visible Work items, with the same live policy
 /// as the run browser. Callers authorize the Work identifiers separately.
-pub(crate) async fn visible_work_runs(
+pub async fn visible_work_runs(
     db: &mut sqlx::PgConnection,
     actor: &crate::core::user::Actor,
     work: &[uuid::Uuid],
@@ -218,7 +201,7 @@ pub(crate) async fn visible_work_runs(
     visible_mail_runs(db, actor, work, &[]).await
 }
 
-pub(crate) async fn visible_mail_runs(
+pub async fn visible_mail_runs(
     db: &mut sqlx::PgConnection, actor: &crate::core::user::Actor,
     work: &[uuid::Uuid], direct: &[uuid::Uuid],
 ) -> Result<Vec<serde_json::Value>, sqlx::Error> {
@@ -249,24 +232,4 @@ pub(crate) async fn visible_mail_runs(
     .await
 }
 
-pub(crate) fn engine_settings(host: String) -> axum::Router<crate::core::http::AppState> {
-    use crate::bridge::n8n;
-    axum::Router::new()
-        .route("/api/n8n/settings", n8n::settings(host))
-        .route("/api/n8n/test", n8n::test_connection())
-}
-
-pub(crate) fn execution_lookup() -> ExecutionLookup {
-    crate::bridge::n8n::EXECUTION_LOOKUP
-}
-
-pub(crate) fn discovery_routes(host: String) -> axum::Router<crate::core::http::AppState> {
-    use crate::bridge::n8n;
-    external_discovery::routes(
-        vec![external_discovery::DefinitionDiscovery {
-            service_code: n8n::SERVICE_CODE,
-            discover: n8n::discover_definitions,
-        }],
-        host,
-    )
-}
+pub const TOOL_INVENTORY: &str = include_str!("tools.json");

@@ -51,6 +51,9 @@ pub(super) fn annotate(row: &mut Value) {
     let phase = row["phase"].as_str().unwrap_or_default();
     let terminal = matches!(phase, "SUCCESS" | "ERROR");
     let mut waits = Vec::new();
+    if !terminal && row["_question"] == true {
+        waits.push(json!({"kind":"HUMAN_REPLY","status":"PENDING"}));
+    }
     if !terminal && row["_own_wait"].is_object() {
         waits.push(wait(&ops, &row["_own_wait"]));
     }

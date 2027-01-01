@@ -1,6 +1,6 @@
 use crate::core::dbadmin::model::{Column as C, Index as I, Model};
 
-pub(super) const MODELS: &[&Model] = &[&SHARE_CONFIGS, &SHARE_EFFECTIVE_ACCESS, &SHARE_GRANTS];
+pub const MODELS: &[&Model] = &[&SHARE_CONFIGS, &SHARE_EFFECTIVE_ACCESS, &SHARE_GRANTS];
 
 const SHARE_CONFIGS: Model = Model {
     table: "share_configs",

@@ -1,84 +1,14 @@
 //! Durable capability policy shared by administration and runtime admission.
 
-use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, Postgres, Transaction};
 use std::collections::BTreeMap;
-
-#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Kind {
-    Tool,
-    Resource,
-    Prompt,
-}
-
-impl Kind {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Tool => "tool",
-            Self::Resource => "resource",
-            Self::Prompt => "prompt",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, sqlx::Type)]
-#[serde(rename_all = "lowercase")]
-#[sqlx(type_name = "text", rename_all = "lowercase")]
-pub(crate) enum State {
-    Default,
-    Enabled,
-    Disabled,
-    Ask,
-}
-
-impl State {
-    fn ordinary(self) -> bool {
-        self != Self::Default
-    }
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Default => "default",
-            Self::Enabled => "enabled",
-            Self::Disabled => "disabled",
-            Self::Ask => "ask",
-        }
-    }
-}
+pub(crate) use crate::app::tools::{Capability, Kind, Resolution, State, project};
+use crate::app::tools::ToolSettings;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Level {
     Connection,
     Service { inherit_connection: bool },
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct Capability<'a> {
-    pub(crate) name: &'a str,
-    pub(crate) kind: Kind,
-    pub(crate) default: State,
-    pub(crate) native: bool,
-}
-
-#[derive(Clone, Copy, Serialize)]
-pub(crate) struct Resolution<'a> {
-    name: &'a str,
-    capability_kind: Kind,
-    connection_state: State,
-    global_state: State,
-    effective: bool,
-    pub(crate) effective_state: State,
-    default_state: State,
-    policy_source: &'static str,
-    state_source: &'static str,
-    local_override_count: i64,
-}
-
-impl Resolution<'_> {
-    /// Origin of the effective policy, shared with the durable admission journal.
-    pub(crate) fn policy_source(&self) -> &'static str {
-        self.policy_source
-    }
 }
 
 #[derive(Debug)]
@@ -251,41 +181,6 @@ pub(crate) async fn tool_policies<'a>(
         .zip(rows)
         .map(|(&capability, (local, global, count))| project(capability, local, global, count))
         .collect())
-}
-
-pub(crate) fn project(
-    capability: Capability<'_>,
-    own: Option<State>,
-    global: Option<State>,
-    count: i64,
-) -> Resolution<'_> {
-    let (effective_state, policy_source, state_source) = if let Some(state) = own {
-        (state, "connection", "connection")
-    } else if let Some(state) = global {
-        (state, "tool", "tool")
-    } else {
-        (
-            capability.default,
-            "software",
-            if capability.native {
-                "native_default"
-            } else {
-                "external_default"
-            },
-        )
-    };
-    Resolution {
-        name: capability.name,
-        capability_kind: capability.kind,
-        connection_state: own.unwrap_or(State::Default),
-        global_state: global.unwrap_or(State::Default),
-        effective: effective_state != State::Disabled,
-        effective_state,
-        default_state: capability.default,
-        policy_source,
-        state_source,
-        local_override_count: count,
-    }
 }
 
 /// Recheck the sealed accounts in one read while a supervisor inspects a
@@ -604,7 +499,6 @@ async fn store_global(
     Ok(())
 }
 
-type ToolSettings = BTreeMap<String, (Option<State>, Option<State>)>;
 
 /// Read declaration metadata only. The caller still binds each account
 /// under its own transaction before it can perform an action.

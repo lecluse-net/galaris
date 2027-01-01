@@ -4,7 +4,7 @@ use sqlx::PgPool;
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(sqlx::FromRow)]
-pub(crate) struct Agent {
+pub struct Agent {
     pub id: i32,
     pub agent_driver: String,
 }
@@ -13,7 +13,7 @@ static AGENTS: Snapshot<HashMap<i32, Arc<Agent>>> = Snapshot::new(
     &["agents", "harnesses"],
 );
 
-pub(crate) async fn get(pool: &PgPool, agent_id: i32) -> Result<Option<Arc<Agent>>, sqlx::Error> {
+pub async fn get(pool: &PgPool, agent_id: i32) -> Result<Option<Arc<Agent>>, sqlx::Error> {
     let agents = AGENTS.get(pool, || async {
         let rows = sqlx::query_as::<_, Agent>(
             "SELECT id, agent_driver FROM public.agents WHERE deleted_at IS NULL",

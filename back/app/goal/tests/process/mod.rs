@@ -54,10 +54,21 @@ pub(in crate::app::goal) async fn verify(
     let mut tx = pool.begin().await?;
     let locked = lock_scheduled_target(&mut tx, goal).await?.unwrap();
     let cycle = Uuid::new_v4();
-    let Admission::Started(aborted, _) = stage(&mut tx, &locked, cycle).await? else {
+    use crate::app::goal::cycle_event::{Cycle, Receipt, Target};
+    let due = || Cycle {
+        goal,
+        cycle,
+        agent: locked.agent_id,
+        target: Target::Process {
+            definition: locked.process_definition_id.unwrap(),
+            requester: locked.requester_user_id,
+        },
+        effect: Default::default(),
+    };
+    let Receipt::Process(aborted, _) = due().emit(pool, &mut tx, encryption).await? else {
         panic!("expected a scheduled Process")
     };
-    assert!(matches!(stage(&mut tx,&locked,cycle).await?,Admission::Started(id,_) if id==aborted));
+    assert!(matches!(due().emit(pool, &mut tx, encryption).await?, Receipt::Process(id, _) if id == aborted));
     tx.rollback().await?;
     assert!(
         !sqlx::query_scalar::<_, bool>(
@@ -137,15 +148,17 @@ pub(in crate::app::goal) async fn verify(
     .fetch_one(pool)
     .await?;
     let mut tx = pool.begin().await?;
-    assert!(owns_run(&mut tx, agent, run).await?);
-    assert!(!owns_run(&mut tx, -1, run).await?);
     use crate::app::process::scheduled_admission::check_scheduled_delivery;
+    sqlx::query("UPDATE goals SET deleted_at=now() WHERE id=$1")
+        .bind(goal).execute(&mut *tx).await?;
     assert!(check_scheduled_delivery(&mut tx, run).await.unwrap());
     sqlx::query("UPDATE process_definitions SET archived=true WHERE id=$1")
         .bind(external)
         .execute(&mut *tx)
         .await?;
     assert!(!check_scheduled_delivery(&mut tx, run).await.unwrap());
+    sqlx::query("UPDATE goals SET deleted_at=NULL WHERE id=$1")
+        .bind(goal).execute(&mut *tx).await?;
     sqlx::query("UPDATE process_start_jobs SET status='cancelled' WHERE run_id=$1")
         .bind(run)
         .execute(&mut *tx)

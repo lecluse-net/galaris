@@ -10,7 +10,7 @@ async fn detail(
     level: &str,
     op: Change,
     id: Uuid,
-) -> Result<(Value, Value, Option<f64>), InferenceError> {
+) -> Result<(Value, Value, Option<f64>), CapabilityError> {
     // Active remote runs need the engine protocol. Do not silently substitute
     // stale database contents. The native worker owns its paused/queued states.
     let (launcher,engine,previous,duration):(i32,String,Option<Value>,Option<f64>)=sqlx::query_as(
@@ -53,7 +53,7 @@ async fn detail(
     let signature = format!(
         "{:x}",
         Sha256::digest(
-            serde_json::to_vec(&(&report, previous)).map_err(|_| InferenceError::Storage)?
+            serde_json::to_vec(&(&report, previous)).map_err(|_| CapabilityError::Storage)?
         )
     );
     Ok((
@@ -69,7 +69,7 @@ pub(super) async fn snapshot(
     level: &str,
     op: Change,
     args: &Value,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     Ok(detail(tx, agent, level, op, run_id(&args["run_id"])?)
         .await?
         .1)
@@ -80,7 +80,7 @@ pub(super) async fn apply(
     op: Change,
     args: &Value,
     before: &Value,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     let id = run_id(&args["run_id"])?;
     let (mut data, current, duration) = detail(
         tx,

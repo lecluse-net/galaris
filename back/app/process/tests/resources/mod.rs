@@ -29,6 +29,7 @@ fn process_directory_summary_omits_configuration_and_hidden_values() {
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_process_directory_definitions_recheck_grants_and_assignment()
 -> Result<(), Box<dyn std::error::Error>> {
+    crate::subscribe_process_events();
     let settings = Settings::from_env()?;
     assert_eq!(settings.app_env, "test");
     assert_eq!(settings.database.name, "rust_test");
@@ -60,7 +61,7 @@ async fn postgres_process_directory_definitions_recheck_grants_and_assignment()
         .await?;
     assert_eq!(
         fetch(&mut tx, viewer, &code, true).await,
-        Err(InferenceError::Forbidden)
+        Err(CapabilityError::Forbidden)
     );
     assert!(
         matching(&mut tx, viewer, &code, 0, 1)
@@ -81,7 +82,7 @@ async fn postgres_process_directory_definitions_recheck_grants_and_assignment()
     assert_eq!(inserted.rows_affected(), 1);
     assert_eq!(
         fetch(&mut tx, viewer, &key, false).await,
-        Err(InferenceError::Forbidden)
+        Err(CapabilityError::Forbidden)
     );
     let external = fetch(&mut tx, owner, &key, false).await.unwrap();
     assert!(

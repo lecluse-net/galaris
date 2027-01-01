@@ -7,7 +7,7 @@ pub(super) async fn snapshot(
     tx: &mut Tx<'_>,
     agent: i32,
     args: &Value,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     let target = integer(&args["target_agent_id"])?;
     if target == agent {
         return Err(DENIED);
@@ -27,7 +27,7 @@ pub(super) async fn apply(
     manager: i32,
     args: &Value,
     before: &Value,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     let target = integer(&before["recipient"])?;
     let owner = integer(&before["owner"])?;
     let lock = integer(&before["lock"])?;

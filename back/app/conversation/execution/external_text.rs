@@ -4,7 +4,7 @@ use super::*;
 use crate::app::messenger::text::{CHANNELS, Channel};
 use crate::{
     app::{
-        conversation::{external_text_admission::admit_observed_text, text_admission},
+        conversation::text_admission, messenger::response::request_external,
         inference::contracts::ModelParameters,
         messenger::external_ingress::{self, IngressError, Scope},
     },

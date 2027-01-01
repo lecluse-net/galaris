@@ -13,7 +13,7 @@ const MAX_VECTOR_DIMENSIONS: usize = 16_000;
 static QUERY_TERM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}_]+").unwrap());
 
 #[derive(Debug)]
-pub(crate) enum SearchError {
+pub enum SearchError {
     Database(sqlx::Error),
     Invalid(&'static str),
     Provider,
@@ -44,7 +44,7 @@ impl From<sqlx::Error> for SearchError {
     }
 }
 
-pub(crate) async fn synchronize(corpus: &Corpus, db: &mut PgConnection) -> Result<(), SearchError> {
+pub async fn synchronize(corpus: &Corpus, db: &mut PgConnection) -> Result<(), SearchError> {
     // Ordinals refer to this immutable manifest. A complete index returns no
     // records instead of sending every 64-character fingerprint back to Rust.
     let missing: Vec<i64> = sqlx::query_scalar(
@@ -113,14 +113,14 @@ pub(super) async fn prune_retired(
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
-pub(crate) struct IndexStatus {
+pub struct IndexStatus {
     pub total_passages: usize,
     pub indexed_passages: i64,
     pub embedded_passages: i64,
     pub vector_model_configured: bool,
 }
 
-pub(crate) async fn index_status(
+pub async fn index_status(
     corpus: &Corpus,
     model_key: Option<&str>,
     db: &mut PgConnection,
@@ -153,7 +153,7 @@ fn fingerprints(corpus: &Corpus) -> Vec<&str> {
 
 /// A provider call obtains no write locks. The caller serializes background
 /// model batches by the shared advisory lock; refresh can proceed independently.
-pub(crate) async fn index_embeddings<EmbeddingProvider, EmbeddingFuture>(
+pub async fn index_embeddings<EmbeddingProvider, EmbeddingFuture>(
     corpus: &Corpus,
     model_key: &str,
     batch_size: usize,
@@ -244,7 +244,7 @@ fn vector_text(vector: &[f32]) -> String {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct SearchFilters<'a> {
+pub struct SearchFilters<'a> {
     pub language: &'a str,
     pub domain: &'a str,
     pub kind: &'a str,
@@ -264,7 +264,7 @@ impl Default for SearchFilters<'_> {
     }
 }
 
-pub(crate) enum EmbeddingQuery<'a> {
+pub enum EmbeddingQuery<'a> {
     Disabled,
     ProviderUnavailable,
     Vector {
@@ -274,7 +274,7 @@ pub(crate) enum EmbeddingQuery<'a> {
 }
 
 #[derive(Serialize, Debug)]
-pub(crate) struct SearchHit {
+pub struct SearchHit {
     pub uri: String,
     pub title: String,
     pub heading: String,
@@ -290,7 +290,7 @@ pub(crate) struct SearchHit {
 }
 
 #[derive(Serialize, Debug)]
-pub(crate) struct SearchResult {
+pub struct SearchResult {
     pub corpus_revision: String,
     pub build_version: String,
     pub mode: &'static str,
@@ -300,7 +300,7 @@ pub(crate) struct SearchResult {
     pub hits: Vec<SearchHit>,
 }
 
-pub(crate) fn validate_query<'a>(
+pub fn validate_query<'a>(
     query: &'a str,
     filters: SearchFilters<'_>,
 ) -> Result<&'a str, SearchError> {
@@ -325,7 +325,7 @@ pub(crate) fn validate_query<'a>(
     Ok(query)
 }
 
-pub(crate) async fn search(
+pub async fn search(
     corpus: &Corpus,
     query: &str,
     filters: SearchFilters<'_>,

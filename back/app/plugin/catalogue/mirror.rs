@@ -225,6 +225,6 @@ pub(in crate::app::plugin) async fn download(
         .then_some(bytes))
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "../tests/catalogue/mirror/mod.rs"]
 mod tests;

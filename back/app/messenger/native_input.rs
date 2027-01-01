@@ -293,6 +293,7 @@ pub(crate) async fn voice_channel(
 }
 
 pub(crate) enum PendingInteraction {
+    Reply(super::questions::Candidate,Option<String>),
     Goal(Uuid),
     Choice(Uuid),
     Process { file_request: Option<Uuid> },
@@ -328,7 +329,7 @@ async fn waiting_interactions(
                      THEN count(*) END AS clarifications
          FROM public.messenger_interactions i
           WHERE connection_id = $1 AND service_id = $2 AND agent_id = $3 AND room_id IN ($4, $5)
-            AND (user_id IS NULL OR user_id = $6) AND status = 'PENDING'
+            AND (user_id IS NULL OR user_id = $6) AND status = 'PENDING' AND kind <> 'question'
             AND (expires_at IS NULL OR expires_at > clock_timestamp())
             -- A button-only approval shares the conversation but never owns
             -- its next ordinary message. Only explicitly text-bound prompts do.
@@ -388,6 +389,7 @@ pub(crate) async fn interaction_for_text(
 #[derive(FromRow)]
 pub(crate) struct Anchor {
     pub(crate) clarification: bool,
+    pub(super) question: bool,
     id: Uuid,
     remote_message_id: String,
     text: String,
@@ -425,7 +427,8 @@ pub(super) async fn reply_anchor(
 ) -> Result<Option<Anchor>, sqlx::Error> {
     sqlx::query_as::<_, Anchor>(
         "SELECT id, remote_message_id, CASE WHEN $1::uuid IS NULL THEN '' ELSE text END AS text,
-                direction, metadata ? 'native_clarification' AS clarification
+                direction, metadata ? 'native_clarification' AS clarification,
+                metadata ? 'native_question' AS question
          FROM public.messenger_messages
          WHERE ($1::uuid IS NULL OR id = $1) AND messenger_room_id = $2 AND connection_id = $3 AND service_id = $4
            AND platform = 'internal' AND deleted_at IS NULL
@@ -916,6 +919,7 @@ pub(crate) async fn history(
     db: &mut Tx<'_>,
     target: &Target,
     current: Uuid,
+    clean_reply: fn(&mut String),
 ) -> Result<Vec<PromptMessage>, sqlx::Error> {
     let limits = history_limits(db).await?;
     let rows = sqlx::query_as::<_, (Uuid, String, String)>(
@@ -944,7 +948,7 @@ pub(crate) async fn history(
             content,
         }))
         .collect();
-    context::attributed(db, target.room_id, entries, Some(limits.chars as usize), context::Audience::Internal).await
+    context::attributed(db, target.room_id, entries, Some(limits.chars as usize), context::Audience::Internal, clean_reply).await
 }
 
 #[cfg(test)]

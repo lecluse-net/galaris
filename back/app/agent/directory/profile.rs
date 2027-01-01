@@ -18,7 +18,7 @@ struct Profile {
     profile_id: Option<i32>,
 }
 
-pub(crate) async fn read(
+pub async fn read(
     tx: &mut Transaction<'_, Postgres>,
     id: i32,
     french: bool,
@@ -122,9 +122,9 @@ pub(crate) async fn read(
 /// A File Share URI addresses this live professional projection only. Keep the
 /// field order stable because offsets apply to the indented JSON characters.
 #[derive(serde::Serialize, FromRow)]
-pub(crate) struct Resource {
+pub struct Resource {
     id: i32,
-    pub(crate) title: String,
+    pub title: String,
     job_title: Option<String>,
     job_description: Option<String>,
     personality: Option<String>,
@@ -135,7 +135,7 @@ pub(crate) struct Resource {
     avatar_uri: Option<String>,
 }
 
-pub(crate) async fn resource(
+pub async fn resource(
     tx: &mut Transaction<'_, Postgres>,
     actor: i32,
     id: i32,
@@ -172,7 +172,7 @@ pub(super) async fn avatar_digest(
 }
 
 /// A single read applies the same live scope and locks as a resource read.
-pub(crate) async fn avatar(
+pub async fn avatar(
     tx: &mut Transaction<'_, Postgres>,
     actor: i32,
     id: i32,
@@ -199,7 +199,7 @@ pub(crate) async fn avatar(
     Ok((media, extension, bytes))
 }
 
-pub(crate) async fn authorize_observation(
+pub async fn authorize_observation(
     tx: &mut Transaction<'_, Postgres>, actor: i32, ids: &[i32], avatar: bool,
 ) -> Result<(), DirectoryError> {
     let rows = sqlx::query_scalar::<_, i32>(
@@ -213,7 +213,7 @@ pub(crate) async fn authorize_observation(
     (rows.len() == ids.len()).then_some(()).ok_or(DirectoryError::Forbidden)
 }
 
-pub(crate) async fn resources(
+pub async fn resources(
     tx: &mut Transaction<'_, Postgres>,
     actor: i32,
     query: &str,
@@ -240,7 +240,7 @@ pub(crate) async fn resources(
 }
 
 /// The console browser runs in a read snapshot and selects just the title.
-pub(crate) async fn browse(
+pub async fn browse(
     tx: &mut Transaction<'_, Postgres>,
     actor: i32,
     id: Option<&str>,

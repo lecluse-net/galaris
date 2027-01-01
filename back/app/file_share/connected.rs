@@ -286,6 +286,20 @@ pub(super) enum Transport {
 
 mod operations;
 
+impl From<crate::bridge::samba::Entry> for super::locator::Entry {
+    fn from(entry: crate::bridge::samba::Entry) -> Self {
+        Self {
+            capabilities: super::locator::MUTABLE,
+            path: entry.path,
+            directory: entry.directory,
+            size: entry.size,
+            modified: entry.modified,
+            mime: entry.mime,
+            etag: entry.etag,
+        }
+    }
+}
+
 impl Transport {
     pub(super) async fn browse(
         &self,
@@ -296,7 +310,7 @@ impl Transport {
             Self::Plugin(files) => files.browse(path, list).await,
             #[cfg(webdav)]
             Self::WebDav(dav) => dav.browse(path, list).await.map(|items| items.into_iter().map(Into::into).collect()),
-            Self::Samba(client) => client.browse(path, list).await,
+            Self::Samba(client) => client.browse(path, list).await.map(|items| items.into_iter().map(Into::into).collect()),
             Self::Affine(_) => Err(axum::http::StatusCode::UNPROCESSABLE_ENTITY),
         }
     }

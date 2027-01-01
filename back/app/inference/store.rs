@@ -1910,6 +1910,17 @@ pub(crate) async fn stop_process_decision(
     stop_owned_operation(db,operation,physical).await
 }
 
+pub(crate) async fn stop_question(db:&mut PgConnection, work:Uuid, inference:Uuid, question:Uuid) -> Result<(), StoreError> {
+    let (op, attempt) = lock_control(db, inference).await?;
+    if op.authority["source_id"] != json!(work) || op.authority["parked_tool"] != json!(question) {
+        return Err(StoreError::LostLease);
+    }
+    if op.status == InferenceState::Queued {
+        stop_owned_operation(db,op,attempt).await?;
+    }
+    Ok(())
+}
+
 async fn stop_owned_operation(db:&mut PgConnection,mut operation:Operation,attempt:Attempt)->Result<bool,StoreError>{
     use InferenceState::*;
     let pending=operation.id;

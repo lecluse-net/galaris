@@ -30,7 +30,7 @@ pub(super) async fn validate(
     validate_voice(db, data.voice.as_deref(), headers).await
 }
 
-pub(in crate::app::agent) async fn validate_title(
+pub(in super::super) async fn validate_title(
     db: &mut PgConnection,
     title_id: i32,
     headers: &HeaderMap,
@@ -48,7 +48,7 @@ pub(in crate::app::agent) async fn validate_title(
     Ok(())
 }
 
-pub(in crate::app::agent) async fn validate_profiles(
+pub(in super::super) async fn validate_profiles(
     db: &mut PgConnection,
     profiles: [Option<i32>; 2],
     headers: &HeaderMap,
@@ -72,7 +72,7 @@ pub(in crate::app::agent) async fn validate_profiles(
     Ok(())
 }
 
-pub(in crate::app::agent) async fn validate_teams(
+pub(in super::super) async fn validate_teams(
     db: &mut PgConnection,
     team_ids: &[i32],
     headers: &HeaderMap,
@@ -89,7 +89,7 @@ pub(in crate::app::agent) async fn validate_teams(
     Ok(())
 }
 
-pub(in crate::app::agent) async fn validate_voice(
+pub(in super::super) async fn validate_voice(
     db: &mut PgConnection,
     voice: Option<&str>,
     headers: &HeaderMap,
@@ -113,7 +113,7 @@ pub(in crate::app::agent) async fn validate_voice(
     Ok(Some(canonical))
 }
 
-pub(crate) fn voice_selection(raw: &str) -> Option<(i32, &'static str, String)> {
+pub fn voice_selection(raw: &str) -> Option<(i32, &'static str, String)> {
     let integer = |value: &str| {
         value
             .bytes()
@@ -139,7 +139,7 @@ pub(crate) fn voice_selection(raw: &str) -> Option<(i32, &'static str, String)> 
     (canonical.len() <= 512).then_some((id, "realtime_conversation", canonical))
 }
 
-pub(in crate::app::agent) fn realtime_selection(id: i32, value: &str) -> String {
+pub(in super::super) fn realtime_selection(id: i32, value: &str) -> String {
     let quoted = value
         .bytes()
         .map(|byte| {

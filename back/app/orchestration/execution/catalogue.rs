@@ -4,7 +4,7 @@ use super::{Encryption, PgPool, Tx};
 use crate::app::{
     inference::contracts::InferenceError,
     mcp::native::{self, Context, Definition, desktop},
-    services::tools::{Destination, Tools},
+    tools::{Destination, Tools},
 };
 
 pub(crate) fn service<'a>(pool: &'a PgPool, context: &Context) -> Tools<'a> {
@@ -13,7 +13,7 @@ pub(crate) fn service<'a>(pool: &'a PgPool, context: &Context) -> Tools<'a> {
         Context::Deep { claim, .. } => (claim.agent_id, Destination::Chat),
         Context::Work { claim, .. } => (claim.agent_id, Destination::Work),
     };
-    Tools { pool, agent, destination }
+    Tools { sources: &crate::modules::TOOL_SOURCES, pool, agent, destination }
 }
 
 pub(crate) async fn prepare(

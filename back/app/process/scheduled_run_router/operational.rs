@@ -94,7 +94,7 @@ pub(super) async fn read(
         let work = if ids.is_empty() {
             HashMap::new()
         } else {
-            crate::app::orchestration::work::inspect_workflow_work_items(&mut *db, &ids).await?
+            crate::app::process::capabilities::work::INSPECT.emit((&mut *db, ids.as_slice())).await.map_err(crate::app::process::capabilities::unavailable)??
         };
         for item in work.values() {
             if let Some(at) = item["updated_at"]
@@ -184,7 +184,7 @@ async fn active_nodes(
     run: Uuid,
     viewer: i32,
 ) -> Result<Vec<Active>, sqlx::Error> {
-    sqlx::query_as(
+    let mut nodes: Vec<Active> = sqlx::query_as(
         "WITH active AS (
            SELECT id,node_key,status,context,started_at,admission_order
            FROM public.process_node_runs WHERE run_id=$1 AND status IN ('ready','waiting')
@@ -195,7 +195,7 @@ async fn active_nodes(
          )
          SELECT n.id,n.node_key,n.status,n.context,coalesce(n.started_at,a.created_at) AS since,
                 a.status AS attempt,a.prompt,a.work_id,a.child_run_id,
-                names.display_name AS assignee,room.id AS room
+                names.display_name AS assignee,NULL::uuid AS room
          FROM active n
          LEFT JOIN LATERAL (
            SELECT status,prompt,work_id,child_run_id,created_at FROM public.process_node_attempts
@@ -203,18 +203,20 @@ async fn active_nodes(
          ) a ON true
          LEFT JOIN names ON to_jsonb(names.id)=coalesce(
              nullif(n.context#>'{activity_question,user_id}','null'::jsonb),n.context->'human_user_id')
-         LEFT JOIN public.messenger_rooms room ON room.id::text=n.context#>>'{human_request_delivery,room_id}'
-             AND room.deleted_at IS NULL AND room.conversation_type='text' AND EXISTS (
-               SELECT FROM public.messenger_room_users m
-               JOIN public.messenger_users i ON i.id=m.user_id AND NOT i.is_ai AND i.deleted_at IS NULL
-               JOIN public.connections c ON c.id=room.connection_id AND c.service_id=i.service_id
-               JOIN public.services s ON s.id=c.service_id
-               WHERE m.room_id=room.id AND (i.galaris_user_id=$2 OR
-                   (s.code='chat' AND i.galaris_user_id IS NULL AND i.external_id='user:'||$2::integer::text))
-             )
          ORDER BY n.admission_order,n.id",
     )
-    .bind(run).bind(viewer).fetch_all(db).await
+    .bind(run).fetch_all(&mut *db).await?;
+    let ids = nodes.iter().filter_map(|node| node.context["human_request_delivery"]["room_id"].as_str())
+        .filter_map(|id| id.parse::<Uuid>().ok().filter(|uuid| uuid.to_string() == id)).collect::<Vec<_>>();
+    if !ids.is_empty() {
+        use crate::app::process::capabilities::{VISIBLE_ROOMS, unavailable};
+        let visible = VISIBLE_ROOMS.emit((db, viewer, ids.as_slice())).await.map_err(unavailable)??;
+        for node in &mut nodes {
+            let room = &node.context["human_request_delivery"]["room_id"];
+            node.room = visible.iter().copied().find(|id| room == &id.to_string());
+        }
+    }
+    Ok(nodes)
 }
 
 async fn last_milestone(
@@ -389,7 +391,7 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 pub(super) async fn verify(
     pool: &sqlx::PgPool,
     client: &reqwest::Client,

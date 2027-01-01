@@ -1,0 +1,213 @@
+[
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "reason": {},
+        "work_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "work_id"
+      ]
+    },
+    "effect": null,
+    "service": "work",
+    "name": "work_cancel",
+    "description": "Stop a work item identified by its exact galaris://work/<uuid> URI. In a conversation, use this when the user requests cancellation. During a work item, stop an authorized root or delegated subtree and its unfinished descendants. You cannot stop your own running work or its ancestors. An optional reason is recorded when stopping from a work item. An already terminal target is left intact.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "work_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "work_id"
+      ]
+    },
+    "effect": null,
+    "service": "work",
+    "name": "work_get",
+    "description": "Read one visible Work's operational state, waits, progress and bounded result or error. Pass its exact galaris://work/<uuid> URI. In a conversation, use work_list to find recent work and work_get to check its state and revision before describing or amending it. During Work execution, the view also includes work_plan, work_plan_revision and terminal diagnostics. Use file_read for a complete snapshot.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": false,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "active_only": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "integer"
+        }
+      }
+    },
+    "effect": null,
+    "service": "work",
+    "name": "work_list",
+    "description": "List compact summaries of recent root WorkItems in the current conversation scope, including their canonical resource_uri, operational state and active resource references. Use work_get with an exact Work URI for a bounded result.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "work_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "work_id"
+      ]
+    },
+    "effect": null,
+    "service": "work",
+    "name": "work_pause",
+    "description": "Pause an authorized work item and its unfinished descendants.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "work_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "work_id"
+      ]
+    },
+    "effect": null,
+    "service": "work",
+    "name": "work_resume",
+    "description": "Continue the work item identified by its exact galaris://work/<uuid> URI. The server releases the caller's manual pause during Work execution. In Chat, use only on an explicit user request. Resume a paused Work or start a new attempt in any other state, including success. This can repeat actions. Keep the original history and follow new_work_uri when supplied. The action in the receipt is resumed, retried, or unchanged.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {},
+        "disposition": {
+          "type": "string",
+          "enum": [
+            "CREATE_NEW",
+            "AMEND_CURRENT",
+            "AMEND_QUEUED",
+            "REPLACE"
+          ]
+        },
+        "document_access": {
+          "type": "string",
+          "enum": [
+            "read",
+            "write"
+          ]
+        },
+        "effort": {},
+        "expected_revision": {},
+        "label": {
+          "type": "string"
+        },
+        "mode": {},
+        "objective": {
+          "type": "string"
+        },
+        "project_task_uri": {},
+        "reason": {},
+        "target_work_id": {}
+      },
+      "required": [
+        "objective"
+      ]
+    },
+    "effect": null,
+    "service": "work",
+    "name": "work_run",
+    "description": "In conversation, omit agent_id, effort and document_access to submit background work to the current agent. Compare recent WorkItems before choosing a disposition. Use CREATE_NEW for an independently verifiable outcome or a new approach after failure. AMEND_CURRENT or AMEND_QUEUED require the same primary target and success criteria, target_work_id and expected_revision. If children are active, an amendment may be recorded for the next synthesis. An amendment conflict creates no Work. Use REPLACE only when explicitly requested, with target_work_id and expected_revision. The successor waits for confirmed stop. Ask if the relationship is ambiguous. Supply a self-contained objective with the relevant context and known resource references. The original conversation request is preserved. The dispatcher selects effort. Use mode=plan only on explicit request. Return immediately and share the work item URI only when asked. For CREATE_NEW in conversation, optionally pass project_task_uri=galaris://task/<number> to link an editable project task. During Work execution, specify another agent_id and a label to delegate a child work item. Write objective as a rich-text HTML instruction. The parent resumes with the child result. Effort and document_access apply to delegation. Share referenced documents with the required access first. To change an authorized existing Work, including one you delegated, omit agent_id and use AMEND_CURRENT or AMEND_QUEUED with its exact URI, current revision and the additional instruction in objective.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "expected_revision": {
+          "description": "Only for intentional plan replacement or version checks."
+        },
+        "merge": {
+          "type": "boolean"
+        },
+        "next_action": {
+          "description": "Alias for plan.next_action."
+        },
+        "plan": {
+          "description": "A milestone change or a list under milestones."
+        },
+        "revision_reason": {
+          "type": "string"
+        }
+      }
+    },
+    "effect": null,
+    "service": "work",
+    "name": "work_update",
+    "description": "Save progress on your current work item. For example, pass plan={\"key\":\"research\",\"state\":\"done\"}. Reuse the milestone key and send only changed fields. A new milestone can include a label. States are pending, doing, done, blocked and skipped for optional milestones. Add observation for a verified result or blocker and next_action when useful. Use plan.milestones for several changes. Simple work_items need no plan. Check the returned work_plan to see what was recorded.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  }
+]

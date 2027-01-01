@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    app::realtime::POLICIES,
+    WEBSOCKET_POLICIES,
     core::{http::AppState, websocket},
 };
 use futures_util::FutureExt;
@@ -57,7 +57,7 @@ async fn postgres_work_controls_follow_commits_without_browser_sessions()
             shutdown: shutdown.clone(),
         },
         "https://example.invalid",
-        &POLICIES,
+        &WEBSOCKET_POLICIES,
         vec![
             control_wakeup(),
             Wakeup::Notice("test.ready", ready.clone()),

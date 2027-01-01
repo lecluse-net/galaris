@@ -3,7 +3,7 @@
 use sqlx::{PgConnection, Postgres, Transaction};
 
 use super::builtin_documentation::{FILE_SHARING, GALARIS};
-use crate::app::multimedia::contracts::Operation as MediaOperation;
+use crate::app::{image::tools as image_tools, multimedia::{contracts::Operation as MediaOperation, tools as multimedia_tools}};
 use crate::app::{
     agent::directory::DirectoryError,
     connection::capabilities::{self, Capability, Kind, State},
@@ -16,8 +16,7 @@ pub(crate) mod calendar;
 pub(crate) mod console;
 pub(crate) mod search;
 pub(crate) mod browser;
-pub(crate) mod mail;
-mod catalogue;
+pub(crate) mod catalogue;
 pub(crate) use catalogue::Catalogue;
 pub(super) use catalogue::manager_grants;
 mod lab;
@@ -30,37 +29,9 @@ pub(crate) use lab::{LabRead,LabChange};
 mod tests;
 pub(crate) use references::Reference;
 
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) struct Tool {
-    pub(crate) name: &'static str,
-    pub(crate) description: &'static str,
-    default: State,
-    pub(crate) conversation: bool,
-}
+pub(crate) use crate::app::tools::Tool;
 
-impl Tool {
-    pub(crate) fn capability(&self) -> Capability<'static> {
-        Capability {
-            name: self.name,
-            kind: Kind::Tool,
-            default: self.default,
-            native: true,
-        }
-    }
-}
-
-pub(crate) const SKILLS_LIST: Tool = Tool {
-    name: "skills_list",
-    description: "List the generic and personal skill packages available to you, with stable IDs and canonical URIs. Administrative views require an explicit request and a live delegation.",
-    default: State::Enabled,
-    conversation: true,
-};
-pub(crate) const SKILL_READ: Tool = Tool {
-    name: "skill_read",
-    description: "Read SKILL.md for an assigned package by skill_id or skill_code. Include owner_agent_id for a personal code. An administrative read requires a live team or global delegation.",
-    default: State::Enabled,
-    conversation: true,
-};
+pub(crate) use crate::app::skill::tools::{SKILLS_LIST, SKILL_READ};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Inspection {
@@ -236,10 +207,10 @@ pub(crate) async fn document_offer_with_manager(
         .ok_or(InferenceError::Forbidden)?;
     Ok((service, connection, scope, owner))
 }
-pub(crate) const AUDIO_LISTEN: Tool = read("audio_listen",
-    "Analyze sounds and music in a readable recording.");
-pub(crate) const VIDEO_READ: Tool = read("video_read",
-    "Analyze a readable video. Supply an optional readable subtitle file as subtitles_uri. Check transcript status for unavailable speech.");
+pub(crate) const AUDIO_LISTEN: Tool = read(multimedia_tools::AUDIO_LISTEN,
+    multimedia_tools::AUDIO_LISTEN_DESCRIPTION);
+pub(crate) const VIDEO_READ: Tool = read(multimedia_tools::VIDEO_READ,
+    multimedia_tools::VIDEO_READ_DESCRIPTION);
 
 pub(crate) struct MediaAccess {
     pub(crate) source: (i32, i32, i32),
@@ -392,6 +363,13 @@ pub(crate) async fn file_delivery_access(tx:&mut Transaction<'_,Postgres>,agent:
     require_enabled(tx,pair.0,pair.1,&FILE_READ).await?;
     Ok(pair)
 }
+
+pub(crate) const ASK_QUESTION: Tool = Tool {
+    name: "ask_question",
+    description: "Ask this Work's requester for missing information. Use text for an open question, choice with options for buttons, or attachment for a file with an optional comment. Call alone. Wait for the reply. This cannot grant permissions.",
+    default: State::Enabled,
+    conversation: false,
+};
 
 pub(crate) const ROOM_MESSAGE: Tool = Tool {
     name: "messenger_room_send_message",
@@ -693,14 +671,14 @@ const AGENT_TEAM_LIST: Tool = Tool {
 };
 
 pub(crate) const AUDIO_TRANSCRIBE: Tool = Tool {
-    name: "audio_transcribe",
-    description: "Transcribe a readable audio or video file to a private text file. Use destination file://. Omit minutes for the whole recording or specify a prefix in minutes. Returns the transcript URI.",
+    name: multimedia_tools::AUDIO_TRANSCRIBE,
+    description: multimedia_tools::AUDIO_TRANSCRIBE_DESCRIPTION,
     default: State::Enabled,
     conversation: false,
 };
 pub(crate) const IMAGE_READ: Tool = Tool {
-    name: "image_read",
-    description: "Pass the exact image URI as file to see an attachment or other readable image. No file_read or base64 is needed. Optionally provide a prompt. The private Memory result may be reused for identical bytes, prompt and language.",
+    name: image_tools::IMAGE_READ,
+    description: image_tools::IMAGE_READ_DESCRIPTION,
     default: State::Enabled,
     conversation: true,
 };
@@ -876,95 +854,27 @@ impl ServiceRead {
         }
     }
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum SkillChange {
-    MoveFile,
-    DeleteFile,
-    Delete,
-    Release,
-    Rename,
-    Enable,
-    Assign,
-    Category,
+pub(crate) use crate::app::skill::change::SkillChange;
+pub(crate) use crate::app::goal::mcp::GoalChange;
+pub(crate) use crate::app::topic::change::TopicChange;
+// The domain owns the operation. Only the registered actions acquire a
+// Work-only approval policy here.
+fn approved_action(name: &str) -> &'static Tool {
+    use std::{collections::BTreeMap, sync::LazyLock};
+    static ACTIONS: LazyLock<BTreeMap<&str, Tool>> = LazyLock::new(|| {
+        ServiceChange::ALL.into_iter().filter_map(|change| {
+            let (name, description) = match change {
+                ServiceChange::Goal(op) => (op.name(), op.description()),
+                ServiceChange::Topic(op) => (op.name(), op.description()),
+                ServiceChange::Skill(op) => (op.name(), op.description()),
+                _ => return None,
+            };
+            Some((name, action(name, description, false)))
+        }).collect()
+    });
+    &ACTIONS[name]
 }
-impl SkillChange {
-    pub(crate) fn auxiliary(self)->bool{matches!(self,Self::MoveFile|Self::DeleteFile)}
-    pub(crate) fn files(self) -> bool {
-        self.auxiliary() || matches!(self, Self::Delete | Self::Release)
-    }
-    pub(crate) fn assignment(self) -> bool {
-        matches!(self, Self::Assign | Self::Category)
-    }
-    pub(crate) fn tool(self) -> &'static Tool {
-        match self {
-            Self::MoveFile=> &Tool{name:"file_move",description:"Move one auxiliary file within a single galaris://skill/ package. Give the full destination path. Never move or replace SKILL.md.",default:State::Ask,conversation:false},
-            Self::DeleteFile=> &Tool{name:"file_delete",description:"Delete a single auxiliary file of an authorized galaris://skill/ package. SKILL.md, directories and Documents are protected.",default:State::Ask,conversation:false},
-            Self::Delete => &Tool {
-                name: "skill_delete",
-                description: "Delete an entire user skill package, including files. Requires its current expected_revision and the matching live management scope. System packages are protected.",
-                default: State::Ask,
-                conversation: false,
-            },
-            Self::Release => &Tool {
-                name: "skill_release_ownership",
-                description: "Explicitly remove personal ownership and convert the package to generic, initially disabled for everyone. Requires all, expected_revision and a stable operation_id UUID for retries. On code collision choose new_code. This is the only conversion mechanism; copying or moving private files outside their package is forbidden.",
-                default: State::Ask,
-                conversation: false,
-            },
-            Self::Rename => &Tool {
-                name: "skill_update",
-                description: "Update a package label using expected_revision. Personal scope manages only your private packages; team can administer packages owned by agents sharing an active team, and all can administer every user package, with administration=True. File contents are edited through File Sharing.",
-                default: State::Ask,
-                conversation: false,
-            },
-            Self::Enable => &Tool {
-                name: "skill_set_enabled",
-                description: "Enable or disable a personal package for its owner, or a generic package for everyone. Generic packages (including system packages) require all scope and administration=True: disabling hides them from runtime skills regardless of agent/category grants, while administrative MCP listing and reading remain available. Personal packages require personal scope for your own, or team within your teams, or all, with administration=True for another owner. Use skill_set_authorization for generic per-agent grants.",
-                default: State::Ask,
-                conversation: false,
-            },
-            Self::Assign => &Tool {
-                name: "skill_set_authorization",
-                description: "Set an agent's generic skill authorization to default, enabled or disabled. Requires team for agents sharing an active team, or all. Personal skills can never be assigned to another agent, including by administrators.",
-                default: State::Ask,
-                conversation: false,
-            },
-            Self::Category => &Tool {
-                name: "skill_set_category_authorization",
-                description: "Set an agent's generic category authorization. Requires team for agents sharing an active team, or all. Personal packages have no shared category and cannot be distributed this way.",
-                default: State::Ask,
-                conversation: false,
-            },
-        }
-    }
-}
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum GoalChange { Create, Pause, Resume, RunNow, Complete, Update, Tracking, Delete }
-impl GoalChange {
-    pub(crate) fn tool(self)->&'static Tool {
-        match self {
-Self::Complete=> &Tool{name:"goal_complete",description:"Mark a Goal completed and stop future cycles, using the revision read from galaris://goal/<uuid>.",default: State::Ask,conversation:false},
-Self::Update=> &Tool{name:"goal_update",description:"Update a Goal using the revision read from galaris://goal/<uuid>. Any omitted field is preserved. description must be a rich-text HTML fragment; title stays plain text. The owner assignment can only change before the first cycle; a supplied referrer is always a human Galaris user. An enabled schedule can only further restrict the global Goal time window. Use the exact native process_code to select a process available to the owner agent, or clear_process=true to return to ordinary WorkItems. Omit both to preserve the current choice.",default: State::Ask,conversation:false},
-Self::Tracking=> &Tool{name:"goal_update_suivi",description:"Replace the tracking HTML of one visible Goal using the revision returned by file_read on galaris://goal/<uuid>. By default only the current agent's Goals can be updated; an explicit goal scope permits the delegated agents' Goals.",default: State::Ask,conversation:false},
-Self::Delete=> &Tool{name:"goal_delete",description:"Soft-delete a Goal. A Goal with an unfinished execution cycle cannot be deleted; complete or wait for it first.",default: State::Ask,conversation:false},
-Self::Create=> &Tool{name:"goal_create",description:"Create a Goal for a managed agent. Use service_code chat and an active human referrer. Supply the exact process_code for a process with automatic process_start enabled, or omit it for ordinary Work.",default: State::Ask,conversation:false},
-Self::Pause=> &Tool{name:"goal_pause",description:"Pause a Goal using the revision read from galaris://goal/<uuid>.",default: State::Ask,conversation:false},
-Self::Resume=> &Tool{name:"goal_resume",description:"Resume a paused or errored Goal, or restart a completed Goal while preserving its history, using the revision read from galaris://goal/<uuid>.",default: State::Ask,conversation:false},
-Self::RunNow=> &Tool{name:"goal_run_now",description:"Schedule a Goal cycle immediately, using the revision read from galaris://goal/<uuid>. This also reactivates a paused or errored Goal when its referrer is available. By default only the current agent's Goals can be launched. Delegated scope controls any wider access.",default: State::Ask,conversation:false},
-        }
-    }
-}
-#[derive(Clone,Copy,Debug,Eq,PartialEq)]
-pub(crate) enum TopicChange { Update, Merge, Move, Split }
-impl TopicChange {
-    pub(crate) fn tool(self)->&'static Tool {
-        const UPDATE: Tool=action("topic_update","Replace title, description and keywords at the expected Topic revision.",false);
-        const MERGE: Tool=action("topic_merge","Move all assignments and links into another Topic and retire the source.",false);
-        const MOVE: Tool=action("topic_item_move","Move one exact item between Topics after checking the current assignment.",false);
-        const SPLIT: Tool=action("topic_split","Move selected items out of a source Topic into a new Topic.",false);
-        match self {Self::Update=>&UPDATE,Self::Merge=>&MERGE,Self::Move=>&MOVE,Self::Split=>&SPLIT}
-    }
-}
+
 const TOPIC_DIRECT: &[Tool]=&[
     Tool{name:"topic_create",description:"Create a global Topic.",default:State::Enabled,conversation:false},
     Tool{name:"topic_list",description:"List Topics and monthly activity for the agent.",default:State::Enabled,conversation:false},
@@ -1131,13 +1041,13 @@ impl ServiceChange {
     }
     pub(crate) fn tool(self) -> &'static Tool {
         match self {
-            Self::Goal(op)=>op.tool(),
-            Self::Topic(op)=>op.tool(),
+            Self::Goal(op) => approved_action(op.name()),
+            Self::Topic(op) => approved_action(op.name()),
             Self::File(op)=>op.tool(),
             Self::Lab(op)=>op.tool(),
             Self::AudioMessage => &AUDIO_MESSAGE,
             Self::Calendar(op) => op.tool(),
-            Self::Skill(op) => op.tool(),
+            Self::Skill(op) => approved_action(op.name()),
             Self::Process(op) => op.tool(),
             Self::DocumentShare => &Tool {
                 name: "document_share",
@@ -1146,8 +1056,8 @@ impl ServiceChange {
                 conversation: false,
             },
             Self::PdfPage => &Tool {
-                name: "image_from_pdf",
-                description: "Render one physical page of a readable PDF to a private PNG. Use destination file:// and a 1-based page. Rendered at 144 dpi when memory permits. Never overwrites the original.",
+                name: image_tools::IMAGE_FROM_PDF,
+                description: image_tools::IMAGE_FROM_PDF_DESCRIPTION,
                 default: State::Ask,
                 conversation: false,
             },
@@ -1158,21 +1068,21 @@ impl ServiceChange {
                 conversation: false,
             },
             Self::Generation(MediaOperation::SoundGenerate) => &Tool {
-                name: "sound_generate",
-                description: "Generate sound effects or ambient audio in file://. Poll multimedia_get_run for the resulting files. Reuse invocation_key only to retry the same invocation.",
+                name: multimedia_tools::SOUND_GENERATE,
+                description: multimedia_tools::SOUND_GENERATE_DESCRIPTION,
                 default: State::Ask,
                 conversation: false,
             },
             Self::Generation(MediaOperation::MusicGenerate) => &Tool {
-                name: "music_generate",
-                description: "Compose music in file:// with the configured specialist. For a composition plan, give global direction in prompt and section timings in milliseconds. Poll multimedia_get_run for the files. Reuse invocation_key only to retry the same invocation.",
+                name: multimedia_tools::MUSIC_GENERATE,
+                description: multimedia_tools::MUSIC_GENERATE_DESCRIPTION,
                 default: State::Ask,
                 conversation: false,
             },
             Self::Generation(_) => unreachable!("media analysis is not a generation action"),
             Self::GenerateImage => &Tool {
-                name:"image_generate",
-                description:"Generate or edit a private image with your configured model. Use destination file:// and optional readable image attachments. For 4K UHD pass width=3840 and height=2160. Swap them for portrait or set both to 4096 for a square. Native sizes depend on the model. Report the returned URI and actual dimensions. Never present an upscaled image as native 4K.",
+                name:image_tools::IMAGE_GENERATE,
+                description:image_tools::IMAGE_GENERATE_DESCRIPTION,
                 default: State::Ask,
                 conversation: false,
             },
@@ -1374,19 +1284,12 @@ impl DocumentationTool {
     }
 }
 pub(crate) const MULTIMEDIA_GET_RUN: Tool = action(
-    "multimedia_get_run",
-    "Read a media generation's progress and final file URIs using its run_id. Generation advances in the background.",
+    multimedia_tools::MULTIMEDIA_GET_RUN,
+    multimedia_tools::MULTIMEDIA_GET_RUN_DESCRIPTION,
     false,
 );
 
-pub(crate) fn multimedia_get_run_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type":"object",
-        "properties":{"run_id":{"type":"string","format":"uuid"}},
-        "required":["run_id"],
-        "additionalProperties":false
-    })
-}
+pub(crate) use crate::app::multimedia::tools::multimedia_get_run_schema;
 
 pub(crate) const MEMORY_SUMMARIZE: Tool = Tool {
     name: "memory_summarize",
@@ -1407,71 +1310,8 @@ pub(crate) const MEMORY_FORGET: Tool = Tool {
     conversation: true,
 };
 pub(crate) const MEMORY_UPCOMING:Tool=read("memory_upcoming","List upcoming memories within the configured time window, in chronological order.");
-const CALENDAR: &[Tool] = &[
-    read(
-        "calendar_list",
-        "List calendars. Use the returned id as calendar_id. For private reminders select your active personal=true agenda with writable and actions_enabled. Check its timezone. Delegated calendars run for their owner.",
-    ),
-    read(
-        "calendar_events",
-        "List bounded occurrences and report whether the local result is complete.",
-    ),
-    read(
-        "calendar_is_available",
-        "Check whether the requested window conflicts with calendar events.",
-    ),
-    read(
-        "calendar_find_free_slots",
-        "Find available intervals in a bounded window.",
-    ),
-    Tool {
-        name: "calendar_create_event",
-        description: "Create an event without invitations. Use zoned start/end and positive reminder_minutes_before for advance notice. Check next_reminder_at (UTC, null if no future alarm scheduled). This schedules a Work or linked Process, it does not confirm delivery. Reuse uid on retries.",
-        default: State::Enabled,
-        conversation: true,
-    },
-    action(
-        "calendar_update_event",
-        "Update an event or recurrence scope at its current revision. Check next_reminder_at for the next scheduled alarm in UTC. clear_reminder removes alarms, not separate actions or the event itself.",
-        true,
-    ),
-    action(
-        "calendar_delete_event",
-        "Delete an event or cancel a recurrence scope at its current revision.",
-        true,
-    ),
-    read(
-        "calendar_event_get",
-        "Read an event and its revision from the local replica.",
-    ),
-    read(
-        "calendar_actions",
-        "Read scheduled agent actions for an event.",
-    ),
-    action(
-        "calendar_action_set",
-        "Schedule a distinct follow-up or preparation on an event. Check calendar_actions first. Use negative offset_minutes before start, e.g. -1440 for 24 hours. Check next_trigger_at (UTC, null if none scheduled for this action). To change or stop it, use action_id, expected_revision and the desired active flag.",
-        true,
-    ),
-];
-
-const fn read(name: &'static str, description: &'static str) -> Tool {
-    Tool {
-        name,
-        description,
-        default: State::Enabled,
-        conversation: true,
-    }
-}
-
-const fn action(name: &'static str, description: &'static str, conversation: bool) -> Tool {
-    Tool {
-        name,
-        description,
-        default: State::Ask,
-        conversation,
-    }
-}
+use crate::app::calendar::tools::CALENDAR;
+use crate::app::tools::{action, read};
 
 pub(crate) const PROJECT: &[Tool] = &[
     read(
@@ -1666,7 +1506,7 @@ pub(crate) fn for_service(
         .chain((code == "work").then_some(&WORK_LIST))
         .chain((code == "work").then_some(&WORK_RUN))
         .chain((code == "chat").then_some([
-            &PEER_MESSAGE, &CHAT_CHOICE, &ROOMS, &CHAT_DIRECTORY, &HISTORY,
+            &PEER_MESSAGE, &CHAT_CHOICE, &ASK_QUESTION, &ROOMS, &CHAT_DIRECTORY, &HISTORY,
             &ROOM_FILE, &DIRECT_FILE, &ROOM_MESSAGE, &REPOSITORY_SHOW,
             &SCREENSHOT, &VOICE_LIST, &VOICE_STOP, &VOICE_START,
         ]).into_iter().flatten())
@@ -1877,7 +1717,7 @@ async fn require_all(
 
 /// Read overrides after acquiring all parent locks. A missing override on
 /// one locked account must never inherit a sibling's state.
-async fn account_states(
+pub(crate) async fn account_states(
     db: &mut PgConnection,
     accounts: &[(i32, i32)],
     tool: &Tool,
@@ -1901,7 +1741,7 @@ async fn account_states(
     }).collect())
 }
 
-pub(super) async fn lock_active_manager(
+pub(crate) async fn lock_active_manager(
     db: &mut Transaction<'_, Postgres>,
     agent_id: i32,
 ) -> Result<i32, InferenceError> {

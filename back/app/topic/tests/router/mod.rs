@@ -228,7 +228,7 @@ async fn postgres_topic_writes_require_global_scope_and_update_only_the_canonica
     assert!(tokio::time::timeout(timeout, notices.recv()).await.is_err());
     drop(notices);
     let (_, reader) = user(&pool, &["MEMORY_ACCESS"]).await;
-    let policy = crate::app::realtime::POLICIES.events.iter()
+    let policy = crate::WEBSOCKET_POLICIES.events.iter()
         .find(|policy| policy.subject == "memory").unwrap();
     for (token, allowed) in [(&editor, false), (&reader, true)] {
         let actor = Actor::authenticate(&state, &HeaderMap::new(), token).await.unwrap();

@@ -4,9 +4,9 @@
 use super::{Next, Run};
 use crate::{
     app::{
-        agent, file_share,
+        agent, process::capabilities::files::FETCH,
         process::{native_launch, scheduled_admission},
-        services::native_capabilities,
+        process::capabilities::files::delivery,
     },
     core::{
         http::{ApiError, AppState},
@@ -49,7 +49,7 @@ async fn authorized(tx: &mut Tx<'_>, run: &Run) -> Result<Option<i32>, sqlx::Err
                 .is_some_and(|row| {
                     row.engine == "galaris" && snapshot["workflow_id"] == row.workflow
                 })
-            && native_capabilities::file_delivery_access(tx, agent)
+            && delivery(tx, agent)
                 .await
                 .is_ok()
     };
@@ -87,13 +87,8 @@ async fn receive(state: &AppState, run: &Run, uri: &str) -> Result<Transfer, Api
         .await
         .map_err(|_| ApiError::internal())?;
     tx.commit().await?;
-    let (info, response) = Box::pin(file_share::process_source(
-        state,
-        actor.as_ref(),
-        run.launcher_agent_id,
-        uri,
-    ))
-    .await?;
+    let (info, response) = FETCH.emit((state, actor.as_ref(), run.launcher_agent_id, uri))
+        .await.map_err(|_| ApiError::internal())??;
     let name = info["name"]
         .as_str()
         .unwrap_or("file")
@@ -103,7 +98,6 @@ async fn receive(state: &AppState, run: &Run, uri: &str) -> Result<Transfer, Api
     let name = storage::display_name(&name).unwrap_or_else(|| "file".to_owned());
     let media = info["media_type"]
         .as_str()
-        .and_then(file_share::managed::usable_media_type)
         .unwrap_or("application/octet-stream")
         .to_owned();
     let mut bytes = disk

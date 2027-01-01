@@ -6,7 +6,7 @@ pub(super) mod contacts;
 pub(super) mod profiles;
 
 /// Read the manager of a non-archived agent without acquiring row locks.
-pub(crate) async fn manager<'e>(
+pub async fn manager<'e>(
     db: impl PgExecutor<'e>,
     id: i32,
 ) -> Result<Option<i32>, sqlx::Error> {
@@ -17,7 +17,7 @@ pub(crate) async fn manager<'e>(
 }
 
 /// Keep the agent's existence and management assignment stable until commit.
-pub(crate) async fn lock_manager(
+pub async fn lock_manager(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<i32>, sqlx::Error> {
@@ -30,21 +30,21 @@ pub(crate) async fn lock_manager(
 }
 
 /// Also hold the manager's active account when acting on their behalf.
-pub(crate) async fn lock_active_manager(
+pub async fn lock_active_manager(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<i32>, sqlx::Error> {
     Ok(lock_active_profile(db, id).await?.map(|(owner, _)| owner))
 }
 
-pub(crate) async fn lock_active_internal_manager(
+pub async fn lock_active_internal_manager(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<i32>, sqlx::Error> {
     Ok(lock_owner(db, id, true).await?.map(|(owner, _)| owner))
 }
 
-pub(crate) async fn lock_active_profile(
+pub async fn lock_active_profile(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<(i32, Option<i32>)>, sqlx::Error> {
@@ -70,7 +70,7 @@ async fn lock_owner(
 
 /// Lock only the quota owner before the separate live-assignment check.
 #[cfg(test)]
-pub(crate) async fn lock_quota_owner(
+pub async fn lock_quota_owner(
     db: &mut PgConnection,
     agent: i32,
 ) -> Result<Option<i32>, sqlx::Error> {
@@ -84,7 +84,7 @@ pub(crate) async fn lock_quota_owner(
 }
 
 /// Serialize approval or transfer with the current assignment generation.
-pub(crate) async fn lock_approval_owner(
+pub async fn lock_approval_owner(
     db: &mut PgConnection,
     agent: i32,
 ) -> Result<Option<(i32, i32)>, sqlx::Error> {
@@ -99,7 +99,7 @@ pub(crate) async fn lock_approval_owner(
 
 /// A global requester can manage an agent even if its owner is inactive.
 /// Pin the requester and use their language for native execution.
-pub(crate) async fn lock_requester_driver(
+pub async fn lock_requester_driver(
     db: &mut PgConnection,
     agent: i32,
     requester: i32,
@@ -119,7 +119,7 @@ pub(crate) async fn lock_requester_driver(
 
 /// Scheduled work always requires both a live owner and a live requester.
 /// A calendar event runs on behalf of the owner.
-pub(crate) async fn lock_scheduled_requester(
+pub async fn lock_scheduled_requester(
     db: &mut PgConnection,
     agent: i32,
     requester: Option<i32>,
@@ -138,7 +138,7 @@ pub(crate) async fn lock_scheduled_requester(
 
 /// The caller resolves the current role's global privilege. A global grant
 /// never authorizes a missing or archived agent.
-pub(crate) async fn managed<'e>(
+pub async fn managed<'e>(
     db: impl PgExecutor<'e>,
     id: i32,
     user: i32,
@@ -150,7 +150,7 @@ pub(crate) async fn managed<'e>(
 }
 
 /// Resolve a whole document recipient scope in the current snapshot.
-pub(crate) async fn managed_all(
+pub async fn managed_all(
     db: &mut PgConnection,
     ids: &[i32],
     user: i32,
@@ -176,7 +176,7 @@ pub(crate) async fn managed_all(
 }
 
 /// Lock only an authorized agent, so out-of-scope requests never hold its row.
-pub(crate) async fn lock_managed(
+pub async fn lock_managed(
     db: &mut PgConnection,
     id: i32,
     user: i32,
@@ -187,7 +187,7 @@ pub(crate) async fn lock_managed(
 
 /// Reserve a live agent for previously authorized work. Recovery must skip
 /// agents already held by admissions instead of stalling unrelated workers.
-pub(crate) async fn lock_live_for_update(
+pub async fn lock_live_for_update(
     db: &mut PgConnection,
     id: i32,
     skip_locked: bool,
@@ -205,7 +205,7 @@ pub(crate) async fn lock_live_for_update(
 }
 
 /// Serialize creations for one agent without blocking unrelated foreign keys.
-pub(crate) async fn lock_managed_for_update(
+pub async fn lock_managed_for_update(
     db: &mut PgConnection,
     id: i32,
     user: i32,
@@ -224,7 +224,7 @@ pub(crate) async fn lock_managed_for_update(
 }
 
 /// Verify every participant and lock managers in a stable agent order.
-pub(crate) async fn lock_managed_active(
+pub async fn lock_managed_active(
     db: &mut PgConnection,
     ids: &[i32],
     user: i32,
@@ -252,7 +252,7 @@ pub(crate) async fn lock_managed_active(
 
 /// Document ownership represents a manager separately from the existence
 /// of the recipient, including when several recipients change together.
-pub(crate) async fn lock_managed_manager(
+pub async fn lock_managed_manager(
     db: &mut PgConnection,
     id: i32,
     user: i32,
@@ -269,7 +269,7 @@ pub(crate) async fn lock_managed_manager(
     .await
 }
 
-pub(crate) async fn lock_managed_managers(
+pub async fn lock_managed_managers(
     db: &mut PgConnection,
     ids: &[i32],
     user: i32,
@@ -290,7 +290,7 @@ pub(crate) async fn lock_managed_managers(
 }
 
 /// Resolve the browser policy while holding the same lock as its mutations.
-pub(crate) async fn lock_manager_language(
+pub async fn lock_manager_language(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<(i32, String)>, sqlx::Error> {
@@ -305,7 +305,7 @@ pub(crate) async fn lock_manager_language(
     .await
 }
 
-pub(crate) async fn lock_authorization_version(
+pub async fn lock_authorization_version(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<i32>, sqlx::Error> {
@@ -318,7 +318,7 @@ pub(crate) async fn lock_authorization_version(
     .await
 }
 
-pub(crate) async fn owned_ids(db: &mut PgConnection, user: i32) -> Result<Vec<i32>, sqlx::Error> {
+pub async fn owned_ids(db: &mut PgConnection, user: i32) -> Result<Vec<i32>, sqlx::Error> {
     sqlx::query_scalar("SELECT id FROM public.agents WHERE user_id=$1 AND deleted_at IS NULL")
         .bind(user)
         .fetch_all(db)
@@ -326,7 +326,7 @@ pub(crate) async fn owned_ids(db: &mut PgConnection, user: i32) -> Result<Vec<i3
 }
 
 /// Reserve a stable scope for a manager refreshing connection assignments.
-pub(crate) async fn lock_managed_ids(
+pub async fn lock_managed_ids(
     db: &mut PgConnection,
     user: i32,
     global: bool,
@@ -342,7 +342,7 @@ pub(crate) async fn lock_managed_ids(
 }
 
 /// Ownership recovery must distinguish a retired owner from a missing one.
-pub(crate) async fn lock_skill_owners(
+pub async fn lock_skill_owners(
     db: &mut PgConnection,
     ids: &[i32],
 ) -> Result<Vec<(i32, Option<i32>, bool)>, sqlx::Error> {

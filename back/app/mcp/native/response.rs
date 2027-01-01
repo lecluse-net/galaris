@@ -12,7 +12,7 @@ async fn checked(
     let (_, Permit::ProcessRespond(participant)) = admit(tx, ctx, binding, call).await? else {
         return Err(InferenceError::Forbidden);
     };
-    reply::evaluate(tx, &participant, mode, &call.arguments).await
+    reply::evaluate(tx, &participant.into_session(), mode, &call.arguments).await.map_err(Into::into)
 }
 
 /// Only current free-text human activities need an independent decision.
@@ -126,5 +126,5 @@ pub(super) async fn verify_pending(
     let (_, Permit::ProcessPending(participant)) = admit(tx, ctx, binding, call).await? else {
         return Err(InferenceError::Forbidden);
     };
-    pending::verify(tx, &participant, &call.arguments, result).await
+    pending::verify(tx, &participant.into_session(), &call.arguments, result).await.map_err(Into::into)
 }

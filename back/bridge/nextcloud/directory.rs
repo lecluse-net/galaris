@@ -40,7 +40,7 @@ async fn request(account: &impl Account, query: Option<&str>) -> Option<(String,
     Some((login, data))
 }
 
-pub(crate) async fn query(account: &impl Account, query: Option<&str>) -> Option<Reply> {
+pub async fn query(account: &impl Account, query: Option<&str>) -> Option<Reply> {
     let (login, data) = request(account, query).await?;
     if query.is_some() {
         Some((login, String::new(), sharees(&data)))
@@ -54,7 +54,7 @@ pub(crate) async fn query(account: &impl Account, query: Option<&str>) -> Option
 }
 
 /// One Talk snapshot per account. Never expose tokens of unrelated rooms.
-pub(crate) async fn unread_counts(
+pub async fn unread_counts(
     account: &impl Account,
     requested: &HashSet<&str>,
 ) -> Option<HashMap<String, i64>> {
@@ -201,7 +201,7 @@ fn fallback(folder: &Url, reference: &str) -> Option<Url> {
     Some(endpoint)
 }
 
-pub(crate) async fn download(
+pub async fn download(
     account: &impl Account,
     id: Option<&str>,
     reference: Option<&str>,

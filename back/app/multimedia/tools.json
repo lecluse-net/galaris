@@ -1,0 +1,199 @@
+[
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "type": "string"
+        },
+        "uri": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "uri"
+      ]
+    },
+    "effect": null,
+    "service": "multimedia",
+    "name": "audio_listen",
+    "description": "Analyze music, instruments, ambience, tone of voice and audible events from a canonical audio URI. Galaris converts the audio to stereo MP3 at 128 kbit/s and reuses equivalent analyses from Memory. For spoken words, use audio_transcribe.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": true,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "destination": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string"
+        },
+        "minutes": {
+          "description": "Transcribe only the first N minutes; decimals allowed. Omit for the entire source."
+        }
+      },
+      "required": [
+        "file"
+      ]
+    },
+    "effect": null,
+    "service": "multimedia",
+    "name": "audio_transcribe",
+    "description": "Transcribe an audio/video resource from any canonical file_schemes URI, or retrieve the available captions from a public YouTube video URL. Use this whenever a user asks to read, transcribe, summarize, or analyze spoken content from an audio file, video file, or YouTube link. Galaris converts each audio segment to mono MP3 at 96 kbit/s for the dedicated speech-to-text model. For music or non-speech sounds, use audio_listen. YouTube manual or automatic captions are retrieved without downloading the video. Sources are processed in full unless minutes is provided: a positive number (decimals allowed) limits processing to the first N minutes. Media is cropped before speech-to-text; YouTube captions are limited by snippet start timestamps. Long recordings are transcribed in segments of about 10 minutes. A standalone call can also produce a summary. If the summary model is unavailable, the transcript remains available. Equivalent file transcripts are reused from Memory. destination accepts any writable resource URI; it may be omitted only when console:// is advertised.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id"
+      ]
+    },
+    "effect": null,
+    "service": "multimedia",
+    "name": "multimedia_get_run",
+    "description": "Read a media generation's progress and final file URIs using its run_id. Generation advances in the background.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "composition": {},
+        "destination": {
+          "type": "string"
+        },
+        "duration": {},
+        "instrumental": {
+          "type": "boolean"
+        },
+        "invocation_key": {},
+        "lyrics": {},
+        "prompt": {
+          "type": "string"
+        },
+        "style": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "prompt",
+        "destination"
+      ]
+    },
+    "effect": null,
+    "service": "multimedia",
+    "name": "music_generate",
+    "description": "Compose music with the profile's music provider. Optional exact lyrics, style and title depend on the provider. instrumental excludes singing. Eleven Music supports an optional composition plan with section names, durations in milliseconds, lyrics and styles. With a plan, use prompt for global direction and put lyrics, styles and timings in the plan. destination is a writable collection URI. Returns a media generation; poll multimedia_get_run for the final files. Reuse invocation_key only for a retry.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": true,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "destination": {
+          "type": "string"
+        },
+        "duration": {},
+        "invocation_key": {},
+        "loop": {
+          "type": "boolean"
+        },
+        "prompt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "prompt",
+        "destination"
+      ]
+    },
+    "effect": null,
+    "service": "multimedia",
+    "name": "sound_generate",
+    "description": "Generate sound effects or ambient sounds. destination is a writable collection URI. Returns a durable media generation; use multimedia_get_run for the resulting files. Reuse invocation_key only when retrying the same invocation.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": true,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "subtitles_uri": {
+          "type": "string"
+        },
+        "uri": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "uri"
+      ]
+    },
+    "effect": null,
+    "service": "multimedia",
+    "name": "video_read",
+    "description": "Analyze scenes, actions and spoken content from a canonical video file URI. Uses supplied SRT/WebVTT subtitles_uri, then embedded text subtitles, otherwise the agent's configured speech-to-text model. Returns visual analysis and a separate transcript with provenance and coverage warnings. Equivalent analyses and available transcripts are reused from Memory. The video specialist receives the available transcript as untrusted evidence. language is optional; omit it for automatic speech detection. Use audio_transcribe to save a full transcript. Public YouTube page URLs use audio_transcribe for captions; uri here must resolve to a media file.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": true,
+    "available_when": null
+  }
+]

@@ -448,7 +448,7 @@ async fn verify_direct_harness(
             shutdown: shutdown.clone(),
         },
         "https://example.invalid",
-        &crate::app::realtime::POLICIES,
+        &crate::WEBSOCKET_POLICIES,
         vec![
             super::store::result_wakeup(),
             crate::app::signals::wakeup(),

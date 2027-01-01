@@ -7,9 +7,9 @@ pub(super) async fn poll<H: Handler>(state: &AppState) -> Result<bool, Inference
     let adapter = external_reply::POLLING;
     let key = state.encryption.as_deref().ok_or(DENIED)?;
     let mut tx = state.pool.begin().await.map_err(storage)?;
-    let candidate = sqlx::query_as::<_, (Uuid, Uuid, i32, String, Value)>(concat!(
+    let candidate = sqlx::query_as::<_, (Uuid, Uuid, i32, String, Value,bool)>(concat!(
         "SELECT i.id,w.id,i.agent_id,coalesce(i.metadata->>($3::text),p.remote_message_id),
-                i.metadata->'native_referrer' ",
+                i.metadata->'native_referrer',i.kind='question' ",
         include_str!("polling.sql"),
         " AND (i.metadata->>($2::text) IS NULL OR (i.metadata->>($2::text))::timestamptz<=clock_timestamp())
          ORDER BY i.metadata->>($2::text) NULLS FIRST,i.id LIMIT 1 FOR NO KEY UPDATE OF i SKIP LOCKED",
@@ -18,10 +18,10 @@ pub(super) async fn poll<H: Handler>(state: &AppState) -> Result<bool, Inference
     .fetch_optional(&mut *tx)
     .await
     .map_err(storage)?;
-    let Some((id, work, agent, after, signature)) = candidate else {
+    let Some((id, work, agent, after, signature,generic)) = candidate else {
         return Ok(false);
     };
-    if H::paused(&mut tx)
+    if !generic && H::paused(&mut tx)
         .await
         .map_err(storage)?
     {
@@ -32,7 +32,7 @@ pub(super) async fn poll<H: Handler>(state: &AppState) -> Result<bool, Inference
         .bind(id).bind(adapter.deadline).fetch_one(&mut *tx).await.map_err(storage)?;
     tx.commit().await.map_err(storage)?;
     let mut tx = state.pool.begin().await.map_err(storage)?;
-    let q = H::lock(&mut tx, work, agent).await?;
+    let q = work_question::pending::<H>(&mut tx,work,agent,generic).await?;
     if q.platform != adapter.protocol || json!(q.signature) != signature {
         return Err(DENIED);
     }
@@ -50,7 +50,7 @@ pub(super) async fn poll<H: Handler>(state: &AppState) -> Result<bool, Inference
     .await
     .map_err(|_| DENIED)?;
     let mut tx = state.pool.begin().await.map_err(storage)?;
-    let current = H::lock(&mut tx, work, agent).await?;
+    let current = work_question::pending::<H>(&mut tx,work,agent,generic).await?;
     if current.signature != q.signature || route.binding(&mut tx, key).await? != proof {
         return Err(DENIED);
     }

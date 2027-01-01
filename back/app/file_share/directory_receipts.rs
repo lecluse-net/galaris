@@ -36,7 +36,7 @@ impl References {
                         tx, agent, *run, references,
                     ),
                 )
-                .await
+                .await.map_err(Into::into)
             }
         }
     }

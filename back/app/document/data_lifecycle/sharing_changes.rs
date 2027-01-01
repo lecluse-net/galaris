@@ -178,7 +178,7 @@ pub(crate) async fn apply(
     }
     sharing_level::advance_version(&mut tx, actor.user.id, id, version).await?;
     realtime::publish_update(&mut tx, id).await?;
-    websocket::notify(&mut tx, "document.invalidate", None, json!({})).await?;
+    websocket::notify(&mut tx, crate::app::document::events::INVALIDATED, None, json!({})).await?;
     tx.commit().await?;
     Ok(())
 }

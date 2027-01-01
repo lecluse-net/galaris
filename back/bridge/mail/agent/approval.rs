@@ -23,7 +23,7 @@ pub(crate) struct Proposal {
     pub(crate) delegate: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mutation: Option<(
-        crate::app::services::native_capabilities::mail::Change,
+        crate::app::messenger::mail_tools::Change,
         Value,
     )>,
     generation: i32,

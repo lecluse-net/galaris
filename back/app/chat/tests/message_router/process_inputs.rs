@@ -61,6 +61,11 @@ async fn requester_before_room(
 #[ignore = "requires synchronized disposable PostgreSQL rust_test and local HTTP"]
 async fn postgres_chat_process_inputs_only_launch_the_assessed_dossier()
 -> Result<(), Box<dyn std::error::Error>> {
+    Box::pin(process_inputs_journey()).await
+}
+
+async fn process_inputs_journey() -> Result<(), Box<dyn std::error::Error>> {
+    crate::subscribe_process_events();
     crate::core::tls::install_default();
     let pool = PgPoolOptions::new()
         .max_connections(8)
@@ -160,7 +165,7 @@ async fn postgres_chat_process_inputs_only_launch_the_assessed_dossier()
         // The parent no longer executes a nested inference on its own stack.
         // Start the queue after admission so the round cannot finish before queued().
         let stop = shutdown.child_token();
-        let runner = tokio::spawn(worker::serve(pool.clone(), Some(key.clone()), stop.clone()));
+        let runner = tokio::spawn(Box::pin(worker::serve(pool.clone(), Some(key.clone()), stop.clone())));
         let status = timeout(Duration::from_secs(20), async {
             loop {
                 let state: String = sqlx::query_scalar(
@@ -240,13 +245,9 @@ async fn postgres_chat_process_inputs_only_launch_the_assessed_dossier()
                 json!({"workflow_id":code}),
             ))
             .await?;
-            prepared
-                .verify(&mut chat, true, &json!({"run_id":run}))
-                .await?;
+            Box::pin(prepared.verify(&mut chat, true, &json!({"run_id":run}))).await?;
             assert!(
-                prepared
-                    .verify(&mut chat, true, &json!({"run_id":Uuid::new_v4()}))
-                    .await
+                Box::pin(prepared.verify(&mut chat, true, &json!({"run_id":Uuid::new_v4()}))).await
                     .is_err()
             );
             // An editor save cannot change the contract of an admitted run,
@@ -263,9 +264,7 @@ async fn postgres_chat_process_inputs_only_launch_the_assessed_dossier()
             ))
             .await?;
             assert_eq!(replay.prompt, prepared.prompt);
-            replay
-                .verify(&mut chat, true, &json!({"run_id":run}))
-                .await?;
+            Box::pin(replay.verify(&mut chat, true, &json!({"run_id":run}))).await?;
             let mut worker = pool.begin().await?;
             sqlx::query("SELECT id FROM process_runs WHERE id=$1 FOR UPDATE NOWAIT")
                 .bind(run)
@@ -286,7 +285,7 @@ async fn postgres_chat_process_inputs_only_launch_the_assessed_dossier()
                     json!({"workflow_id":code}),
                 ))
                 .await,
-                Err(crate::app::inference::contracts::InferenceError::Forbidden)
+                Err(crate::app::process::capabilities::CapabilityError::Forbidden)
             ));
             chat.rollback().await?;
         } else if policy == "disabled" {
@@ -336,7 +335,7 @@ async fn postgres_chat_process_inputs_only_launch_the_assessed_dossier()
             let late = json!({"action":"collect","launch_requested":true,"single_launch":true,"values":{"amount":17}});
             assert!(matches!(
                 Box::pin(old.apply(&mut next, &late, &Default::default())).await,
-                Err(crate::app::inference::contracts::InferenceError::Forbidden)
+                Err(crate::app::process::capabilities::CapabilityError::Forbidden)
             ));
             let persisted: (Value, i32, bool) = sqlx::query_as("SELECT input,data_revision,
                 EXISTS(SELECT FROM process_start_jobs WHERE run_id=$1) FROM process_runs WHERE id=$1")

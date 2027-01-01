@@ -2,14 +2,62 @@
 pub(crate) mod files;
 use super::{authorization as policy, personal, service, storage::Library};
 use crate::{
-    app::{
-        inference::contracts::InferenceError, services::native_capabilities::SkillChange as Change,
-    },
+    app::inference::contracts::InferenceError,
     core::authorize::lock_any,
 };
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use std::sync::LazyLock;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SkillChange {
+    MoveFile,
+    DeleteFile,
+    Delete,
+    Release,
+    Rename,
+    Enable,
+    Assign,
+    Category,
+}
+impl SkillChange {
+    pub(crate) fn auxiliary(self)->bool{matches!(self,Self::MoveFile|Self::DeleteFile)}
+    pub(crate) fn files(self) -> bool {
+        self.auxiliary() || matches!(self, Self::Delete | Self::Release)
+    }
+    pub(crate) fn assignment(self) -> bool {
+        matches!(self, Self::Assign | Self::Category)
+    }
+}
+
+impl SkillChange {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::MoveFile => "file_move",
+            Self::DeleteFile => "file_delete",
+            Self::Delete => "skill_delete",
+            Self::Release => "skill_release_ownership",
+            Self::Rename => "skill_update",
+            Self::Enable => "skill_set_enabled",
+            Self::Assign => "skill_set_authorization",
+            Self::Category => "skill_set_category_authorization",
+        }
+    }
+    pub(crate) fn description(self) -> &'static str {
+        match self {
+            Self::MoveFile => "Move one auxiliary file within a single galaris://skill/ package. Give the full destination path. Never move or replace SKILL.md.",
+            Self::DeleteFile => "Delete a single auxiliary file of an authorized galaris://skill/ package. SKILL.md, directories and Documents are protected.",
+            Self::Delete => "Delete an entire user skill package, including files. Requires its current expected_revision and the matching live management scope. System packages are protected.",
+            Self::Release => "Explicitly remove personal ownership and convert the package to generic, initially disabled for everyone. Requires all, expected_revision and a stable operation_id UUID for retries. On code collision choose new_code. This is the only conversion mechanism; copying or moving private files outside their package is forbidden.",
+            Self::Rename => "Update a package label using expected_revision. Personal scope manages only your private packages; team can administer packages owned by agents sharing an active team, and all can administer every user package, with administration=True. File contents are edited through File Sharing.",
+            Self::Enable => "Enable or disable a personal package for its owner, or a generic package for everyone. Generic packages (including system packages) require all scope and administration=True: disabling hides them from runtime skills regardless of agent/category grants, while administrative MCP listing and reading remain available. Personal packages require personal scope for your own, or team within your teams, or all, with administration=True for another owner. Use skill_set_authorization for generic per-agent grants.",
+            Self::Assign => "Set an agent's generic skill authorization to default, enabled or disabled. Requires team for agents sharing an active team, or all. Personal skills can never be assigned to another agent, including by administrators.",
+            Self::Category => "Set an agent's generic category authorization. Requires team for agents sharing an active team, or all. Personal packages have no shared category and cannot be distributed this way.",
+        }
+    }
+}
+
+use SkillChange as Change;
+
 type Tx<'a> = Transaction<'a, Postgres>;
 const DENIED: InferenceError = InferenceError::Forbidden;
 const INVALID: InferenceError = InferenceError::InvalidRequest("Invalid Skill selection");
@@ -27,10 +75,10 @@ pub(crate) fn schema(op: Change) -> Value {
     static INPUTS: LazyLock<Value> = LazyLock::new(|| {
         serde_json::from_str(include_str!("change_inputs.json")).expect("Skills schemas")
     });
-    INPUTS[op.tool().name].clone()
+    INPUTS[op.name()].clone()
 }
 pub(crate) fn preview(op: Change, args: &Value) -> String {
-    let mut fields = vec![op.tool().name.to_owned()];
+    let mut fields = vec![op.name().to_owned()];
     for key in [
         "source",
         "destination",

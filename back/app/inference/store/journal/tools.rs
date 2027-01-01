@@ -147,6 +147,18 @@ impl InferenceStore {
         self.queue_wait(tx, lease, child, false).await
     }
 
+    pub(crate) async fn park_question_in(
+        &self, tx: &mut Transaction<'_,Postgres>, lease: &Lease, id: Uuid,
+    ) -> Result<(), StoreError> {
+        let (op, _) = verify_lease(tx, lease).await?;
+        let batch = &op.authority["approval_batch"];
+        if op.status != InferenceState::Running || batch["question"] != json!(id)
+            || batch["attempt"] != json!(lease.attempt_id) || batch["settled"] != false {
+            return Err(StoreError::LostLease);
+        }
+        self.queue_wait(tx, lease, id, false).await
+    }
+
     async fn queue_wait(
         &self,
         tx: &mut Transaction<'_, Postgres>,

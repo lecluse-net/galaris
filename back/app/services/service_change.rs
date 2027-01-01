@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
 use std::sync::LazyLock;
+use crate::app::{image::tools as image_tools, multimedia::tools as media_tools};
 mod generation;
 mod catalogue;
 type Tx<'a> = Transaction<'a, Postgres>;
@@ -28,7 +29,7 @@ fn storage(_: sqlx::Error) -> InferenceError {
 }
 pub(crate) fn schema(op: Op) -> Value {
     if let Op::Generation(operation) = op {
-        return generation::schema(operation);
+        return media_tools::schema(operation);
     }
     if let Op::File(change)=op{return crate::app::file_share::tools::change_schema(change);}
     if let Op::Calendar(change) = op { return crate::app::calendar::mcp::change::schema(change); }
@@ -41,11 +42,11 @@ pub(crate) fn schema(op: Op) -> Value {
     if op == Op::AudioMessage {
         return crate::app::mcp::native::audio_message::schema();
     }
-    if op==Op::GenerateImage{
-        return json!({"additionalProperties":false,"properties":{"prompt":{"type":"string"},"attachments":{"anyOf":[{"type":"string"},{"items":{"type":"string"},"type":"array"},{"type":"null"}],"default":null},"destination":{"default":"","title":"Destination"},"width":{"anyOf":[{"description":"Preferred output dimension in pixels; native size is chosen best effort. Supply both width and height.","minimum":1,"type":"integer"},{"type":"null"}],"default":null},"height":{"anyOf":[{"description":"Preferred output dimension in pixels; native size is chosen best effort. Supply both width and height.","minimum":1,"type":"integer"},{"type":"null"}],"default":null}},"required":["prompt"],"type":"object"});
+    if op == Op::GenerateImage {
+        return image_tools::generate_schema();
     }
-    if op==Op::PdfPage {
-        return json!({"additionalProperties":false,"properties":{"file":{"type":"string"},"destination":{"type":"string"},"page":{"default":1,"description":"Physical PDF page number, starting at 1.","minimum":1,"type":"integer"}},"required":["file","destination"],"type":"object"});
+    if op == Op::PdfPage {
+        return image_tools::from_pdf_schema();
     }
     if op == Op::AnalysisStart {
         return crate::app::orchestration::analysis_read::analyze::schema();
@@ -58,7 +59,10 @@ pub(crate) fn schema(op: Op) -> Value {
         return crate::app::skill::change::schema(change);
     }
     if let Op::Process(change) = op {
-        return crate::app::process::mcp::change::schema(change);
+        return super::process_commands::change_schema(change);
+    }
+    if op.account().is_some() || op == Op::TestAccount {
+        return crate::app::connection::delegated_catalogue::tool_schema(op.tool().name);
     }
     static INPUTS: LazyLock<Value> = LazyLock::new(|| {
         serde_json::from_str(include_str!("service_change_inputs.json"))
@@ -251,7 +255,7 @@ impl Request {
             return Err(INVALID);
         }
         if let Op::Generation(operation) = op {
-            generation::decode(operation, &args)?;
+            media_tools::decode(operation, &args).ok_or(INVALID)?;
         }
         let target = if op.account().is_none() {
             0
@@ -296,7 +300,7 @@ impl Request {
         let fields = &self.args;
         let details = match self.op {
             Op::File(change)=>return format!("{} · {}",change.tool().name,fields),
-            Op::Topic(change)=>return format!("{} · {}",change.tool().name,fields),
+            Op::Topic(change)=>return format!("{} · {}",change.name(),fields),
             Op::Lab(caps::LabChange::GenerateDataset)=>return format!("lab_process_dataset_generate · paid model call · {}",fields),
             Op::Lab(caps::LabChange::StartCampaign)=>return format!("lab_process_campaign_start · {} · {}",fields["mode"].as_str().unwrap_or("live"),fields),
             Op::Lab(change)=>return format!("{} · {} · {}",change.tool().name,fields["mechanism"],fields),
@@ -304,16 +308,16 @@ impl Request {
             Op::Goal(change)=>return crate::app::goal::mcp::preview(change,fields),
             Op::Skill(change) => return crate::app::skill::change::preview(change, fields),
             Op::DocumentShare => return format!("document_share · {}",fields),
-            Op::Generation(_) => return generation::preview(self.op.tool().name, fields),
+            Op::Generation(_) => return media_tools::preview(self.op.tool().name, fields),
             Op::AudioMessage => return format!("messenger_send_audio_message · Chat · {}",fields),
-            Op::GenerateImage=>return format!("image_generate · {}",fields),
-            Op::PdfPage=>return format!("image_from_pdf · {} · page {} → {}",fields["file"],fields["page"],fields["destination"]),
+            Op::GenerateImage => return image_tools::generate_preview(fields),
+            Op::PdfPage => return image_tools::from_pdf_preview(fields),
             Op::AnalysisStart => return format!("document_analyze · {} · {} · {} calls max", fields["uri"],fields["model_slot"],fields["max_calls"]),
             Op::AnalysisCancel => {
                 return format!("document_analysis_cancel · {}", fields["run_id"]);
             }
             Op::Process(change) => {
-                return crate::app::process::mcp::change::preview(change, fields);
+                return super::process_commands::preview(change, fields);
             }
             Op::Params => fields["params"]
                 .as_object()
@@ -558,7 +562,7 @@ impl Request {
                 tx,
                 caller,
                 &permit.level,
-                change,
+                change.into(),
                 &self.args, self.operation, Some(key),
             ))
             .await?;
@@ -695,9 +699,9 @@ impl Request {
         if let Op::Process(change) = self.op {
             let manager = grant(tx, caller, self.op).await?.manager;
             return Box::pin(crate::app::process::mcp::change::apply(
-                tx, manager, change, &self.args, before, work, self.operation, Some(key),
+                tx, manager, change.into(), &self.args, before, work, self.operation, Some(key),
             ))
-            .await;
+            .await.map_err(Into::into);
         }
         if matches!(self.op, Op::Add | Op::Edit | Op::Remove) {
             return super::delegated_definition::apply(tx, caller, self.op, &self.args, before, key).await;

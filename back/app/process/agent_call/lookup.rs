@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 type Parameters = BTreeMap<String, Option<String>>;
 #[derive(Clone, Copy)]
-pub(crate) struct ExecutionLookup {
+pub struct ExecutionLookup {
     pub engine: &'static str,
     pub settings: &'static [&'static str],
     pub fetch: for<'a> fn(
@@ -18,7 +18,7 @@ pub(crate) struct ExecutionLookup {
     ) -> BoxFuture<'a, Result<String, ApiError>>,
 }
 
-pub(crate) struct Pending {
+pub struct Pending {
     definition: i32,
     agent: i32,
     workflow: String,
@@ -36,17 +36,17 @@ async fn managed_definition(
 ) -> Result<(i32, String), ApiError> {
     let manage_all =
         authorize::lock_any(tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
+    let engine = crate::app::process::capabilities::engines::lock_by_code(tx, engine).await?;
     sqlx::query_as("SELECT d.id,d.label FROM public.process_definitions d
         JOIN public.agents target ON target.id=d.agent_id AND target.deleted_at IS NULL
-        JOIN public.services service ON service.id=d.service_id
         WHERE d.deleted_at IS NULL AND (target.user_id=$1 OR $2)
-          AND target.id=$3 AND d.engine_process_id=$4 AND service.code=$5 FOR SHARE OF d,target,service")
+          AND target.id=$3 AND d.engine_process_id=$4 AND d.service_id=$5 FOR SHARE OF d,target")
         .bind(actor.user.id).bind(manage_all).bind(agent).bind(workflow).bind(engine)
         .fetch_optional(&mut **tx).await?.ok_or_else(invalid)
 }
 
 impl AgentCorrelation {
-    pub(crate) async fn lookup(
+    pub async fn lookup(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         actor: &Actor,
@@ -86,10 +86,10 @@ impl AgentCorrelation {
 }
 
 impl Pending {
-    pub(crate) async fn fetch(&self, state: &AppState) -> Result<String, ApiError> {
+    pub async fn fetch(&self, state: &AppState) -> Result<String, ApiError> {
         (self.lookup.fetch)(state, &self.parameters, &self.workflow, &self.execution).await
     }
-    pub(crate) async fn attach(
+    pub async fn attach(
         self,
         tx: &mut Transaction<'_, Postgres>,
         actor: &Actor,

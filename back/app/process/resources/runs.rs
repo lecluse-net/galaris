@@ -1,17 +1,17 @@
 //! Agent-facing run observations never refresh an engine or start a worker.
 use super::super::run_access::{LOCKED_NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
-use crate::app::inference::contracts::InferenceError;
+use crate::app::process::capabilities::CapabilityError;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 type Tx<'a> = Transaction<'a, Postgres>;
-type Result<T> = std::result::Result<T, InferenceError>;
+type Result<T> = std::result::Result<T, CapabilityError>;
 const PAGE: i64 = 50;
-const INVALID: InferenceError = InferenceError::InvalidRequest("Invalid Process run page.");
+const INVALID: CapabilityError = CapabilityError::InvalidRequest("Invalid Process run page.");
 
-fn storage(_: sqlx::Error) -> InferenceError {
-    InferenceError::Storage
+fn storage(_: sqlx::Error) -> CapabilityError {
+    CapabilityError::Storage
 }
 
 #[derive(sqlx::FromRow)]
@@ -38,7 +38,7 @@ fn run_scope() -> String {
                      ELSE r.launcher_agent_id=$4 END)")
 }
 
-pub(crate) async fn authorize_observation(
+pub async fn authorize_observation(
     tx: &mut Tx<'_>, agent: i32, ids: &[Uuid], native: bool,
 ) -> Result<()> {
     let delegated = super::delegation(tx, agent).await?;
@@ -50,7 +50,7 @@ pub(crate) async fn authorize_observation(
         .bind(ids).bind(None::<i32>).bind(false).bind(agent)
         .bind(false).bind(delegated).bind(native)
         .fetch_all(&mut **tx).await.map_err(storage)?;
-    (rows.len() == ids.len()).then_some(()).ok_or(InferenceError::Forbidden)
+    (rows.len() == ids.len()).then_some(()).ok_or(CapabilityError::Forbidden)
 }
 
 async fn visible(
@@ -88,7 +88,7 @@ async fn visible(
     Ok(rows)
 }
 
-pub(crate) async fn matching(
+pub async fn matching(
     tx: &mut Tx<'_>,
     agent: i32,
     query: &str,
@@ -106,7 +106,7 @@ async fn entry(tx: &mut Tx<'_>, agent: i32, id: Uuid) -> Result<Entry> {
     visible(tx, agent, Some(id), "", 0, 1)
         .await?
         .pop()
-        .ok_or(InferenceError::Forbidden)
+        .ok_or(CapabilityError::Forbidden)
 }
 
 /// Data, attachments and provenance are native resources only.
@@ -114,7 +114,7 @@ pub(super) async fn authorize(tx: &mut Tx<'_>, agent: i32, id: Uuid) -> Result<(
     authorize_observation(tx, agent, &[id], true).await
 }
 
-pub(crate) async fn data(tx: &mut Tx<'_>, agent: i32, id: Uuid) -> Result<(Value, i32)> {
+pub async fn data(tx: &mut Tx<'_>, agent: i32, id: Uuid) -> Result<(Value, i32)> {
     authorize(tx, agent, id).await?;
     sqlx::query_as("SELECT data,data_revision FROM public.process_runs WHERE id=$1")
         .bind(id)
@@ -123,7 +123,7 @@ pub(crate) async fn data(tx: &mut Tx<'_>, agent: i32, id: Uuid) -> Result<(Value
         .map_err(storage)
 }
 
-pub(crate) async fn fetch(
+pub async fn fetch(
     tx: &mut Tx<'_>,
     agent: i32,
     id: Uuid,
@@ -164,8 +164,8 @@ pub(crate) async fn fetch(
     .map_err(storage)?;
     protect_text(&mut detail, &["engine_code","service_code","error_code"]);
     let mut view = row.summary;
-    view.as_object_mut().ok_or(InferenceError::Storage)?
-        .append(detail.as_object_mut().ok_or(InferenceError::Storage)?);
+    view.as_object_mut().ok_or(CapabilityError::Storage)?
+        .append(detail.as_object_mut().ok_or(CapabilityError::Storage)?);
     if !native {
         return Ok(view);
     }
@@ -210,7 +210,7 @@ pub(crate) async fn fetch(
     Ok(view)
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 pub(super) async fn fixture(
     tx: &mut Tx<'_>,
 ) -> std::result::Result<(i32, i32, Uuid, Uuid), sqlx::Error> {
@@ -267,5 +267,5 @@ pub(super) async fn fixture(
     Ok((owner, viewer, run, share))
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 include!("../tests/resources/runs/cases.rs");

@@ -48,9 +48,6 @@ struct Sender {
 
 impl Sender {
     fn render(&self, message: &mut PromptMessage, zone: Tz, chars: Option<usize>) {
-        if message.role == PromptRole::Assistant {
-            crate::app::inference::facade::strip_history_headers(&mut message.content);
-        }
         let mut body = message.content.trim().to_owned();
         if let (Some(room), Some(Value::Array(files))) = (&self.locator, &self.attachments) {
             let room = super::super::native_history::encode_locator(room);
@@ -140,6 +137,7 @@ pub(crate) async fn attributed(
     entries: Vec<(Uuid, PromptMessage)>,
     chars: Option<usize>,
     audience: Audience,
+    clean_reply: fn(&mut String),
 ) -> Result<Vec<PromptMessage>, sqlx::Error> {
     let (ids, mut messages): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
     if messages.is_empty() {
@@ -196,6 +194,9 @@ pub(crate) async fn attributed(
     }
     let zone = zone();
     for (sender, message) in senders.iter().zip(&mut messages) {
+        if message.role == PromptRole::Assistant {
+            clean_reply(&mut message.content);
+        }
         sender.render(message, zone, chars);
     }
     Ok(messages)

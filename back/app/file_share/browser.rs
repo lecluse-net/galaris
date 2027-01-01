@@ -500,7 +500,7 @@ async fn samba_content(
     preview: bool,
     headers: &HeaderMap,
 ) -> Result<Response> {
-    let entry = client
+    let entry = account.client
         .browse(account.path, false)
         .await
         .map_err(error)?

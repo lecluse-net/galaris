@@ -1,0 +1,229 @@
+[
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "keywords": {},
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title"
+      ]
+    },
+    "effect": null,
+    "service": "topic",
+    "name": "topic_create",
+    "description": "Create a global Topic with a concise title and optional description and keywords. Prefer topic_list first to avoid fragmenting an existing subject.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "item_id": {
+          "type": "string"
+        },
+        "item_type": {
+          "type": "string"
+        },
+        "source_topic_id": {
+          "type": "string"
+        },
+        "target_topic_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_topic_id",
+        "target_topic_id",
+        "item_type",
+        "item_id"
+      ]
+    },
+    "effect": null,
+    "service": "topic",
+    "name": "topic_item_move",
+    "description": "Move one exact work, message, conversation round, voice turn, memory, or document from its current Topic to another Topic. Resolve both Topic UUIDs and the item with topic_list and topic_items_list first.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "item_type": {},
+        "limit": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "topic_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "topic_id"
+      ]
+    },
+    "effect": null,
+    "service": "topic",
+    "name": "topic_items_list",
+    "description": "List objects assigned or linked to one Topic. Optionally filter item_type to work, message, conversation_round, voice_turn, memory, or document. Returned item IDs can be passed unchanged to topic_item_move or topic_split.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "search": {}
+      }
+    },
+    "effect": null,
+    "service": "topic",
+    "name": "topic_list",
+    "description": "List the instance's Topics with stable UUIDs, revisions, descriptions, keywords, usage, and related entities. Use file_read with the returned resource_uri to read a Topic.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "source_topic_id": {
+          "type": "string"
+        },
+        "target_topic_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_topic_id",
+        "target_topic_id"
+      ]
+    },
+    "effect": null,
+    "service": "topic",
+    "name": "topic_merge",
+    "description": "Merge a source Topic into a target Topic. All assignments and memory links move to the target, then the source Topic is soft-deleted. This operation is irreversible.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array"
+        },
+        "keywords": {},
+        "source_topic_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_topic_id",
+        "title",
+        "items"
+      ]
+    },
+    "effect": null,
+    "service": "topic",
+    "name": "topic_split",
+    "description": "Split selected heterogeneous items out of a source Topic into a newly created Topic. Pass the exact item_type and item_id pairs returned by topic_items_list.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "expected_revision": {
+          "type": "integer"
+        },
+        "keywords": {},
+        "title": {
+          "type": "string"
+        },
+        "topic_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "topic_id",
+        "expected_revision",
+        "title"
+      ]
+    },
+    "effect": null,
+    "service": "topic",
+    "name": "topic_update",
+    "description": "Replace a Topic's title, description, and keywords using the exact current revision returned by file_read on the Topic URI or by topic_list. A stale revision is rejected.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  }
+]

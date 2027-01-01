@@ -9,11 +9,11 @@ use crate::core::http::{ApiError, localized};
 #[cfg(test)]
 use crate::core::{authorize, user::{Actor, lock_account_sharing}};
 
-pub(crate) type ProjectTransfer =
+pub type ProjectTransfer =
     fn(&mut PgConnection, i32, i32, i32) -> BoxFuture<'_, Result<(), sqlx::Error>>;
 
 #[derive(Debug, FromRow, PartialEq, Eq)]
-pub(crate) struct Manager {
+pub struct Manager {
     pub user_id: i32,
     pub authorization_version: i32,
 }
@@ -21,7 +21,7 @@ pub(crate) struct Manager {
 /// Standalone entry for the transaction-level permit and projection tests.
 /// The live editor has already locked this same state before applying fields.
 #[cfg(test)]
-pub(crate) async fn transfer_in(
+pub async fn transfer_in(
     db: &mut Transaction<'_, Postgres>,
     actor: &Actor,
     headers: &HeaderMap,

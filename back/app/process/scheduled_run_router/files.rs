@@ -5,23 +5,13 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 pub(super) async fn read(db: &mut PgConnection, run: Uuid, user: i32, global: bool, agent: Option<i32>, admin: bool) -> Result<Value, sqlx::Error> {
-    let scope = super::super::run_access::file_scope();
-    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "{scope} SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
-            'uri', link.uri, 'description', link.description,
-            'filename', coalesce(stored.name, link.name), 'origin_uri', link.origin_uri,
-            'content_type', stored.media_type, 'size', stored.size_bytes, 'sha256', stored.sha256
-         )) ORDER BY link.position, link.created_at, link.id), '[]'::jsonb)
-         FROM public.process_run_files link
-         LEFT JOIN public.files stored ON stored.id=link.file_id AND stored.deleted_at IS NULL
-         WHERE link.id IN (SELECT id FROM readable_files)",
-    )))
-    .bind(run).bind(user).bind(global).bind(agent).bind(admin)
-    .fetch_one(db)
-    .await
+    let access = super::super::capabilities::visibility(db, agent).await?;
+    use super::super::capabilities::{files, unavailable};
+    let viewer = files::Viewer { user, global, agent, admin, launchers: access.launchers };
+    files::MANIFEST.emit((db, run, viewer)).await.map_err(unavailable)?
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 pub(super) async fn verify(
     pool: &sqlx::PgPool,
     client: &reqwest::Client,

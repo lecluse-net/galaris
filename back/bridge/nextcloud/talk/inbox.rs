@@ -6,7 +6,7 @@ use futures_util::{StreamExt, stream};
 use std::time::Duration;
 use sqlx::PgPool;
 
-pub(crate) trait Receiver: Account {
+pub trait Receiver: Account {
     fn current(&self, tx: &mut Tx<'_>) -> impl Future<Output=bool> + Send;
     fn record(&self, tx: &mut Tx<'_>, token: &str, group: bool, recipient: &str,
         item: &history::Message, parent: Option<&str>, observed_at: chrono::DateTime<chrono::Utc>,
@@ -14,12 +14,12 @@ pub(crate) trait Receiver: Account {
     fn admit(&self, tx: &mut Tx<'_>, source: Uuid) -> impl Future<Output=Result<(),Error>> + Send;
 }
 
-pub(crate) const INTERVAL: &str = "MESSENGER_NEXTCLOUD_TALK_ROOM_DISCOVERY_INTERVAL";
-pub(crate) const POLL: Duration = Duration::from_secs(5);
+pub const INTERVAL: &str = "MESSENGER_NEXTCLOUD_TALK_ROOM_DISCOVERY_INTERVAL";
+pub const POLL: Duration = Duration::from_secs(5);
 
 /// Historical archives can predate the first live checkpoint. Once present,
 /// the receiving account must match even when a new login reuses a DAV id.
-pub(crate) fn archive_matches(saved: Option<&str>, base: &str, login: &str) -> bool {
+pub fn archive_matches(saved: Option<&str>, base: &str, login: &str) -> bool {
     saved.is_none_or(|value| identity(base.trim().trim_end_matches('/'), login) == value)
 }
 
@@ -27,7 +27,7 @@ fn identity(base: &str, bot: &str) -> String {
     hex::encode(Sha256::digest(json!([base, bot]).to_string()))
 }
 
-pub(crate) async fn bound(
+pub async fn bound(
     tx: &mut Tx<'_>,
     scope: i32,
     base: &str,
@@ -36,7 +36,7 @@ pub(crate) async fn bound(
     journal::bound(tx, scope, &identity(base, bot)).await
 }
 
-pub(crate) async fn synchronize(pool: &PgPool, account: &impl Receiver) -> Result<(), Error> {
+pub async fn synchronize(pool: &PgPool, account: &impl Receiver) -> Result<(), Error> {
     let bot = account.value("login").ok_or(DENIED)?;
     let id = identity(account.base(), &bot);
     let scope = account.connection_id();

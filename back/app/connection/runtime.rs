@@ -292,11 +292,13 @@ pub(crate) async fn ensure_system_connections(
                            WHERE active.service_id=s.id AND active.agent_id=a.id
                              AND active.singleton_key=0 AND active.active)
          ORDER BY a.id,s.id
-         ON CONFLICT (service_id, agent_id, singleton_key) DO UPDATE SET active=true
+         ON CONFLICT (service_id, agent_id, singleton_key) DO UPDATE SET active=
+           (SELECT true FROM pg_catalog.pg_notify($3, json_build_array(connections.id,true)::text))
          WHERE NOT connections.active",
     )
     .bind(services)
     .bind(agent_ids)
+    .bind(super::AVAILABILITY_CHANGED)
     .execute(db)
     .await?;
     Ok(())

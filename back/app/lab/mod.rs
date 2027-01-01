@@ -35,3 +35,6 @@ pub(crate) const MODULE: Module = Module {
     privileges: privileges::DEFINITIONS,
     ..Module::new("app.lab")
 };
+
+pub(crate) mod tools;
+pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");

@@ -4,10 +4,15 @@ use super::*;
 use crate::core::store::Store;
 use crate::app::{
     llm::api_access::{require_llm_api, runtime_required},
-    mcp::system,
     services::runtime_grants,
 };
 use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
+
+type Authenticate = for<'a, 'db> fn(
+    &'a mut Transaction<'db, Postgres>, &'a str,
+) -> crate::core::events::Reply<'a, Result<Option<(i32, i32)>, sqlx::Error>>;
+
+pub(crate) static AUTHENTICATE: std::sync::OnceLock<Authenticate> = std::sync::OnceLock::new();
 
 pub(crate) enum Scope<'a> {
     User(&'a PgPool),
@@ -71,7 +76,10 @@ pub(crate) async fn scope<'a>(
     }
     let encryption = state.encryption.as_deref().ok_or_else(unavailable)?;
     let mut tx = state.pool.begin().await?;
-    let (agent, token) = system::authenticate(&mut tx, bearer)
+    #[cfg(test)]
+    crate::bind_domain_adapters();
+    let authenticate = AUTHENTICATE.get().expect("Managed catalogue authentication binding");
+    let (agent, token) = authenticate(&mut tx, bearer)
         .await?
         .ok_or_else(unavailable)?;
     if deep {

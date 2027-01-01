@@ -62,7 +62,7 @@ async fn postgres_chat_http_work_resume_survives_restart_without_duplicate_attem
         encryption: Some(key.clone()),
         shutdown: shutdown.clone(),
     };
-    crate::app::signals::test_work_listener(state.clone()).await;
+    crate::signal_integration::test_work_listener(state.clone()).await;
     let app = message_router::routes()
         .merge(crate::app::orchestration::work::native_router::routes())
         .merge(crate::app::inference::embedded_anthropic::routes())

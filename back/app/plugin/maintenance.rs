@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 
-pub(crate) async fn serve_catalogue(pool: PgPool, shutdown: CancellationToken) {
+pub async fn serve_catalogue(pool: PgPool, shutdown: CancellationToken) {
     let policy = match ProviderPolicy::from_env() {
         Ok(policy) if policy.catalogue.is_some() => policy,
         Ok(_) => return shutdown.cancelled().await,

@@ -36,8 +36,46 @@ fn configure_runtime(log_level: tracing::Level) {
         .init();
 }
 
+// Compose resource-owned authorization policies for the shared transport.
+static WEBSOCKET_POLICIES: websocket::Registry = websocket::Registry {
+    rooms: &[
+        app::chat::realtime::ROOM,
+        app::document::realtime::ROOM,
+        app::dream::ROOM,
+        app::orchestration::work::realtime::ROOM,
+    ],
+    events: &[
+        app::connection::resources::MAIL_EVENTS,
+        app::chat::realtime::EVENTS,
+        app::document::realtime::EVENTS,
+        app::file_share::EVENTS,
+        app::goal::EVENTS,
+        app::project::EVENTS,
+        app::memory::realtime::EVENTS,
+        app::process::realtime::EVENTS,
+        app::voice::history_notice::EVENTS,
+        app::orchestration::work::realtime::EVENTS,
+        app::inference::CALL_EVENTS,
+    ],
+    // Accept the existing client's full subscription vocabulary. No subject
+    // without an installed policy can deliver a resource notice.
+    other_subjects: &[
+        "goal_settings",
+        "goal_runtime",
+        "user_avatar",
+    ],
+    notification_subjects: &[("task", "work")],
+    private_notices: &["process.wake", "work_control.wake", "task.wake", "work.wake", "submission.wake"],
+};
+
 #[cfg(test)]
 include!("tests/backend/startup.rs");
+#[cfg(test)]
+#[path = "tests/backend/signals.rs"]
+mod signal_integration;
+#[cfg(test)]
+#[path = "tests/backend/websocket.rs"]
+mod websocket_tests;
 #[cfg(test)]
 #[path = "tests/backend/parameter_routes.rs"]
 mod parameter_routes;
@@ -179,6 +217,10 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     runtime.watch("http_rate_refresh", true, &rate_refresh);
     let (memory_storage, memory_cleanup) =
         storage_routes(&pool, &settings, &runtime).await?;
+    bind_domain_adapters();
+    app::services::external_mcp::probe::subscribe();
+    subscribe_process_events();
+    subscribe_response_events();
     // Internal chat has no remote listener to redeliver interrupted admissions.
     let admissions_pool = pool.clone();
     let admissions_key = encryption.clone();
@@ -212,6 +254,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     });
     // Every HTTP producer tracks rules, including a server without worker ownership.
     subscribe_agent_events();
+    subscribe_scheduled_events();
     let definition_subscription = app::dream::subscribe();
     let maintenance = standalone_maintenance(&runtime, &pool, encryption.clone());
     let rest_pool = pool.clone();
@@ -375,13 +418,22 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     // awaits. Keep that task on the server thread while Tokio drives HTTP.
     let local = tokio::task::LocalSet::new();
     use app::lab::scheduler::{self, Schedule};
+    use app::services::external_mcp::catalogue as remote_tools;
+    let tools_subscription = remote_tools::CHANGES.on(remote_tools::TOOLS_CHANGED, remote_tools::invalidate_service);
+    let connections_pool = state.pool.clone();
     let mut wakeups = vec![
         crate::core::websocket::store_wakeup(),
         app::inference::worker::capacity_wakeup(), app::inference::store::result_wakeup(),
         app::work::control_wakeup(), app::process::scheduled_worker::wakeup(),
         app::memory::document_wakeup(),
         app::signals::wakeup(),
+        crate::core::websocket::Wakeup::Channel(app::connection::AVAILABILITY_CHANGED, Arc::new(move |payload| {
+            if let Some((id, _active)) = payload.and_then(|s| serde_json::from_str::<(i32, bool)>(s).ok()) {
+                remote_tools::invalidate_connection(&connections_pool, id);
+            }
+        })),
     ];
+    wakeups.extend(app::document::events::channels(&state.pool));
     let lab_operations = state.encryption.as_ref().map(|_| {
         let operations = Schedule::register(&mut wakeups, scheduler::OPERATIONS);
         let task = local.spawn_local(health::rollout::worker(shutdown.clone(), app::lab::operations::serve(state.clone(), shutdown.clone(), operations)));
@@ -437,7 +489,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             .merge(app::agent::management_read::routes())
             .merge(app::agent::openai::routes())
             .merge(app::orchestration::work::native_text::openai::routes()
-                .layer(axum::Extension(app::process::execution_lookup())))
+                .layer(axum::Extension(bridge::n8n::execution_lookup())))
             .merge(agent_avatar_routes())
             .merge(app::agent::preparation::routes(
                 app::harnesses::driver_catalogue,
@@ -470,7 +522,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             .merge(app::calendar::routes())
             .merge(app::dashboard::routes())
             .merge(app::process::routes())
-            .merge(app::process::discovery_routes(settings.app_host.clone()))
+            .merge(bridge::n8n::discovery_routes(settings.app_host.clone()))
             .merge(app::dataset::routes())
             .merge(app::document::routes())
             .merge(app::goal::routes())
@@ -505,7 +557,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             .merge(app::multimedia::router::routes())
             .merge(app::inference::embedded_anthropic::routes())
             .merge(app::messenger::mail::routes())
-            .merge(app::process::engine_settings(settings.app_host.clone()))
+            .merge(bridge::n8n::engine_settings(settings.app_host.clone()))
             // Extractors otherwise reject valid JSON and forms at Axum's
             // default 2 MiB, before the operation can apply its actual rules.
             .layer(axum::extract::DefaultBodyLimit::disable())
@@ -522,7 +574,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         app,
         state,
         &settings.app_host,
-        &app::realtime::POLICIES,
+        &WEBSOCKET_POLICIES,
         wakeups,
     );
     let app = app
@@ -572,6 +624,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         task.await?;
     }
     app::process::DEFINITION_SIGNALS.off(definition_subscription);
+    remote_tools::CHANGES.off(tools_subscription);
     rest_activities.await?;
     listeners.await?;
     acquisition.await?;
@@ -633,6 +686,102 @@ fn project_team_access(
         app::document::project_team_access(db, team, member).await?;
         app::memory::realtime::invalidate_team_access(db).await
     })
+}
+
+fn bind_domain_adapters() {
+    static BIND: std::sync::Once = std::sync::Once::new();
+    BIND.call_once(|| {
+        use app::{contact::reference::on_replacement, image::native as image, multimedia::provider as media};
+        app::plugin::SERVICE_CATALOGUE.set(app::plugin::ServiceCatalogue {
+            parse: app::services::parse_catalogue_yaml,
+            preset: app::services::catalogue_preset,
+            base_codes: || Box::pin(app::services::base_preset_codes()),
+        }).unwrap_or_else(|_| panic!("service catalogue already bound"));
+        app::documentation::INDEX_NEEDED
+            .subscribe(|db| Box::pin(async move {
+                app::services::native_capabilities::documentation_index_needed(db).await.map_err(|_| ())
+            }))
+            .expect("documentation policy already bound");
+        app::documentation::EMBEDDING_MODEL
+            .subscribe(|db| Box::pin(async move {
+                let current = app::inference::configured_embeddings::current(db).await?;
+                Ok(current.map(|model| app::documentation::EmbeddingModel {
+                    key: model.key(),
+                    embed: Box::new(move |encryption, texts| Box::pin(async move {
+                        model.embed(encryption, texts).await.map_err(|_| ())
+                    })),
+                }))
+            }))
+            .expect("documentation embeddings already bound");
+        app::document::events::COMMITTED
+            .subscribe(|(pool, ids, user)| Box::pin(app::goal::observe_document_updates(pool, ids, user)))
+            .expect("document observer already bound");
+        app::memory::topic_projection::subscribe();
+        on_replacement(|db, from, to, counts| Box::pin(async move {
+            counts.insert("messages", app::messenger::replace_contact_reference(db, from, to).await?);
+            Ok(())
+        }));
+        on_replacement(|db, from, to, counts| Box::pin(async move {
+            counts.insert("conversation_rounds", app::conversation::replace_contact_reference(db, from, to).await?);
+            Ok(())
+        }));
+        on_replacement(|db, from, to, counts| Box::pin(async move {
+            counts.insert("tasks", app::work::replace_contact_reference(db, from, to).await?);
+            Ok(())
+        }));
+        on_replacement(|db, from, to, counts| Box::pin(async move {
+            let (events, revisions) = app::calendar::replace_contact_reference(db, from, to).await?;
+            if events != 0 {
+                counts.insert("calendar_events", events);
+            }
+            if revisions != 0 {
+                counts.insert("calendar_event_revisions", revisions);
+            }
+            Ok(())
+        }));
+        use bridge::{elevenlabs, fireworks, google, huggingface, mammouth, openai, openrouter, sunoapi};
+
+        image::ADAPTERS.set(image::Adapters {
+            openai: openai::native_image::prepare,
+            openrouter: openrouter::native_image::prepare,
+            gemini: google::native_image::prepare,
+            mammouth: mammouth::native_image::prepare,
+            huggingface: |_, input| huggingface::native_image::prepare(input),
+            fireworks: fireworks::native_image::prepare,
+            gemini_reply: google::native_image::image_from_reply,
+            mammouth_reply: mammouth::native_image::image_from_reply,
+            sizes: &[google::native_image::SIZE_RESOLVER, openai::native_image::SIZE_RESOLVER],
+            advertised_size: |client, url, key, size, payload| Box::pin(
+                openrouter::native_image::apply_advertised_size(client, url, key, size, payload)
+            ),
+            resolution_rejected: openrouter::native_image::resolution_rejected,
+        }).unwrap_or_else(|_| panic!("Image providers already bound"));
+        media::ADAPTERS.set(media::Adapters {
+            openrouter: |http, input| Box::pin(openrouter::generation::submit(http, input)),
+            elevenlabs: |http, input| Box::pin(elevenlabs::generation::submit(http, input)),
+            suno: |http, input, callback| Box::pin(sunoapi::generation::submit(http, input, callback)),
+            suno_poll: |http, id| Box::pin(sunoapi::generation::poll(http, id)),
+            suno_model: sunoapi::generation::model_supported,
+        }).unwrap_or_else(|_| panic!("Multimedia providers already bound"));
+        #[cfg(target_os = "linux")]
+        {
+            use app::{chat::desktop_screen::consent, orchestration::tools::screenshot};
+            screenshot::CONSENT.set(screenshot::Consent {
+                begin: |tx, claim, reason| Box::pin(consent::begin_in(tx, claim, reason)),
+                cancel: |pool, claim, id| Box::pin(consent::cancel(pool, claim, id)),
+                take: |pool, claim, id, key| Box::pin(consent::take(pool, claim, id, key)),
+                publish: |tx, agent, id, bytes| Box::pin(consent::publish(tx, agent, id, bytes)),
+                declined: consent::DECLINED,
+                expired: consent::EXPIRED,
+            }).unwrap_or_else(|_| panic!("Desktop consent already bound"));
+        }
+        app::harnesses::configuration::RUNTIME_UNAVAILABILITY
+            .set(app::orchestration::claude_execution::runtime_unavailability)
+            .expect("Harness readiness already bound");
+        app::llm::profile_admin::catalogue::AUTHENTICATE
+            .set(|tx, token| Box::pin(app::mcp::system::authenticate(tx, token)))
+            .expect("Managed catalogue authentication already bound");
+    });
 }
 
 fn subscribe_agent_events() {
@@ -1572,4 +1721,226 @@ fn read_json<T: serde::de::DeserializeOwned>(filename: &str) -> Result<T, String
             error.column()
         )
     })
+}
+
+/// Resolve each scheduled action inside the transaction that records its receipt.
+fn subscribe_scheduled_events() {
+    subscribe_process_events();
+    use app::{calendar::trigger_event as calendar, goal::cycle_event as goal};
+    use app::orchestration::work::{LaunchError, scheduled_admission as work};
+    use app::process::scheduled_admission as process;
+    use sqlx::Acquire;
+
+    static SUBSCRIBED: std::sync::Once = std::sync::Once::new();
+    SUBSCRIBED.call_once(|| {
+        let _ = goal::CYCLES.on(goal::CYCLE_DUE, |event| {
+            let _ = event.effect.set(|pool, tx, key, event| Box::pin(async move {
+                use goal::{Receipt, Target};
+                match &event.target {
+                    Target::Process { definition, requester } => {
+                        let mut nested = tx.begin().await?;
+                        match process::admit_goal(
+                            &mut nested, event.agent, *definition, event.cycle, *requester,
+                        ).await {
+                            Ok((run, engine)) => {
+                                nested.commit().await?;
+                                Ok(Receipt::Process(run, engine))
+                            }
+                            Err(process::Error::Unavailable | process::Error::Unsupported) => {
+                                nested.rollback().await?;
+                                Ok(Receipt::Unavailable)
+                            }
+                            Err(process::Error::Storage(error)) => Err(error),
+                        }
+                    }
+                    Target::Work { requester, label, objective, original_demand } => {
+                        let draft = work::GoalDraft {
+                            cycle: event.cycle,
+                            goal: event.goal,
+                            agent: event.agent,
+                            requester: Some(*requester),
+                            label,
+                            objective,
+                            original_demand: original_demand.as_deref().unwrap_or(objective),
+                        };
+                        match work::admit_goal(pool, tx, key, draft).await {
+                            Ok(id) => Ok(Receipt::Work(id)),
+                            Err(LaunchError::Storage(error)) => Err(error),
+                            Err(_) => Ok(Receipt::Deferred),
+                        }
+                    }
+                }
+            }));
+        });
+        let _ = calendar::TRIGGERS.on(calendar::TRIGGER_DUE, |event| {
+            let _ = event.effect.set(|pool, tx, key, event| Box::pin(async move {
+                use calendar::{Receipt, Target};
+                let trigger = event.id;
+                match &event.target {
+                    Target::Process { definition, by_agent } => {
+                        match process::admit_calendar(tx, event.agent, *definition, trigger, *by_agent).await {
+                            Ok(run) => Receipt::Submitted { work: None, process: Some(run) },
+                            Err(process::Error::Storage(error)) => {
+                                tracing::warn!(%trigger, %error, "Calendar Process admission could not be committed");
+                                Receipt::Failed("process_admission_failed")
+                            }
+                            Err(process::Error::Unsupported) => {
+                                tracing::warn!(%trigger, %definition, "Calendar Process is outside the Rust execution profile");
+                                Receipt::Unavailable
+                            }
+                            Err(process::Error::Unavailable) => Receipt::Unavailable,
+                        }
+                    }
+                    Target::Work { label, instructions, context } => {
+                        let draft = work::CalendarDraft {
+                            trigger,
+                            agent: event.agent,
+                            label,
+                            instructions,
+                            context,
+                        };
+                        match work::admit_calendar(pool, tx, key, draft).await {
+                            Ok(id) => Receipt::Submitted { work: Some(id), process: None },
+                            Err(error) => {
+                                tracing::warn!(%trigger, kind=?std::mem::discriminant(&error), "Calendar Work was not admitted");
+                                Receipt::Failed("work_admission_failed")
+                            }
+                        }
+                    }
+                }
+            }));
+        });
+    });
+}
+
+fn subscribe_question_events() {
+    app::messenger::questions::subscribe();
+    app::messenger::questions::DECIDE
+        .subscribe(|(state, actor, agent, room, prompt, questions)| {
+            Box::pin(app::inference::decision_router::question_reply(
+                state, actor, agent, room, prompt, questions,
+            ))
+        })
+        .expect("unique reply decision responder");
+    use app::messenger::questions;
+    questions::APPROVAL
+        .subscribe(|(tx, key, actor, id, approved, remember)| {
+            use app::services::authorization_read::{self, Scope};
+            let scope = Scope {
+                viewer: actor.user.id,
+                manage_all: false,
+            };
+            Box::pin(authorization_read::answer(
+                tx, key, scope, actor, id, approved, remember,
+            ))
+        })
+        .expect("unique authorization responder");
+    questions::PROCESS_CHOICE
+        .subscribe(|(tx, id, agent, user, choice)| {
+            Box::pin(app::process::human_requests::answer_decision(
+                tx, id, agent, user, choice,
+            ))
+        })
+        .expect("unique activity decision responder");
+    fn answer_error(error: app::orchestration::work::LaunchError) -> questions::AnswerError {
+        use app::orchestration::work::LaunchError;
+        use questions::AnswerError;
+        match error {
+            LaunchError::Storage(e) => AnswerError::Storage(e),
+            LaunchError::Inference(e) => AnswerError::Inference(e),
+            LaunchError::Forbidden => AnswerError::Denied,
+            LaunchError::Conflict => AnswerError::Conflict,
+            _ => AnswerError::Unsupported,
+        }
+    }
+    questions::GOAL_REPLY
+        .subscribe(|(tx, id, r)| {
+            Box::pin(async move {
+                app::goal::mcp::question::answer(
+                    r.pool,
+                    tx,
+                    r.key.ok_or(questions::AnswerError::Unsupported)?,
+                    r.target,
+                    id,
+                    r.message,
+                    r.anchor,
+                    r.text,
+                )
+                .await
+                .map_err(answer_error)
+            })
+        })
+        .expect("unique referrer answer responder");
+    questions::CLARIFIED
+        .subscribe(|(tx, q, r)| {
+            Box::pin(async move {
+                let store = app::inference::store::InferenceStore::new(r.pool.clone());
+                app::orchestration::work::native_text::answer_clarification(
+                    tx, &store, r.target, r.message, q, r.text, r.key,
+                )
+                .await
+                .map_err(answer_error)
+            })
+        })
+        .expect("unique clarification responder");
+    questions::WAITING
+        .subscribe(|(tx, q)| {
+            Box::pin(async move {
+                use app::inference::contracts::InferenceError;
+                app::work::questions::wait(tx, q.id, q.work, q.attempt, q.agent, q.user)
+                    .await
+                    .map_err(|_| InferenceError::Storage)?
+                    .then_some(())
+                    .ok_or(InferenceError::Forbidden)
+            })
+        })
+        .expect("unique Work question handoff");
+    questions::ANSWER
+        .subscribe(|(tx, id, agent, user, response)| {
+            Box::pin(app::work::questions::answer(tx, id, agent, user, response))
+        })
+        .expect("unique Work answer handoff");
+}
+
+fn subscribe_response_events() {
+    use app::messenger::response::{REQUESTS, RESPONSE_REQUESTED, Request};
+    use app::conversation::{external_text_admission, response};
+    static SUBSCRIBED: std::sync::Once = std::sync::Once::new();
+    SUBSCRIBED.call_once(|| {
+        subscribe_question_events();
+        let _ = app::messenger::process_choices::reminders::PLANNER_ROLE.set(|tx, id, user| {
+            Box::pin(app::orchestration::work::native_text::clarification_reminder_role(tx, id, user))
+        });
+        let _ = REQUESTS.on(RESPONSE_REQUESTED, |event| match event {
+            Request::External { handler, .. } => {
+                let _ = handler.set(|tx, scope, id| {
+                    Box::pin(external_text_admission::admit_observed_text(tx, scope, id))
+                });
+            }
+            Request::Internal { handler, .. } => {
+                let _ = handler.set(|tx, pool, key, input| {
+                    Box::pin(response::respond(tx, pool, key, input))
+                });
+            }
+        });
+    });
+}
+
+fn subscribe_process_events() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        app::messenger::process_choices::subscribe();
+        app::messenger::subscribe_to_process();
+        app::inference::process::subscribe();
+        app::conversation::subscribe_to_process();
+        app::document::process_requests::subscribe();
+        app::process::code_transport::subscribe();
+        app::work::scheduled_status::subscribe_process_links();
+        app::file_share::process_requests::subscribe();
+        app::services::rest_access::subscribe();
+        app::services::process_requests::subscribe();
+        app::mcp::process_requests::subscribe();
+        bridge::n8n::subscribe();
+        app::orchestration::work::scheduled_admission::subscribe();
+    });
 }

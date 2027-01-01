@@ -4,6 +4,7 @@ mod dbadmin;
 mod diagnostics;
 pub(crate) use diagnostics::test_saved_connection;
 mod dispatch;
+pub(crate) mod trigger_event;
 mod event_commands;
 mod event_read;
 mod event_store;
@@ -27,7 +28,7 @@ mod sync;
 pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
     router::routes()
 }
-pub(crate) use dispatch::{owns_process, serve as serve_dispatch};
+pub(crate) use dispatch::serve as serve_dispatch;
 pub(crate) use sync::{authorization_changed, serve as serve_sync};
 
 pub(crate) const MODULE: Module = Module {
@@ -40,3 +41,6 @@ pub(crate) const MODULE: Module = Module {
     )],
     ..Module::new("app.calendar")
 };
+
+pub(crate) mod tools;
+pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");

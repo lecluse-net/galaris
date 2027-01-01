@@ -162,11 +162,11 @@ async fn retire(
         forget(tx, id, actor.user.id).await?;
         crate::app::memory::stage_document_structure(tx, &[id], &[]).await?;
     }
-    websocket::notify(tx,"document.delete",None,json!({
+    websocket::notify(tx,crate::app::document::events::DELETED,None,json!({
         "id":id,"node_kind":"document","owner_agent_id":target.owner_agent_id,
         "owner_user_id":target.owner_user_id,"revision":target.revision,"lock_version":target.lock_version
     })).await?;
-    websocket::notify(tx, "document.invalidate", None, json!({})).await?;
+    websocket::notify(tx, crate::app::document::events::INVALIDATED, None, json!({})).await?;
     Ok(())
 }
 

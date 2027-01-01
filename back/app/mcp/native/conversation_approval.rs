@@ -218,7 +218,7 @@ pub(crate) async fn finish(
     let (completed, result) = match outcome {
         Outcome::Completed(value) | Outcome::Observed(value, _) => (true, value),
         Outcome::Rejected(value) => (false, value),
-        Outcome::ApprovalRequired(_) => return Err(DENIED),
+        Outcome::WaitingForInput(_) | Outcome::ApprovalRequired(_) => return Err(DENIED),
     };
     approvals::finish(tx, call.operation_id, completed, key.encrypt(&result.to_string())).await
 }

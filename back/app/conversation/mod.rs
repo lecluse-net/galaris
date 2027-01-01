@@ -16,10 +16,10 @@ mod models;
 mod monitoring;
 mod rounds;
 pub(crate) use rounds::{
-    apply_live_topic, current_for_display, delete_round_in, interrupt_voice_rounds, link_process,
-    lock_preparation_input, lock_voice_rounds, memory_scope, message_rounds, move_topic_items,
+    apply_live_topic, current_for_display, delete_round_in, interrupt_voice_rounds,
+    lock_voice_rounds, memory_scope, message_rounds, move_topic_items,
     reassign_retired_topic, replace_contact_reference, round_requester, round_sources,
-    save_preparation, voice_rounds, work_rounds,
+    subscribe_to_process, voice_rounds, work_rounds,
 };
 pub(crate) use monitoring::routes;
 mod privileges;
@@ -31,6 +31,7 @@ pub(crate) mod work_command;
 pub(crate) mod work_notifications;
 pub(crate) mod process_notifications;
 pub(crate) mod text_admission;
+pub(crate) mod response;
 
 pub(crate) const MODULE: Module = Module {
     models: models::MODELS,

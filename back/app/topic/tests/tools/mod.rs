@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::{services::native_capabilities::TopicChange, topic::change};
+use crate::app::topic::change::{self, TopicChange};
 use sqlx::postgres::PgPoolOptions;
 
 #[tokio::test]

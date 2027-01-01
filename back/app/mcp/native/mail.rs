@@ -5,7 +5,7 @@ pub(crate) const REQUIRES_PROCESSING: &str =
     "Call mail_process on this reference for authorization before requesting the message.";
 
 pub(crate) fn is_mail_read(name: &str) -> bool {
-    caps::mail::Read::WORK
+    mail_tools::Read::WORK
         .iter()
         .any(|op| name == op.tool().name)
 }
@@ -22,7 +22,7 @@ pub(crate) async fn mail_plan(
     };
     let args = Value::Object(call.arguments.clone());
     let work = match context {
-        Context::Deep { key: Some(_), .. } if caps::mail::Read::WORK.contains(&op) => None,
+        Context::Deep { key: Some(_), .. } if mail_tools::Read::WORK.contains(&op) => None,
         _ => Some(context.work()?.0.work_id),
     };
     let plan = Box::pin(Plan::prepare_in(

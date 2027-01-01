@@ -3,34 +3,40 @@
 
 use crate::core::websocket::{LISTENERS_WAKE, REFERENCE_INVALIDATE, SETTINGS_WAKE, Wakeup};
 
-pub(crate) const DREAM_WAKE: &str = "dream.wake";
+pub const DOCUMENT_CREATED: &str = "document.create";
+pub const DOCUMENT_UPDATED: &str = "document.update";
+pub const DOCUMENT_DELETED: &str = "document.delete";
+pub const DOCUMENT_INVALIDATED: &str = "document.invalidate";
+pub const APPROVAL_REQUEST: &str = "approval.request";
+pub const APPROVAL_WAKE: &str = "approval.wake";
+pub const DREAM_WAKE: &str = "dream.wake";
 use std::{sync::{OnceLock, atomic::{AtomicBool, Ordering}}, time::Duration};
 use tokio::{sync::watch, time::Instant};
 
 static ONLINE: AtomicBool = AtomicBool::new(false);
 
-pub(crate) fn online() -> bool {
+pub fn online() -> bool {
     ONLINE.load(Ordering::Acquire)
 }
 
-pub(crate) fn fallback(offline: Duration) -> Duration {
+pub fn fallback(offline: Duration) -> Duration {
     if online() { Duration::from_secs(30) } else { offline }
 }
 
-pub(crate) struct Signal(OnceLock<watch::Sender<()>>);
+pub struct Signal(OnceLock<watch::Sender<()>>);
 
 impl Signal {
     const fn new() -> Self {
         Self(OnceLock::new())
     }
 
-    pub(crate) fn wake(&self) {
+    pub fn wake(&self) {
         if let Some(sender) = self.0.get() {
             sender.send_replace(());
         }
     }
 
-    pub(crate) fn clock(&self, offline: Duration) -> Clock {
+    pub fn clock(&self, offline: Duration) -> Clock {
         Clock {
             changes: self.0.get_or_init(|| watch::channel(()).0).subscribe(),
             due: Instant::now(),
@@ -40,7 +46,7 @@ impl Signal {
     }
 }
 
-pub(crate) struct Clock {
+pub struct Clock {
     changes: watch::Receiver<()>,
     due: Instant,
     offline: Duration,
@@ -49,27 +55,27 @@ pub(crate) struct Clock {
 
 impl Clock {
     // A busy batch already covers all arrivals at its next scheduled check.
-    pub(crate) fn fixed_tick(&mut self, at: Instant) {
+    pub fn fixed_tick(&mut self, at: Instant) {
         self.earliest = at;
         self.due = at;
     }
 
     // Preserve a pending notice while a consumer is rate-limited.
-    pub(crate) fn not_before(&mut self, at: Instant) {
+    pub fn not_before(&mut self, at: Instant) {
         self.earliest = self.earliest.max(at);
     }
 
     // A scheduled job with a known next occurrence has no legacy queue
     // to rediscover. Changes and loss of the listener still interrupt it.
-    pub(crate) fn at(&mut self, at: Instant) {
+    pub fn at(&mut self, at: Instant) {
         self.due = at;
     }
 
-    pub(crate) fn after(&mut self, delay: Duration) {
+    pub fn after(&mut self, delay: Duration) {
         self.due = self.due.min(Instant::now() + delay);
     }
 
-    pub(crate) fn deadline(&mut self, next: Result<Option<chrono::DateTime<chrono::Utc>>, sqlx::Error>) {
+    pub fn deadline(&mut self, next: Result<Option<chrono::DateTime<chrono::Utc>>, sqlx::Error>) {
         match next {
             Ok(Some(at)) => self.after((at - chrono::Utc::now()).to_std()
                 .unwrap_or_default().max(self.offline)),
@@ -83,7 +89,7 @@ impl Clock {
 
     // Retain the short cadence while a queue may have more work, including
     // locked rows and partial pages. Reconcile quiet queues with older writers.
-    pub(crate) fn scanned(&mut self, busy: bool) {
+    pub fn scanned(&mut self, busy: bool) {
         if busy {
             self.retry();
         } else {
@@ -91,16 +97,16 @@ impl Clock {
         }
     }
 
-    pub(crate) fn idle(&mut self, poll: Duration) {
+    pub fn idle(&mut self, poll: Duration) {
         self.offline = poll;
         self.after(fallback(poll).max(poll));
     }
 
-    pub(crate) fn retry(&mut self) {
+    pub fn retry(&mut self) {
         self.after(self.offline);
     }
 
-    pub(crate) async fn tick(&mut self) {
+    pub async fn tick(&mut self) {
         // Persist the fallback deadline across select! cancellation. A
         // competing heartbeat must not postpone offline recovery forever.
         if !online() {
@@ -122,7 +128,7 @@ impl Clock {
 // Declare each consumer once so listener recovery always wakes every clock.
 macro_rules! signals {
     ($($name:ident),+ $(,)?) => {
-        $(pub(crate) static $name: Signal = Signal::new();)+
+        $(pub static $name: Signal = Signal::new();)+
         static ALL: &[&Signal] = &[$(&$name),+];
     };
 }
@@ -137,7 +143,7 @@ signals! {
     DESKTOP_MCP, BROWSER, APPROVAL, MAIL_SCHEDULE,
 }
 
-pub(crate) fn wakeup() -> Wakeup {
+pub fn wakeup() -> Wakeup {
     Wakeup::Observer(|_, event| observe(event), |_, online| {
         ONLINE.store(online, Ordering::Release);
         if !online {
@@ -181,7 +187,7 @@ fn observe(event: Option<(&str, &serde_json::Value)>) {
         Some(("multimedia.wake", _)) => &[&MULTIMEDIA],
         Some(("dream.counts_requested", _)) => &[&DREAM_COUNTS_REQUESTED],
         Some(("dream.counts_ready", _)) => &[&DREAM_COUNTS_READY],
-        Some(("document.create" | "document.update" | "document.delete" | "document.invalidate"
+        Some((DOCUMENT_CREATED | DOCUMENT_UPDATED | DOCUMENT_DELETED | DOCUMENT_INVALIDATED
             | "process_run.delete" | "voice_conversation.update" | DREAM_WAKE, _)) => &[&DREAM],
         Some(("desktop_screen.wake", _)) => &[&DESKTOP_SCREEN, &DESKTOP_MCP],
         Some(("desktop_mcp.wake", _)) => &[&DESKTOP_MCP],
@@ -220,51 +226,13 @@ fn observe(event: Option<(&str, &serde_json::Value)>) {
         Some(("goal.referrer" | "goal_settings.update", _)) => &[&GOAL, &GOAL_REFERRER],
         Some(("chat.activity" | "chat.create" | "chat.update" | "chat.wake", _)) => &[&CHAT],
         Some(("deep.wake", _)) => &[&DEEP],
-        Some(("approval.request", _)) => &[&APPROVAL],
-        Some(("approval.wake", _)) => &[&APPROVAL, &WORK, &CHAT, &DEEP],
+        Some((APPROVAL_REQUEST, _)) => &[&APPROVAL],
+        Some((APPROVAL_WAKE, _)) => &[&APPROVAL, &WORK, &CHAT, &DEEP],
         _ => return,
     };
     for signal in targets {
         signal.wake();
     }
-}
-
-/// Isolated PostgreSQL scenarios run their HTTP handlers on other tasks.
-/// Start the production LISTEN loop before exercising a Work journey. A
-/// socket client is unnecessary. The AppState shutdown token owns the loop.
-#[cfg(test)]
-pub(crate) async fn test_work_listener(state: crate::core::http::AppState) {
-    use crate::{
-        app::{inference, realtime::POLICIES, work},
-        core::websocket,
-    };
-    let ready = std::sync::Arc::new(tokio::sync::Notify::new());
-    let (_router, _io) = websocket::attach_with_wakeups(
-        axum::Router::new(),
-        state,
-        "https://example.invalid",
-        &POLICIES,
-        vec![
-            inference::worker::capacity_wakeup(),
-            inference::store::result_wakeup(),
-            work::control_wakeup(),
-            wakeup(),
-            Wakeup::Notice("test.ready", ready.clone()),
-        ],
-    );
-    tokio::time::timeout(Duration::from_secs(5), ready.notified())
-        .await
-        .expect("PostgreSQL listener did not start");
-    assert!(online());
-}
-
-/// Enable catalogue caching for the isolated test pool.
-#[cfg(test)]
-pub(crate) async fn test_catalogues(pool: &sqlx::PgPool) {
-    let Wakeup::Observer(_, connected) = crate::core::websocket::store_wakeup() else {
-        unreachable!()
-    };
-    connected(pool, true);
 }
 
 #[cfg(test)]

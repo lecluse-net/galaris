@@ -1,0 +1,2205 @@
+[
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "campaign_id": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "pagination": {}
+      },
+      "required": [
+        "mechanism",
+        "campaign_id",
+        "pagination"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_campaign_get",
+    "description": "Read a campaign and its paginated judgments.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "pagination": {},
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "mechanism",
+        "run_id",
+        "pagination"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_campaign_list",
+    "description": "List independent judgment campaigns, preserving previous judges.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "data": {},
+        "dataset_id": {
+          "type": "string"
+        },
+        "invocation_key": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        }
+      },
+      "required": [
+        "mechanism",
+        "dataset_id",
+        "data",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_case_create",
+    "description": "Create a draft case using the mechanism's defaults.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "case_id": {
+          "type": "string"
+        },
+        "invocation_key": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "revision": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "mechanism",
+        "case_id",
+        "revision",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_case_delete",
+    "description": "Case delete at the expected revision. Capture parameter conflicts return a confirmation token.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "case_id": {
+          "type": "string"
+        },
+        "invocation_key": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "revision": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "mechanism",
+        "case_id",
+        "revision",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_case_duplicate",
+    "description": "Case duplicate at the expected revision. Capture parameter conflicts return a confirmation token.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "case_id": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        }
+      },
+      "required": [
+        "mechanism",
+        "case_id"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_case_get",
+    "description": "Read a case's variable, context, reference, readiness, provenance and revision.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "data": {},
+        "dataset_id": {
+          "type": "string"
+        },
+        "invocation_key": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        }
+      },
+      "required": [
+        "mechanism",
+        "dataset_id",
+        "data",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_case_import",
+    "description": "Import a typed real source. Delegated execution inspection required. If parameters differ, inspect the error and explicitly resubmit its confirmation_token.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "dataset_id": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "pagination": {}
+      },
+      "required": [
+        "mechanism",
+        "dataset_id",
+        "pagination"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_case_list",
+    "description": "List cases with server pagination.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "case_id": {
+          "type": "string"
+        },
+        "confirmation_token": {},
+        "invocation_key": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "revision": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "mechanism",
+        "case_id",
+        "revision",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_case_restore_source",
+    "description": "Case restore source at the expected revision. Capture parameter conflicts return a confirmation token.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "case_id": {
+          "type": "string"
+        },
+        "data": {},
+        "invocation_key": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        }
+      },
+      "required": [
+        "mechanism",
+        "case_id",
+        "data",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_case_update",
+    "description": "Edit and validate a case at its expected revision, or explicitly mark it draft/disabled.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "case",
+            "result",
+            "run",
+            "dataset",
+            "campaign",
+            "judgment",
+            "review"
+          ]
+        },
+        "length": {
+          "type": "integer"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "resource_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "mechanism",
+        "kind",
+        "resource_id"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_content_read",
+    "description": "Read oversized Lab JSON by character pages. Check the fingerprint stays identical across pages.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "dataset_id": {
+          "type": "string"
+        },
+        "invocation_key": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "mechanism",
+        "dataset_id",
+        "revision",
+        "name",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_dataset_clone",
+    "description": "Copy an experiment and its cases atomically, preserving provenance for controlled comparison.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "data": {},
+        "invocation_key": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        }
+      },
+      "required": [
+        "mechanism",
+        "data",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_dataset_create",
+    "description": "Create a Lab dataset; reuse invocation_key only to retry this exact command.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "dataset_id": {
+          "type": "string"
+        },
+        "invocation_key": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "revision": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "mechanism",
+        "dataset_id",
+        "revision",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_dataset_delete",
+    "description": "Soft-delete an experiment at its expected revision; active benchmarks must finish first.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "data": {},
+        "invocation_key": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        }
+      },
+      "required": [
+        "mechanism",
+        "data",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_dataset_generate",
+    "description": "Generate a synthetic draft dataset asynchronously. Returns an operation_id; inspect lab_operation_get.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "dataset_id": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        }
+      },
+      "required": [
+        "mechanism",
+        "dataset_id"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_dataset_get",
+    "description": "Read a dataset, its revision, configuration and coverage.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "pagination": {}
+      },
+      "required": [
+        "mechanism",
+        "pagination"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_dataset_list",
+    "description": "List datasets with stable server pagination.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "data": {},
+        "dataset_id": {
+          "type": "string"
+        },
+        "invocation_key": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        }
+      },
+      "required": [
+        "mechanism",
+        "dataset_id",
+        "data",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_dataset_update",
+    "description": "Update selected dataset fields with the last read revision. Omitted fields are preserved.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "case_id": {
+          "type": "string"
+        },
+        "data": {},
+        "invocation_key": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "revision": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "mechanism",
+        "case_id",
+        "revision",
+        "data",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_expected_generate",
+    "description": "Propose a case reference asynchronously; it is not automatically accepted as truth.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        }
+      },
+      "required": [
+        "mechanism"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_get",
+    "description": "Read one Lab's executable input/configuration/output contracts and scoring rubric before editing cases.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "data": {},
+        "dataset_id": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        }
+      },
+      "required": [
+        "mechanism",
+        "dataset_id",
+        "data"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_input_preview",
+    "description": "Preview the exact resolved input and prompts without inference.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {}
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_list",
+    "description": "Discover every Lab mechanism and whether real-source inspection is authorized.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        }
+      },
+      "required": [
+        "mechanism"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_models",
+    "description": "List compatible configured candidate and judge models, without provider credentials.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "operation_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation_id"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_operation_cancel",
+    "description": "Cancel a queued operation or request cancellation of in-flight work; never assume the provider stopped.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "length": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "operation_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation_id"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_operation_get",
+    "description": "Read an asynchronous Lab operation and its complete durable result by character pages.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "campaign_id": {
+          "type": "string"
+        },
+        "invocation_key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "campaign_id",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_process_campaign_cancel",
+    "description": "Cancel an owned process campaign and request cancellation of its admitted real runs.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "campaign_id": {
+          "type": "string"
+        },
+        "page": {
+          "type": "integer"
+        },
+        "page_size": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "campaign_id"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_process_campaign_get",
+    "description": "Inspect owned process campaign cases and their actual run, Dataset, duration, cost and optional exact-check evidence.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "dataset_document_id": {},
+        "dataset_id": {},
+        "invocation_key": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "live",
+            "simulation"
+          ]
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "title",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_process_campaign_start",
+    "description": "Benchmark the current Process version using a synthetic Dataset. Each case uses the version current when it starts. Simulation consumes synthetic responses without dispatching effects. Live mode executes real effects.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "cases": {
+          "type": "array"
+        },
+        "invocation_key": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "cases",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_process_dataset_create",
+    "description": "Create a private Dataset of entirely synthetic process inputs and optional exact expected outputs.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "instructions": {
+          "type": "string"
+        },
+        "invocation_key": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "title",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_process_dataset_generate",
+    "description": "Generate synthetic inputs for the current process input contract using the configured Lab model. No external mocks.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        }
+      },
+      "required": [
+        "mechanism"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_prompt_defaults",
+    "description": "Inspect effective Lab prompt and parameter defaults without creating a dataset.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "campaign_id": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "result_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "mechanism",
+        "campaign_id",
+        "result_id"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_review_get",
+    "description": "Read a candidate and frozen rubric for independent agent assessment; automatic judgment stays hidden until this agent submits.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "campaign_id": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "pagination": {}
+      },
+      "required": [
+        "mechanism",
+        "campaign_id",
+        "pagination"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_review_list",
+    "description": "List attributed agent assessments alongside distinctly labeled human reviews.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "data": {},
+        "invocation_key": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        }
+      },
+      "required": [
+        "mechanism",
+        "data",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_review_submit",
+    "description": "Submit an immutable attributed agent assessment. Never writes a human review or changes the automatic score.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "data": {},
+        "invocation_key": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "mechanism",
+        "run_id",
+        "data",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_run_analyze",
+    "description": "Analyze a terminal benchmark asynchronously; analysis cost is separate from its run budget.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "invocation_key": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "mechanism",
+        "run_id",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_run_cancel",
+    "description": "Request benchmark cancellation; in-flight inference may still finish.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "axis": {
+          "type": "string",
+          "enum": [
+            "model",
+            "prompt",
+            "parameters"
+          ]
+        },
+        "dimension": {},
+        "focus": {
+          "type": "string",
+          "enum": [
+            "all",
+            "critical",
+            "verdict",
+            "dimension"
+          ]
+        },
+        "left_run_id": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "pagination": {},
+        "right_run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "mechanism",
+        "left_run_id",
+        "right_run_id",
+        "axis",
+        "pagination"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_run_compare",
+    "description": "Compare frozen experiments and per-case results; explicitly report incomparable corpus/context/judge changes.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "expected_status": {
+          "type": "string"
+        },
+        "invocation_key": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "mechanism",
+        "run_id",
+        "invocation_key",
+        "expected_status"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_run_delete",
+    "description": "Delete a terminal benchmark only after checking its observed status.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "mechanism",
+        "run_id"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_run_get",
+    "description": "Inspect run status, two-pass progress, costs, configuration and errors. Results are paginated separately.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "dataset_id": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "pagination": {}
+      },
+      "required": [
+        "mechanism",
+        "dataset_id",
+        "pagination"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_run_list",
+    "description": "List benchmark runs.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "data": {},
+        "invocation_key": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "mechanism",
+        "run_id",
+        "invocation_key",
+        "data"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_run_rejudge",
+    "description": "Create a new judgment campaign over saved outputs, without rerunning candidates.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "pagination": {},
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "mechanism",
+        "run_id",
+        "pagination"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_run_results",
+    "description": "Read candidate outputs, objective checks and automatic judgments by page.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "invocation_key": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "mechanism",
+        "run_id",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_run_resume",
+    "description": "Resume a cancelled benchmark's missing publications without repeating saved results.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "data": {},
+        "dataset_id": {
+          "type": "string"
+        },
+        "invocation_key": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "revision": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "mechanism",
+        "dataset_id",
+        "revision",
+        "data",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_run_start",
+    "description": "Start a durable benchmark immediately, freezing the dataset and models. Budget is a threshold between evaluations; repetitions range 1–20.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "dispatcher",
+            "work_analysis",
+            "planner",
+            "topic_classification",
+            "memory_extraction",
+            "outcome_reflection",
+            "goal_tracking",
+            "work_executor",
+            "conversation_executor",
+            "voice_executor"
+          ]
+        },
+        "pagination": {},
+        "search": {}
+      },
+      "required": [
+        "mechanism",
+        "pagination"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_source_list",
+    "description": "Discover real capture sources. Requires delegated execution inspection in Galaris and Chat.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "pagination": {}
+      },
+      "required": [
+        "pagination"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_topic_agent_list",
+    "description": "List agents with Topic capture sources; administrative source access required.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "data": {},
+        "dataset_id": {
+          "type": "string"
+        },
+        "invocation_key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "dataset_id",
+        "data",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_topic_messages_import",
+    "description": "Capture a complete message range as a Topic case; refuses truncated ranges.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "data": {}
+      },
+      "required": [
+        "data"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_topic_messages_preview",
+    "description": "Preview a bounded real message range before capture.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "integer"
+        },
+        "pagination": {}
+      },
+      "required": [
+        "agent_id",
+        "pagination"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_topic_person_list",
+    "description": "List source interlocutors for a Topic experiment.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "invocation_key": {
+          "type": "string"
+        },
+        "work_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "work_id",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_work_add",
+    "description": "Register an existing work item for diagnosis; does not execute the work item.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "data": {},
+        "invocation_key": {
+          "type": "string"
+        },
+        "work_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "work_id",
+        "data",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_work_analyze",
+    "description": "Analyze a registered Work asynchronously using real evidence. Requires delegated execution inspection.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "pagination": {},
+        "search": {}
+      },
+      "required": [
+        "pagination"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_work_candidates",
+    "description": "Discover registered Lab WorkItems or available Work evidence, with pagination.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "pagination": {},
+        "work_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "work_id",
+        "pagination"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_work_diagnoses",
+    "description": "List immutable diagnoses for a real Work.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "pagination": {},
+        "search": {}
+      },
+      "required": [
+        "pagination"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_work_list",
+    "description": "Discover registered Lab WorkItems or available Work evidence, with pagination.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "invocation_key": {
+          "type": "string"
+        },
+        "work_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "work_id",
+        "invocation_key"
+      ]
+    },
+    "effect": null,
+    "service": "lab",
+    "name": "lab_work_remove",
+    "description": "Remove the Lab reference; retain the canonical Work and its diagnosis history.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  }
+]

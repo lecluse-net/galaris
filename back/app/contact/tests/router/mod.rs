@@ -644,7 +644,7 @@ async fn postgres_contact_http_preserves_private_scope_coordinates_and_identity_
         std::time::Duration::from_millis(150),
         next_memory_notice(&mut notices),
     ).await.is_err());
-    let policy = crate::app::realtime::POLICIES
+    let policy = crate::WEBSOCKET_POLICIES
         .events
         .iter()
         .find(|policy| policy.subject == "memory")

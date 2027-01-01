@@ -6,12 +6,61 @@ use serde_json::Value;
 use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 
-/// Composable with the Process worker's own eligibility query. A stale
-/// notice can only request a check, never prove the activity is accepted.
-pub(crate) const ACTIVITY_RUN_IDS: &str =
-    "SELECT CASE WHEN pg_input_is_valid(data->>'process_run_id','uuid')
-                 THEN (data->>'process_run_id')::uuid END
-     FROM public.work WHERE id=ANY($3::uuid[]) AND data->'native_process_activity'='true'::jsonb";
+/// Resolve a notice and the current assignment under Work's own locks.
+pub(crate) fn subscribe_process_links() {
+    use crate::app::process::capabilities::work::{
+        ACTIVITY_RUNS, ROOM_LINKS, RoomLinks, ASSIGNMENT, RESPONDENT, REMINDER,
+    };
+    ASSIGNMENT.subscribe(|(tx, work, agent)| Box::pin(async move {
+        sqlx::query_as("SELECT requester_agent_id AS launcher,source_work_id AS source,
+            data->>'process_run_id' AS run,data->>'process_node_run_id' AS node,
+            data#>'{input_request,key}' AS question, requester_user_id AS requester,
+            coalesce(data->'native_process_activity'='true',false) AS native
+            FROM public.work WHERE id=$1 AND agent_id=$2 AND status='EXEC' AND execution_result IS NULL
+              AND ai AND NOT paused AND NOT cancel_requested AND parent_id IS NULL
+              AND requester_agent_id IS NOT NULL AND data->>'process_run_id' IS NOT NULL
+              AND data->>'process_node_run_id' IS NOT NULL FOR SHARE")
+            .bind(work).bind(agent).fetch_optional(&mut **tx).await
+    })).expect("unique activity assignment responder");
+    RESPONDENT.subscribe(|(tx, work, run, node, user, pending)| Box::pin(async move {
+        // Reading an existing receipt must not wait on the running worker.
+        let select = "SELECT agent_id FROM public.work WHERE id=$1 AND requester_user_id=$2
+            AND data->'native_process_activity'='true' AND data->>'process_run_id'=$3::uuid::text
+            AND data->>'process_node_run_id'=$4::uuid::text AND deleted_at IS NULL AND NOT cancel_requested";
+        if let Some(question) = pending {
+            let sql = format!("{select} AND data#>'{{input_request,key}}'=to_jsonb($5::uuid) FOR UPDATE");
+            sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str())).bind(work).bind(user).bind(run).bind(node)
+                .bind(question).fetch_optional(&mut **tx).await
+        } else {
+            sqlx::query_scalar(select).bind(work).bind(user).bind(run).bind(node).fetch_optional(&mut **tx).await
+        }
+    })).expect("unique activity respondent responder");
+    REMINDER.subscribe(|(tx, work, question, agent, user)| Box::pin(async move {
+        Ok(sqlx::query("SELECT id FROM public.work WHERE id=$1 AND agent_id=$3 AND requester_user_id=$4
+            AND data#>'{input_request,key}'=to_jsonb($2::uuid) AND data->'native_process_activity'='true'
+            AND status='DISPATCH' AND paused AND NOT cancel_requested AND deleted_at IS NULL FOR SHARE")
+            .bind(work).bind(question).bind(agent).bind(user).fetch_optional(&mut **tx).await?.is_some())
+    })).expect("unique activity reminder responder");
+    crate::app::process::capabilities::WAITING_WORK.subscribe(|(db, ids, answered)| Box::pin(async move {
+        sqlx::query_scalar("SELECT id FROM public.work WHERE id=ANY($1) AND deleted_at IS NULL
+            AND status NOT IN ('SUCCESS','ERROR') AND (status<>'DISPATCH' OR id<>ALL($2))")
+            .bind(ids).bind(answered).fetch_all(db).await
+    })).expect("unique pending activity responder");
+    ACTIVITY_RUNS.subscribe(|(pool, ids)| Box::pin(async move {
+        sqlx::query_scalar(
+            "SELECT (data->>'process_run_id')::uuid FROM public.work
+             WHERE id=ANY($1::uuid[]) AND data->'native_process_activity'='true'::jsonb
+               AND pg_input_is_valid(data->>'process_run_id','uuid')"
+        ).bind(ids).fetch_all(pool).await
+    })).expect("unique activity run responder");
+    ROOM_LINKS.subscribe(|(db, room, anchor)| Box::pin(async move {
+        let sql = format!("{} SELECT ARRAY(SELECT id FROM rounds), ARRAY(SELECT id FROM tree)",
+            super::room_tree_sql());
+        let (rounds, works) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(room).bind(anchor).fetch_one(db).await?;
+        Ok(RoomLinks { rounds, works })
+    })).expect("unique room links responder");
+}
 
 /// The caller owns the Process node. The same assignment, requester and
 /// attempt must remain valid while that node consumes the Work result.

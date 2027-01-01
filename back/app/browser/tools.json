@@ -1,0 +1,377 @@
+[
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "output": {
+          "type": "string",
+          "enum": [
+            "default",
+            "content",
+            "screenshot"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ]
+    },
+    "effect": null,
+    "service": "browser",
+    "name": "browser_back",
+    "description": "Navigate the browser session back one history entry.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "output": {
+          "type": "string",
+          "enum": [
+            "default",
+            "content",
+            "screenshot"
+          ]
+        },
+        "ref": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "ref"
+      ]
+    },
+    "effect": null,
+    "service": "browser",
+    "name": "browser_click",
+    "description": "Click an element using a ref returned by browser content, for example e12.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ]
+    },
+    "effect": null,
+    "service": "browser",
+    "name": "browser_close",
+    "description": "Close a browser session and release its isolated resources.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "max_chars": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ]
+    },
+    "effect": null,
+    "service": "browser",
+    "name": "browser_content",
+    "description": "Read accessible page content and element refs. Use offset to continue a truncated page.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "output": {
+          "type": "string",
+          "enum": [
+            "default",
+            "content",
+            "screenshot"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "url"
+      ]
+    },
+    "effect": null,
+    "service": "browser",
+    "name": "browser_navigate",
+    "description": "Navigate an existing browser session to another reachable HTTP(S) URL, including local and private-network destinations when connection policy and human permissions allow them.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "output": {
+          "type": "string",
+          "enum": [
+            "default",
+            "content",
+            "screenshot"
+          ]
+        },
+        "url": {
+          "type": "string"
+        },
+        "viewport_height": {},
+        "viewport_width": {}
+      },
+      "required": [
+        "url"
+      ]
+    },
+    "effect": null,
+    "service": "browser",
+    "name": "browser_open",
+    "description": "Open any reachable HTTP(S) page, including local and private-network URLs, in a new isolated session. Returns the accessible page content by default, including stable element refs such as e12. Optional viewport dimensions in CSS pixels select a responsive desktop or mobile layout. Connection policy applies to every network request: local access is blocked by default. network_issues reports blocked requests and pending remembered human permissions. local_network_blocked is a configuration rejection, with no permission request created. When permission_required is reported, wait for the human decision before retrying; never repeatedly submit a form or automatically replay an uncertain write.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "output": {
+          "type": "string",
+          "enum": [
+            "default",
+            "content",
+            "screenshot"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "key"
+      ]
+    },
+    "effect": null,
+    "service": "browser",
+    "name": "browser_press",
+    "description": "Press a keyboard key or shortcut in the active page, such as Enter or Control+L.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "image_format": {
+          "type": "string",
+          "enum": [
+            "jpeg",
+            "png"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "viewport_height": {},
+        "viewport_width": {}
+      },
+      "required": [
+        "session_id"
+      ]
+    },
+    "effect": null,
+    "service": "browser",
+    "name": "browser_screenshot",
+    "description": "Capture the current page of an existing browser session; this tool does not open a URL. Reliable sequence: call browser_open with output='content', keep its exact session_id, navigate or interact in that same work, then use browser_content to verify the final URL and visible state before calling this tool. Pass that unchanged session_id promptly, because idle sessions expire. If session_not_found is returned, open the page again and use the new session_id instead of retrying the stale one. The capture waits for the document, loads lazy content, and returns the complete page in bounded vertical image parts. Use 1440x900 for desktop or 390x844 for mobile; viewport height does not crop the full page. Prefer jpeg for ordinary pages and png when exact UI text or fine details matter. Captured image blocks are returned independently of local file storage. Each manifest part has path=null unless it was additionally saved under the local file scheme of an attached console.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "delta_y": {
+          "type": "integer"
+        },
+        "output": {
+          "type": "string",
+          "enum": [
+            "default",
+            "content",
+            "screenshot"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "delta_y"
+      ]
+    },
+    "effect": null,
+    "service": "browser",
+    "name": "browser_scroll",
+    "description": "Scroll the page vertically by a signed pixel amount.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "output": {
+          "type": "string",
+          "enum": [
+            "default",
+            "content",
+            "screenshot"
+          ]
+        },
+        "ref": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "submit": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "ref",
+        "text"
+      ]
+    },
+    "effect": null,
+    "service": "browser",
+    "name": "browser_type",
+    "description": "Replace the value of a referenced input and optionally submit it.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ]
+    },
+    "effect": null,
+    "service": "browser",
+    "name": "search_web",
+    "description": "Search the web through the local SearXNG engine.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  }
+]

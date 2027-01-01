@@ -52,3 +52,6 @@ pub(crate) mod ssh {
         read_exact_text, set_timeout, transport_error, with_session,
     };
 }
+
+pub(crate) mod tools;
+pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");

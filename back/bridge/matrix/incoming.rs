@@ -3,7 +3,7 @@
 use super::directory;
 use crate::{
     app::{
-        conversation::external_text_admission::{Admission, admit_observed_text},
+        messenger::response::{Admission, request_external},
         messenger::{
             external_ingress::{IngressError, Scope, input, matrix as journal, push},
             remote::{Account, json_response, response_json},
@@ -370,7 +370,7 @@ async fn listen(state: &AppState, scope: Scope, account: Arc<Account>) -> Result
                     continue;
                 }
                 if matches!(
-                    Box::pin(admit_observed_text(&mut db, scope, id)).await?,
+                    Box::pin(request_external(&mut db, scope, id)).await?,
                     Admission::Unavailable
                 ) {
                     let live = input::lock_input(&mut db, scope, id).await?;

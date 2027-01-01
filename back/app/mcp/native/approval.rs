@@ -795,7 +795,7 @@ async fn still_requires_approval(
 ) -> Result<bool, InferenceError> {
     let (agent, service, connection) = (action.agent_id, action.service_id, action.connection_id);
     let name = action.capability_name.as_str();
-    if let Some(op)=caps::mail::Read::ALL.into_iter().find(|op|name==op.tool().name){
+    if let Some(op)=mail_tools::Read::ALL.into_iter().find(|op|name==op.tool().name){
         let current=caps::policy(tx,service,connection,op.tool().capability()).await;
         return match current{
             Ok(rule)=>Ok(rule.effective_state==crate::app::connection::capabilities::State::Ask),

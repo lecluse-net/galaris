@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 pub(super) mod projection;
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/signal_starts/mod.rs"]
 pub(super) mod tests;
 
@@ -31,7 +31,7 @@ struct Delivery {
     emission_index: i32,
 }
 
-pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
+pub async fn serve(pool: PgPool, shutdown: CancellationToken) {
     let mut timer = crate::app::signals::DELIVERY.clock(Duration::from_secs(1));
     let mut cursor = None;
     loop {
@@ -154,15 +154,16 @@ async fn definition(
     if !manages_agent(&mut tx, agent, user, global).await? {
         return Ok(None);
     }
-    let sql=format!("{PRINCIPALS} SELECT d.engine_process_id AS workflow,d.label,d.bpmn_xml AS xml,d.revision,s.code AS engine
-         FROM public.process_definitions d JOIN public.services s ON s.id=d.service_id {SHARE_CONFIG}
-         WHERE d.id=$1 AND d.code IS NOT NULL AND d.deleted_at IS NULL AND NOT d.archived AND {NATIVE_ACL} FOR SHARE OF d,s");
+    let engines = crate::app::process::capabilities::engines::catalogue(&mut tx, true).await?;
+    let sql=format!("{PRINCIPALS} SELECT d.engine_process_id AS workflow,d.label,d.bpmn_xml AS xml,d.revision,$6::jsonb->d.service_id::text->>'code' AS engine
+         FROM public.process_definitions d  {SHARE_CONFIG}
+         WHERE $6::jsonb ? d.service_id::text AND d.id=$1 AND d.code IS NOT NULL AND d.deleted_at IS NULL AND NOT d.archived AND {NATIVE_ACL} FOR SHARE OF d");
     let row = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(target)
         .bind(user)
         .bind(global)
         .bind(None::<i32>)
-        .bind(admin)
+        .bind(admin).bind(engines)
         .fetch_optional(&mut *tx)
         .await?;
     tx.commit().await?;

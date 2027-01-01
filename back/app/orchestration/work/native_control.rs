@@ -552,7 +552,9 @@ pub(super) async fn cancel_in(
                AND t.parent_id IS NULL AND t.goal_id IS NULL AND t.messenger_connection_id IS NULL)
               OR (t.status IN ('CREATE','EXEC') AND EXISTS (
                  SELECT FROM public.work_attempts p WHERE p.work_id=t.id AND p.worker_id=$4
-                   AND p.lease_token=t.lease_token AND p.status='CLAIMED' AND p.finished_at IS NULL
+                   AND (p.lease_token=t.lease_token OR (t.lease_token IS NULL AND p.attempt_number=t.attempt_count
+                       AND t.data->'parked_question'=p.data->'pending_question'))
+                   AND p.status='CLAIMED' AND p.finished_at IS NULL
                    AND (t.status='EXEC' OR
                         (p.phase='CREATE' AND jsonb_typeof(p.data#>'{{native_text,dispatch}}')='object'))
               ))
@@ -886,6 +888,14 @@ async fn cancel_question(
     work: Uuid,
     message:&str,
 ) -> Result<(), sqlx::Error> {
+    #[cfg(test)]
+    crate::subscribe_response_events();
+    if let Some((inference, question)) = crate::app::work::questions::cancel(tx,work,message).await? {
+        crate::app::inference::store::stop_question(tx,work,inference,question).await
+            .map_err(|_| sqlx::Error::Protocol("Failed to stop parked question".into()))?;
+    }
+    crate::app::messenger::questions::CANCEL.emit((&mut *tx,work)).await
+        .map_err(|_|sqlx::Error::Protocol("Missing question cancellation responder".into()))??;
  if let Some(id)=sqlx::query_scalar::<_,String>("SELECT data#>>'{input_request,key}' FROM public.work WHERE id=$1
     AND (data->'native_process_activity'='true' OR (goal_id IS NOT NULL AND data ? 'native_goal_admission'))
     AND data#>>'{input_request,status}'='pending'")

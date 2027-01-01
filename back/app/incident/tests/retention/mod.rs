@@ -4,7 +4,7 @@ use sqlx::{postgres::PgPoolOptions, types::Json};
 use uuid::Uuid;
 
 use super::*;
-use crate::app::incident::{FailureEvent, record};
+use super::super::{FailureEvent, record};
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL after DbAdmin"]

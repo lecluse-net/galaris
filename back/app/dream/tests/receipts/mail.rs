@@ -2,7 +2,7 @@
 //! Only the provider's header and body responses are synthetic.
 use super::*;
 use crate::{
-    app::services::native_capabilities::mail::Read,
+    app::messenger::mail_tools::Read,
     bridge::mail::agent::{Plan, fixture},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};

@@ -947,3 +947,32 @@ fn interrupted_stream_keeps_visible_partial_output_in_the_receipt() {
     assert_eq!(receipt.result.messages[0].stream_complete, Some(false));
     assert!(!receipt.is_terminal());
 }
+
+#[tokio::test]
+async fn work_gateway_diagnostics_isolate_concurrent_denials_and_preserve_responses() {
+    use axum::{http::StatusCode, response::IntoResponse};
+    use gateway::{WorkDiagnostic, authenticated, diagnose, stage};
+
+    let id = Uuid::new_v4();
+    let denied = async {
+        authenticated(Scope::Work(id));
+        stage("tool_history_format");
+        tokio::task::yield_now().await;
+        (StatusCode::FORBIDDEN, "Synthetic private detail").into_response()
+    };
+    let mut reports = Vec::new();
+    let mut early = Vec::new();
+    let (response, _) = tokio::join!(
+        diagnose(denied, |report| reports.push(report)),
+        diagnose(async { StatusCode::FORBIDDEN.into_response() }, |report| early.push(report)),
+    );
+    assert_eq!(reports, [WorkDiagnostic { work: Some(id), stage: "tool_history_format" }]);
+    assert_eq!(early, [WorkDiagnostic { work: None, stage: "authentication" }]);
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(&bytes[..], b"Synthetic private detail");
+    for status in [StatusCode::OK, StatusCode::BAD_REQUEST, StatusCode::TOO_MANY_REQUESTS] {
+        let response = diagnose(async { status.into_response() }, |_| panic!("Unexpected denial")).await;
+        assert_eq!(response.status(), status);
+    }
+}

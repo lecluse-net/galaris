@@ -5,6 +5,7 @@ use serde_json::json;
 #[ignore = "requires disposable PostgreSQL"]
 async fn postgres_process_imports_leave_room_for_other_runs_and_stop_on_cancel()
 -> Result<(), Box<dyn std::error::Error>> {
+    crate::subscribe_process_events();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
     assert_eq!(sqlx::query_scalar::<_, String>("SELECT current_database()")
         .fetch_one(&pool).await?, "rust_test");

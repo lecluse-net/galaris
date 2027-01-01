@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::{
-    conversation::external_text_admission::{Admission, admit_observed_text},
+    messenger::response::{Admission, request_external},
     messenger::external_ingress::{self, ObservedText, RoomKind, Scope, matrix, push},
 };
 use axum::{
@@ -391,7 +391,7 @@ pub(super) async fn setup(
         .await?;
     }
     assert!(matches!(
-        admit_observed_text(&mut tx, scope, source).await?,
+        request_external(&mut tx, scope, source).await?,
         Admission::Frozen { .. }
     ));
     tx.commit().await?;
@@ -512,7 +512,7 @@ pub(super) async fn reply(
             .message
             .unwrap();
         assert_ne!(
-            admit_observed_text(&mut foreign, scope, other).await?,
+            request_external(&mut foreign, scope, other).await?,
             Admission::GoalReply
         );
         foreign.rollback().await?;
@@ -524,7 +524,7 @@ pub(super) async fn reply(
             .execute(&mut *revoked)
             .await?;
         assert!(matches!(
-            admit_observed_text(&mut revoked, scope, message).await,
+            request_external(&mut revoked, scope, message).await,
             Err(external_ingress::IngressError::Revoked)
         ));
         revoked.rollback().await?;
@@ -541,7 +541,7 @@ pub(super) async fn reply(
     let message = record(&mut tx, scope, true).await?;
     for _ in 0..2 {
         assert_eq!(
-            admit_observed_text(&mut tx, scope, message).await?,
+            request_external(&mut tx, scope, message).await?,
             Admission::GoalReply
         );
     }
@@ -957,7 +957,7 @@ pub(super) async fn late_reply(pool: &PgPool, scope: Scope) -> Result<(), Error>
         .message
         .unwrap();
     assert_eq!(
-        admit_observed_text(&mut tx, scope, message).await?,
+        request_external(&mut tx, scope, message).await?,
         Admission::GoalReply
     );
     assert!(

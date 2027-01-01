@@ -1,4 +1,5 @@
 pub(crate) mod mail;
+pub(crate) mod mail_tools;
 use crate::modules::Module;
 use serde_json::json;
 use sqlx::{Postgres, Transaction};
@@ -46,6 +47,8 @@ pub(crate) mod native_room_list;
 pub(crate) mod unread;
 mod privileges;
 pub(crate) mod requests;
+pub(crate) mod response;
+pub(crate) mod questions;
 pub(crate) mod remote;
 mod router;
 pub(crate) use router::routes;
@@ -53,8 +56,8 @@ mod diagnostics;
 pub(crate) use diagnostics::test_saved_connection;
 mod directory;
 pub(crate) use directory::{
-    DirectoryUser, active_messenger_route, active_messenger_routes, human_directory_users,
-    lock_human_binding, search_agent_users,
+    active_messenger_route, active_messenger_routes, subscribe_to_process,
+    lock_human_binding,
 };
 pub(crate) mod setup_status;
 mod topics;
@@ -205,3 +208,5 @@ pub(crate) fn webhook_routes() -> axum::Router<crate::core::http::AppState> {
         .route("/api/whatsapp/webhook/{service_id}", whatsapp::service_webhook())
         .route("/ws/onebot/{platform}/{user_id}", one_bot::reverse_socket())
 }
+
+pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");

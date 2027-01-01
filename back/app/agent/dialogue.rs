@@ -16,7 +16,7 @@ const UNRESTRICTED_DIALOGUE_GRANT: &str = "FROM public.assignments assignment
       AND privilege.code = 'AGENT_MANAGE_ALL'";
 
 /// A historical read checks the same contact authority in its read snapshot.
-pub(crate) async fn human_dialogue_allowed(
+pub async fn human_dialogue_allowed(
     db: &mut Transaction<'_, Postgres>,
     agent_id: i32,
     user_id: i32,
@@ -55,7 +55,7 @@ pub(crate) async fn human_dialogue_allowed(
 
 /// Hold the identity and the grant actually used until the caller commits its
 /// admission. All assigned roles apply to background contact checks.
-pub(crate) async fn lock_human_dialogue(
+pub async fn lock_human_dialogue(
     transaction: &mut Transaction<'_, Postgres>,
     agent_id: i32,
     user_id: i32,
@@ -65,7 +65,7 @@ pub(crate) async fn lock_human_dialogue(
 
 /// A request acting under a selected role can use a global dialogue grant
 /// only from that role. Team and management authority still belong to the user.
-pub(crate) async fn lock_human_dialogue_for_role(
+pub async fn lock_human_dialogue_for_role(
     transaction: &mut Transaction<'_, Postgres>,
     agent_id: i32,
     user_id: i32,
@@ -82,7 +82,7 @@ pub(crate) async fn lock_human_dialogue_for_role(
 
 /// Push delivery needs a single role granting both Chat and unrestricted
 /// dialogue. Never combine unrelated role assignments to establish it.
-pub(crate) async fn lock_role_contact(
+pub async fn lock_role_contact(
     transaction: &mut Transaction<'_, Postgres>,
     agent_id: i32,
     user_id: i32,
@@ -93,7 +93,7 @@ pub(crate) async fn lock_role_contact(
 
 /// Recovery must keep the original preference order. Ownership or a team
 /// grant admits the first candidate even if a later role grants global access.
-pub(crate) async fn lock_contact_role(
+pub async fn lock_contact_role(
     transaction: &mut Transaction<'_, Postgres>,
     agent_id: i32,
     user_id: i32,
@@ -240,7 +240,7 @@ pub(super) async fn routing_candidates(
 }
 
 /// Read candidates together from the same authorized catalogue transaction.
-pub(crate) async fn human_dialogue_scope(
+pub async fn human_dialogue_scope(
     transaction: &mut Transaction<'_, Postgres>,
     user_id: i32,
     role_id: Option<i32>,
@@ -256,7 +256,7 @@ pub(crate) async fn human_dialogue_scope(
 
 /// Intersect the live dialogue scope with an already selected room page,
 /// author list or set of readers without sending the whole directory back.
-pub(crate) async fn human_dialogue_subset(
+pub async fn human_dialogue_subset(
     transaction: &mut Transaction<'_, Postgres>,
     user_id: i32,
     role_id: Option<i32>,

@@ -6,23 +6,23 @@ use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 
 #[derive(FromRow)]
-pub(crate) struct MemoryDefinition {
-    pub(crate) owner: Option<i32>,
-    pub(crate) label: String,
-    pub(crate) description: Option<String>,
+pub struct MemoryDefinition {
+    pub owner: Option<i32>,
+    pub label: String,
+    pub description: Option<String>,
 }
 
 #[derive(FromRow)]
-pub(crate) struct MemoryRun {
-    pub(crate) process_id: i32,
-    pub(crate) launcher_agent_id: i32,
-    pub(crate) label: Option<String>,
-    pub(crate) output: Value,
+pub struct MemoryRun {
+    pub process_id: i32,
+    pub launcher_agent_id: i32,
+    pub label: Option<String>,
+    pub output: Value,
 }
 
 // Hold the source lock through Dream's projection transaction. A reassignment
 // or deletion must not race publication of an obsolete private memory.
-pub(crate) async fn memory_definition(
+pub async fn memory_definition(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<MemoryDefinition>, sqlx::Error> {
@@ -35,7 +35,7 @@ pub(crate) async fn memory_definition(
     .await
 }
 
-pub(crate) async fn memory_run(
+pub async fn memory_run(
     db: &mut PgConnection,
     id: Uuid,
 ) -> Result<Option<MemoryRun>, sqlx::Error> {
@@ -50,14 +50,14 @@ pub(crate) async fn memory_run(
 }
 
 /// Keep every successful source that still exists for this owner.
-pub(crate) const AVAILABLE_SUCCESSES: &str =
+pub const AVAILABLE_SUCCESSES: &str =
     "SELECT 'process_run:'||id::text AS reference FROM public.process_runs
      WHERE launcher_agent_id=$1 AND process_id=$2 AND status='success' AND deleted_at IS NULL";
 
 const OMITTED: &str = "[sensitive output omitted]";
 
 /// Redact structured fields, then redact credentials embedded in free text.
-pub(crate) fn memory_output(value: &Value) -> String {
+pub fn memory_output(value: &Value) -> String {
     let Ok(mut cleaned) = sanitize(value.clone(), false) else {
         return OMITTED.into();
     };

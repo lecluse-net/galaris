@@ -178,7 +178,7 @@ pub(super) async fn reply_names(
         Ok(Target::Attachment(id, file)) if id == run => Some(file),
         _ => None,
     }).collect();
-    attachments::reply_names(tx, run, agent, user, &files).await
+    attachments::reply_names(tx, run, agent, user, &files).await.map_err(Into::into)
 }
 
 pub(super) async fn matching(
@@ -459,4 +459,9 @@ pub(crate) async fn read_with_references(
         nav::Operation::Info => open(tx, agent, &uri, None, None, references).await,
         nav::Operation::List { limit, cursor } => listing(tx, agent, &uri, limit, &cursor).await,
     }
+}
+
+pub(crate) fn agent_attachment_sql() -> String {
+    include_str!("process_attachment.sql")
+        .replace("/* local delegation */", crate::app::services::process_administration_sql())
 }

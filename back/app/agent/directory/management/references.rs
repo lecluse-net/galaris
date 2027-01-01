@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Change {
+pub enum Change {
     GroupCreate,
     GroupDelete,
     GroupUpdate,
@@ -18,25 +18,25 @@ pub(crate) enum Change {
 }
 
 impl Change {
-    pub(crate) const fn group(self) -> bool {
+    pub const fn group(self) -> bool {
         matches!(
             self,
             Self::GroupCreate | Self::GroupDelete | Self::GroupUpdate
         )
     }
-    pub(crate) const fn creation(self) -> bool {
+    pub const fn creation(self) -> bool {
         matches!(
             self,
             Self::GroupCreate | Self::TitleCreate | Self::AgentCreate
         )
     }
-    pub(crate) const fn deletion(self) -> bool {
+    pub const fn deletion(self) -> bool {
         matches!(
             self,
             Self::GroupDelete | Self::TitleDelete | Self::Archive
         )
     }
-    pub(crate) const fn key(self) -> &'static str {
+    pub const fn key(self) -> &'static str {
         if matches!(
             self,
             Self::TeamSet
@@ -55,7 +55,7 @@ impl Change {
     }
 }
 
-pub(crate) fn reference_target(
+pub fn reference_target(
     change: Change,
     arguments: &Value,
 ) -> Result<Option<i32>, DirectoryError> {
@@ -130,7 +130,7 @@ fn positive_id(arguments: &Value, key: &str) -> Result<i32, DirectoryError> {
 impl Scope {
     /// Bind the human decision to the exact row. Check indirect changes to
     /// the caller again even if the decision was already recorded.
-    pub(crate) async fn reference_state(
+    pub async fn reference_state(
         &self,
         tx: &mut Tx<'_>,
         op: Change,
@@ -278,7 +278,7 @@ impl Scope {
             .map_err(|_| DirectoryError::Storage)?
             .ok_or(DirectoryError::Forbidden)
     }
-    pub(crate) async fn persist_reference(
+    pub async fn persist_reference(
         &self,
         tx: &mut Tx<'_>,
         op: Change,
@@ -395,7 +395,7 @@ impl Scope {
             }
         })
     }
-    pub(crate) async fn verify_reference(
+    pub async fn verify_reference(
         &self,
         tx: &mut Tx<'_>,
         op: Change,

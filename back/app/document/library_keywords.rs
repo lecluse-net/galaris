@@ -235,6 +235,6 @@ async fn replace_in(
     .await?;
     ids.sort_unstable();
     let notices = ids.iter().map(|id| serde_json::json!({"id":id,"node_kind":"document"})).collect();
-    websocket::notify_many(tx, "document.update", None, notices).await?;
+    websocket::notify_many(tx, crate::app::document::events::UPDATED, None, notices).await?;
     Ok(ids)
 }

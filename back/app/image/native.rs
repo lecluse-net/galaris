@@ -8,7 +8,34 @@ use serde_json::{Value, json};
 use url::Url;
 
 use super::dimensions::{Pixels, Selection};
-use crate::{app::llm::provider_resources, bridge};
+use crate::{app::llm::provider_resources, core::events::Reply};
+
+type Prepare = fn(Url, Input) -> Result<(Body, Option<Selection>), Error>;
+type Decode = fn(&Value) -> Result<(&str, Value), Error>;
+
+pub(crate) struct Adapters {
+    pub openai: Prepare,
+    pub openrouter: Prepare,
+    pub gemini: Prepare,
+    pub mammouth: Prepare,
+    pub huggingface: Prepare,
+    pub fireworks: Prepare,
+    pub gemini_reply: Decode,
+    pub mammouth_reply: Decode,
+    pub sizes: &'static [super::dimensions::SizeResolver],
+    pub advertised_size: for<'a> fn(
+        &'a reqwest::Client, &'a Url, &'a str, Pixels, &'a mut Value,
+    ) -> Reply<'a, ()>,
+    pub resolution_rejected: fn(&[u8]) -> bool,
+}
+
+pub(crate) static ADAPTERS: std::sync::OnceLock<Adapters> = std::sync::OnceLock::new();
+
+pub(super) fn adapters() -> &'static Adapters {
+    #[cfg(test)]
+    crate::bind_domain_adapters();
+    ADAPTERS.get().expect("Image provider bindings")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Error {
@@ -227,14 +254,16 @@ impl Driver {
         }
         let base = provider_resources::safe_endpoint(base).map_err(|_| Error::InvalidInput)?;
         let preferred = input.preferred;
-        let (body, selected) = match self {
-            Self::OpenAi => bridge::openai::native_image::prepare(base, input)?,
-            Self::OpenRouter => bridge::openrouter::native_image::prepare(base, input)?,
-            Self::Gemini => bridge::google::native_image::prepare(base, input)?,
-            Self::Mammouth => bridge::mammouth::native_image::prepare(base, input)?,
-            Self::HuggingFace => bridge::huggingface::native_image::prepare(input)?,
-            Self::Fireworks => bridge::fireworks::native_image::prepare(base, input)?,
+        let adapters = adapters();
+        let prepare = match self {
+            Self::OpenAi => adapters.openai,
+            Self::OpenRouter => adapters.openrouter,
+            Self::Gemini => adapters.gemini,
+            Self::Mammouth => adapters.mammouth,
+            Self::HuggingFace => adapters.huggingface,
+            Self::Fireworks => adapters.fireworks,
         };
+        let (body, selected) = prepare(base, input)?;
         Ok(Attempt {
             driver: self,
             body,
@@ -322,7 +351,7 @@ impl Attempt {
             && let Some(requested) = preferred
             && let Body::Json(endpoint, payload) = &mut body
         {
-            bridge::openrouter::native_image::apply_advertised_size(
+            (adapters().advertised_size)(
                 &client,
                 endpoint,
                 &credential,
@@ -364,7 +393,7 @@ impl Attempt {
             {
                 // Never return the provider error body.
                 let raw = read_response(response).await?;
-                if bridge::openrouter::native_image::resolution_rejected(&raw) {
+                if (adapters().resolution_rejected)(&raw) {
                     body.as_object_mut()
                         .ok_or(Error::InvalidInput)?
                         .remove("resolution");
@@ -394,9 +423,9 @@ impl Attempt {
         } else {
             let reply: Value = serde_json::from_slice(&raw).map_err(|_| Error::InvalidOutput)?;
             let (encoded, usage) = if driver == Driver::Gemini {
-                bridge::google::native_image::image_from_reply(&reply)?
+                (adapters().gemini_reply)(&reply)?
             } else if driver == Driver::Mammouth {
-                bridge::mammouth::native_image::image_from_reply(&reply)?
+                (adapters().mammouth_reply)(&reply)?
             } else {
                 let data = reply["data"][0]["b64_json"]
                     .as_str()

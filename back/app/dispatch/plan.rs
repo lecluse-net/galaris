@@ -1,4 +1,4 @@
-pub(crate) mod collection;
+pub mod collection;
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -25,7 +25,7 @@ const MESSAGE_DELIVERY: &[&str] = &[
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct PlanBrief {
+pub struct PlanBrief {
     pub objective: String,
     #[serde(default)]
     pub context: String,
@@ -42,7 +42,7 @@ pub(crate) struct PlanBrief {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct PlanCollection {
+pub struct PlanCollection {
     pub inventory_objective: String,
     pub inventory_tools: Vec<String>,
     pub item_objective: String,
@@ -50,7 +50,7 @@ pub(crate) struct PlanCollection {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum StepOrganization {
+pub enum StepOrganization {
     #[default]
     Direct,
     Tracked,
@@ -58,7 +58,7 @@ pub(crate) enum StepOrganization {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ArtifactPolicy {
+pub enum ArtifactPolicy {
     #[default]
     None,
     Intermediate,
@@ -67,7 +67,7 @@ pub(crate) enum ArtifactPolicy {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum DeliveryPolicy {
+pub enum DeliveryPolicy {
     #[default]
     Forbidden,
     Required,
@@ -75,14 +75,14 @@ pub(crate) enum DeliveryPolicy {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ItemWork {
+pub enum ItemWork {
     #[default]
     Substantial,
     Mechanical,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct PlanStep {
+pub struct PlanStep {
     #[serde(default)]
     pub requirement_ids: Vec<String>,
     #[serde(default)]
@@ -116,7 +116,7 @@ fn one_item() -> Option<u64> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Plan {
+pub struct Plan {
     #[serde(default)]
     pub clarification_questions: Vec<String>,
     #[serde(default, deserialize_with = "decode_brief")]
@@ -138,13 +138,13 @@ fn decode_brief<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Pla
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
-pub(crate) enum RecoveryOutcome {
+pub enum RecoveryOutcome {
     Replan,
     Fail,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Recovery {
+pub struct Recovery {
     pub outcome: RecoveryOutcome,
     #[serde(default)]
     pub rationale: String,
@@ -153,7 +153,7 @@ pub(crate) struct Recovery {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct PlanLimits {
+pub struct PlanLimits {
     pub max_depth: usize,
     pub max_leaves: usize,
     /// Distance from a planned root when planning under an existing plan.
@@ -161,7 +161,7 @@ pub(crate) struct PlanLimits {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct PlanResultRequirements {
+pub struct PlanResultRequirements {
     pub requires_file: bool,
     pub requires_delivery: bool,
     pub conversation_owns_delivery: bool,
@@ -170,7 +170,7 @@ pub(crate) struct PlanResultRequirements {
 /// Requirements and canonical targets come from the caller's frozen Work scope.
 /// A checked plan does not grant tool effects. Every effect still requires the
 /// live domain authorization for its arguments.
-pub(crate) struct PlanScope<'a> {
+pub struct PlanScope<'a> {
     pub known_requirements: &'a BTreeSet<String>,
     pub granted_targets: &'a BTreeSet<String>,
 }
@@ -240,7 +240,7 @@ impl PlanScope<'_> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PlanError {
+pub enum PlanError {
     InvalidOutput,
     RecoveryShape,
     ExcessDepth,

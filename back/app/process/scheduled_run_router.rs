@@ -26,10 +26,10 @@ use crate::core::{
 mod files;
 mod operational;
 pub(super) mod retry;
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/scheduled_run_router/mod.rs"]
 mod tests;
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 pub(super) use tests::verify;
 
 const READ: &[&str] = &["PROCESS_READ", "PROCESS_EDIT", "PROCESS_ADMIN"];
@@ -56,7 +56,7 @@ async fn decision_models(
     authorize::require_any(&state.pool, &actor, &headers, READ).await?;
     let mut db = state.pool.acquire().await?;
     Ok(Json(
-        crate::app::inference::process::decision_models(&mut db).await?,
+        super::capabilities::MODELS.emit(&mut *db).await.map_err(super::capabilities::unavailable)??,
     ))
 }
 
@@ -69,7 +69,7 @@ async fn llm_profiles(
     let mut tx = state.pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
-    let options = crate::app::inference::process::profiles(&mut tx).await?;
+    let options = super::capabilities::PROFILES.emit(&mut *tx).await.map_err(super::capabilities::unavailable)??;
     tx.commit().await?;
     Ok(Json(options))
 }
@@ -133,7 +133,7 @@ async fn context(
     // Only the run, its parent and its immediate children participate. Each
     // link needs its own ACL or a delegation covering that run's launcher.
     sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
-    let delegated = crate::app::services::process_administration_sql().replace("$1", "$4");
+    let access = crate::app::process::capabilities::visibility(db, agent).await?;
     let local = "coalesce((r.launch_snapshot->>'calendar_dispatch_runtime'='rust'
                   OR r.launch_snapshot->>'mcp_dispatch_runtime'='rust'
                   OR r.launch_snapshot->>'http_dispatch_runtime'='rust' OR r.launch_snapshot->>'event_dispatch_runtime'='rust')
@@ -143,11 +143,11 @@ async fn context(
             SELECT r.id,r.parent_run_id,
                    (d.deleted_at IS NULL AND d.code IS NOT NULL AND {NATIVE_ACL}) AS readable,
                    (d.deleted_at IS NULL AND d.code IS NOT NULL AND {NATIVE_WRITE_ACL}) AS writable,
-                   ($4 IS NOT NULL AND permission.unambiguous AND permission.delegated) AS delegated
+                   ($4 IS NOT NULL AND ($7::integer[] IS NULL OR r.launcher_agent_id=ANY($7))) AS delegated
             FROM public.process_runs r
             LEFT JOIN public.process_definitions d ON d.id=r.process_id
             {SHARE_CONFIG}
-            CROSS JOIN LATERAL ({delegated}) permission
+
             WHERE (r.id=$1 OR r.parent_run_id=$1 OR r.id=(
                 SELECT parent_run_id FROM public.process_runs WHERE id=$1
             )) AND r.deleted_at IS NULL
@@ -180,7 +180,7 @@ async fn context(
     .bind(global)
     .bind(agent)
     .bind(admin)
-    .bind(PROFILE)
+    .bind(PROFILE).bind(access.launchers)
     .fetch_optional(db)
     .await?
     .map(|run| (run, grants.any(CONTROL)))

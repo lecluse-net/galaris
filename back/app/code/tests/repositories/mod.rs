@@ -183,7 +183,7 @@ async fn postgres_code_http_room_history_and_direct_reads_recheck_access()
     let ready = Arc::new(tokio::sync::Notify::new());
     let (_router, _io) = websocket::attach_with_wakeups(
         axum::Router::new(), state.clone(), "https://example.invalid",
-        &crate::app::realtime::POLICIES,
+        &crate::WEBSOCKET_POLICIES,
         vec![signals::wakeup(), Wakeup::Notice("test.ready", ready.clone())],
     );
     tokio::time::timeout(Duration::from_secs(5), ready.notified()).await?;

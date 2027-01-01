@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{
-    app::{document::canonical_data, file_share},
+    app::process::capabilities::{canonical_data, files::INSPECT},
     core::{
         http::{ApiError, AppState, query_flag},
         user::Actor,
@@ -132,7 +132,7 @@ async fn read(
         tx.commit().await?;
         let mut current = Value::Null;
         if let (Some(mut origin), Some(input)) = (origin, input)
-            && let Ok(canonical) = canonical_data(&input)
+            && let Ok(canonical) = canonical_data(&input).await
             && origin["value_sha256"] == hex::encode(Sha256::digest(canonical.as_bytes()))
         {
             access.redact(&mut origin).await?;
@@ -155,7 +155,7 @@ impl SourceAccess<'_> {
         if let Some(result) = self.checked.get(uri) {
             return Ok(*result);
         }
-        let allowed = file_share::can_inspect_source(self.state, self.actor, self.agent, uri).await;
+        let allowed = INSPECT.emit((self.state, self.actor, self.agent, uri)).await.unwrap_or(false);
         self.checked.insert(uri.to_owned(), allowed);
         Ok(allowed)
     }
@@ -196,7 +196,7 @@ impl SourceAccess<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 pub(super) async fn verify(
     pool: &sqlx::PgPool,
     client: &reqwest::Client,

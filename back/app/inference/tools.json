@@ -1,0 +1,59 @@
+[
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "llm_call_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "llm_call_id"
+      ]
+    },
+    "effect": null,
+    "service": "galaris",
+    "name": "llm_call",
+    "description": "Return a complete LLM-call inspection as JSON text, including request and response content, reasoning, tools, usage, costs, timings, errors, and safe summaries of its related work, agent, configured LLM, and process run. Accept a full UUID or a unique prefix.",
+    "default": "disabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "date_debut": {
+          "type": "string"
+        },
+        "date_fin": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "date_debut",
+        "date_fin"
+      ]
+    },
+    "effect": null,
+    "service": "galaris",
+    "name": "llm_calls",
+    "description": "Return a JSON array containing only the IDs of the most recent LLM calls started in the inclusive datetime range. Datetimes must include a timezone offset.",
+    "default": "disabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  }
+]

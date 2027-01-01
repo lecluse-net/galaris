@@ -15,7 +15,8 @@ use crate::{
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL and exclusive n8n parameters"]
 async fn postgres_process_external_admission_serializes_replays_before_dispatch() {
-    let _settings = n8n::TEST_SETTINGS.lock().await;
+    crate::subscribe_process_events();
+    let _settings = crate::bridge::n8n::TEST_SETTINGS.lock().await;
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();
@@ -337,6 +338,11 @@ async fn postgres_process_external_admission_serializes_replays_before_dispatch(
     ).bind(Uuid::parse_str(child["run_id"].as_str().unwrap()).unwrap())
       .bind(parent).bind(attempt).bind(work).fetch_one(&pool).await.unwrap());
     let child_id = Uuid::parse_str(child["run_id"].as_str().unwrap()).unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("UPDATE public.work SET status='SUCCESS' WHERE id=$1")
+        .bind(work).execute(&mut *tx).await.unwrap();
+    assert!(external_dispatch::check_scheduled_delivery(&mut tx, child_id).await.unwrap());
+    tx.rollback().await.unwrap();
     sqlx::query(
         "UPDATE public.process_runs SET status='success',finished_at=now(),output='{}' WHERE id=$1",
     )

@@ -1,7 +1,8 @@
 //! SMB2/3 using the distribution client. Only the configured URL selects the
 //! server. A sealed descriptor, never argv or the environment, carries secrets.
 mod playback;
-use crate::app::file_share::locator::{Entry, decode};
+use crate::core::util::decode_path as decode;
+use super::Entry;
 use axum::http::StatusCode;
 use chrono::NaiveDateTime;
 use sha2::{Digest, Sha256};
@@ -19,7 +20,7 @@ const UNAVAILABLE: StatusCode = StatusCode::NOT_FOUND;
 const FAILED: StatusCode = StatusCode::BAD_GATEWAY;
 const CHANGED: StatusCode = StatusCode::CONFLICT;
 
-pub(crate) struct Client {
+pub struct Client {
     host: String,
     port: u16,
     root: String,
@@ -64,7 +65,6 @@ fn entry(
             .unwrap_or("application/octet-stream")
     };
     Entry {
-        capabilities: crate::app::file_share::locator::MUTABLE,
         path,
         directory,
         size: if directory { 0 } else { size },
@@ -236,7 +236,7 @@ impl Client {
         }
         Ok(())
     }
-    pub(crate) fn new(
+    pub fn new(
         base: &str,
         login: String,
         password: String,
@@ -405,7 +405,7 @@ impl Client {
         result.ok_or(INVALID)
     }
 
-    pub(crate) async fn browse(&self, encoded: &str, list: bool) -> Result<Vec<Entry>> {
+    pub async fn browse(&self, encoded: &str, list: bool) -> Result<Vec<Entry>> {
         let logical = path(encoded)?;
         if self.root.is_empty() && logical.is_empty() {
             let shares = self.shares().await?;
@@ -488,11 +488,11 @@ impl Client {
         Ok(result)
     }
 
-    pub(crate) async fn read(&self, encoded: &str, offset: u64, length: u64) -> Result<Vec<u8>> {
+    pub async fn read(&self, encoded: &str, offset: u64, length: u64) -> Result<Vec<u8>> {
         self.transfer(encoded, offset, length, false).await
     }
 
-    pub(crate) async fn checksum(&self, encoded: &str) -> Option<String> {
+    pub async fn checksum(&self, encoded: &str) -> Option<String> {
         let source = self.browse(encoded, false).await.ok()?.pop()?;
         if source.directory {
             return None;
@@ -504,7 +504,7 @@ impl Client {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) async fn put(
+    pub async fn put(
         &self,
         logical: &str,
         content: Vec<u8>,
@@ -555,20 +555,26 @@ impl Client {
     }
 
     #[cfg(not(target_os = "linux"))]
-    pub(crate) async fn put(&self, _: &str, _: Vec<u8>, _: Option<&str>) -> Result<Option<String>> {
+    pub async fn put(&self, _: &str, _: Vec<u8>, _: Option<&str>) -> Result<Option<String>> {
         Err(FAILED)
     }
 
-    pub(crate) async fn mutate(&self, source: &Entry, destination: Option<&str>) -> Result<()> {
-        if source.path.is_empty() || !source.path.split('/').all(segment) {
+    pub async fn mutate(
+        &self,
+        path: &str,
+        directory: bool,
+        etag: Option<&str>,
+        destination: Option<&str>,
+    ) -> Result<()> {
+        if path.is_empty() || !path.split('/').all(segment) {
             return Err(INVALID);
         }
-        let (share, remote) = self.remote(&source.path)?;
+        let (share, remote) = self.remote(path)?;
         if remote.is_empty() {
             return Err(INVALID);
         }
-        let current = self.inspect(&share, &remote, &source.path).await?;
-        if current.etag != source.etag || current.directory != source.directory {
+        let current = self.inspect(&share, &remote, path).await?;
+        if current.etag.as_deref() != etag || current.directory != directory {
             return Err(CHANGED);
         }
         let operation = if let Some(name) = destination {
@@ -580,7 +586,7 @@ impl Client {
                 |(parent, _)| format!("{parent}\\{name}"),
             );
             format!("rename \"{remote}\" \"{to}\"")
-        } else if source.directory {
+        } else if directory {
             return self.remove_tree(&share, &remote, current).await;
         } else {
             format!("del \"{remote}\"")

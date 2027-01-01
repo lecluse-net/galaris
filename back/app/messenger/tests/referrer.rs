@@ -102,6 +102,7 @@ async fn execution(
 #[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_goal_referrer_waits_reminds_and_resumes_once()
 -> Result<(), Box<dyn std::error::Error>> {
+    crate::subscribe_response_events();
     crate::core::tls::install_default();
     let pool = PgPoolOptions::new()
         .max_connections(12)

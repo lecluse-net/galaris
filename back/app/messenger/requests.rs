@@ -156,30 +156,10 @@ pub(crate) async fn request_permission(
             body.push_str(prompt);
         }
         let interaction = Uuid::new_v4();
-        if let Some(recipient) = Recipient::permission_manager(db, agent, manager).await? {
-            recipient
-                .ask_permission(db, interaction, title, &body, metadata, json!(options))
-                .await
-                .map_err(|_| unavailable())?;
-        } else {
-            // External clients (including live OneBot sockets) still belong to
-            // the Messenger supervisor. Commit one durable choice with its decision.
-            let reference = interaction.simple().to_string()[..8].to_ascii_uppercase();
-            sqlx::query(
-                "INSERT INTO public.messenger_interactions
-                 (id,reference,kind,status,agent_id,title,body,options,metadata,expires_at)
-                 VALUES ($1,$2,'remembered_permission','QUEUED',$3,$4,$5,$6,$7,NULL)",
-            )
-            .bind(interaction)
-            .bind(reference)
-            .bind(agent)
-            .bind(title)
-            .bind(body)
-            .bind(json!(options))
-            .bind(metadata)
-            .execute(&mut **db)
-            .await?;
-        }
+        let recipient = Recipient::permission_manager(db, agent, manager).await?;
+        super::questions::publish(db, super::questions::Prompt::Permission(
+            agent, recipient.as_ref(), interaction, title, &body, metadata, json!(options)
+        )).await.map_err(|_| unavailable())?;
         interaction
     };
     sqlx::query("UPDATE public.permission_decisions SET interaction_id=$2,notification_after=NULL WHERE id=$1

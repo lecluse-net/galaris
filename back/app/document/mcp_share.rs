@@ -172,7 +172,7 @@ impl Change {
         super::realtime::publish_update(tx, document)
             .await
             .map_err(storage)?;
-        websocket::notify(tx, "document.invalidate", None, json!({}))
+        websocket::notify(tx, crate::app::document::events::INVALIDATED, None, json!({}))
             .await
             .map_err(storage)?;
         let mut result = json!(

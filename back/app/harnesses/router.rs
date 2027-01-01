@@ -36,13 +36,8 @@ pub(crate) fn routes() -> Router<AppState> {
     let assignment = get(read_selection).put(set_selection).delete(reset_selection);
     let endpoint = get(read_catalogue).put(endpoints::update).delete(delete_catalogue);
     let catalogue = get(list_catalogue).post(endpoints::create);
-    let mut router = Router::new().route("/api/harnesses/catalog/probe", post(endpoints::probe));
-    // Only the standalone runtime owns Work cancellation and follow-ups.
-    router = router.route(
-        "/api/harnesses/agents/{id}/work-blockers/terminate-paused",
-        post(terminate_paused),
-    );
-    router
+    Router::new()
+        .route("/api/harnesses/catalog/probe", post(endpoints::probe))
         .route("/api/harnesses/providers", get(providers))
         .route("/api/harnesses/catalog", catalogue)
         .route("/api/harnesses/catalog/{id}", endpoint)
@@ -189,18 +184,7 @@ async fn work_blockers(
     read_blockers(&state, &actor, id, &headers).await.map(Json)
 }
 
-async fn terminate_paused(
-    State(state): State<AppState>,
-    AccountActor(actor): AccountActor,
-    Path(id): Path<i32>,
-) -> Result<Json<work::HarnessBlockers>, ApiError> {
-    let headers = account_language(&state, actor.user.language.as_deref()).await?;
-    let observed = read_blockers(&state, &actor, id, &headers).await?;
-    crate::app::orchestration::work::native_router::terminate_paused(&state, &actor, id, &observed, &headers).await?;
-    read_blockers(&state, &actor, id, &headers).await.map(Json)
-}
-
-async fn read_blockers(
+pub(crate) async fn read_blockers(
     state: &AppState,
     actor: &Actor,
     id: i32,

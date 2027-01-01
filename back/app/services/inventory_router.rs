@@ -1,5 +1,5 @@
 //! Administrative metadata for built-in MCP tools. Maintain the bundled
-//! declarations in inventory_router/definitions.json alongside the native tools.
+//! declarations alongside each service and merge them with the remaining inventory.
 //! Presence here never authorizes or registers an executable tool.
 use axum::{
     Json, Router,
@@ -57,8 +57,15 @@ struct Catalog {
     tools: Vec<Definition>,
 }
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("inventory_router/definitions.json"))
-        .expect("invalid bundled MCP inventory")
+    let mut catalog: Catalog = serde_json::from_str(include_str!("inventory_router/definitions.json"))
+        .expect("invalid bundled MCP inventory");
+    for inventory in crate::modules::TOOL_INVENTORIES {
+        let tools: Vec<Definition> = serde_json::from_str(inventory)
+            .expect("invalid service tool inventory");
+        catalog.tools.extend(tools);
+    }
+    catalog.tools.sort_by(|a, b| (&a.service, &a.name).cmp(&(&b.service, &b.name)));
+    catalog
 });
 pub(crate) fn definitions() -> &'static [Definition] {
     &CATALOG.tools

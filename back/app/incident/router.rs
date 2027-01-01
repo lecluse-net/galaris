@@ -28,7 +28,7 @@ mod tests;
 
 const READ_PRIVILEGES: &[&str] = &[ACCESS, EDIT];
 
-pub(crate) fn routes() -> Router<AppState> {
+pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/incidents", get(incidents))
         .route("/api/incidents/metrics", get(performance))

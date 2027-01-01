@@ -7,6 +7,8 @@ pub(crate) fn process_administration_sql() -> &'static str {
 }
 
 mod administration;
+pub(crate) mod process_requests;
+pub(crate) mod process_commands;
 pub(crate) mod agent_management;
 pub(crate) use administration::catalogue::{
     base_preset_codes, catalogue_preset, yaml as parse_catalogue_yaml,
@@ -53,13 +55,12 @@ mod mandatory;
 mod models;
 mod naming_migration;
 pub(crate) mod native_capabilities;
-pub(crate) mod tools;
 mod parameter_schema;
 pub(crate) use parameter_schema::file_indexing_modes;
 pub(crate) mod persisted_tool_call;
 mod privileges;
 mod protocol_catalogue;
-pub(crate) mod rest;
+pub(crate) mod rest_access;
 pub(crate) mod discovery;
 pub(crate) mod service_catalogue;
 pub(crate) mod service_detail;

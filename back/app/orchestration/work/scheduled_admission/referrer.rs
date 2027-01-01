@@ -1,5 +1,6 @@
 //! Correlate a Goal's child Work with the human input suspension.
 use super::*;
+use crate::app::inference::contracts::InferenceError;
 type Tx<'a> = Transaction<'a, Postgres>;
 pub(crate) const OWNER: &str = WORKER;
 const DENIED: InferenceError = InferenceError::Forbidden;

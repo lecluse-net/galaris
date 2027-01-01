@@ -4,7 +4,6 @@ use super::*;
 use crate::app::{
     console::{native, transport},
     inference::contracts::InferenceError,
-    services::native_capabilities::console,
 };
 use sqlx::{Postgres, Transaction};
 
@@ -15,12 +14,12 @@ pub(crate) struct Probe {
 }
 
 impl Probe {
-    pub(crate) async fn admit(
+    pub(crate) async fn from_account(
         tx: &mut Transaction<'_, Postgres>,
         key: &Encryption,
         agent: i32,
+        (service, connection): (i32, i32),
     ) -> Result<Self, InferenceError> {
-        let (service, connection) = console::status_account(tx, agent).await?;
         let account = BoundConsole::resolve(tx, connection, agent, key)
             .await
             .map_err(|error| match error {

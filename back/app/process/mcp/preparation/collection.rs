@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::{
-    file_share,
+    process::capabilities::files::INPUTS,
     process::{execution_plan::scalar_reply, run_inputs::media_matches},
 };
 
@@ -39,7 +39,7 @@ pub(super) fn checked(
     raw: Map<String, Value>,
     typed: bool,
     issues: &mut Map<String, Value>,
-) -> Result<Map<String, Value>, InferenceError> {
+) -> Result<Map<String, Value>, CapabilityError> {
     let mut result = Map::new();
     for (name, value) in raw {
         let field = fields
@@ -78,7 +78,7 @@ pub(in crate::app::process) async fn sources(
     run: Option<Uuid>,
     fields: &[Value],
     values: &Map<String, Value>,
-) -> Result<BTreeMap<String, Value>, InferenceError> {
+) -> Result<BTreeMap<String, Value>, CapabilityError> {
     resolve(tx, room, agent, user, run, references(fields, values)).await
 }
 
@@ -89,7 +89,7 @@ async fn resolve(
     user: i32,
     run: Option<Uuid>,
     mut references: BTreeSet<String>,
-) -> Result<BTreeMap<String, Value>, InferenceError> {
+) -> Result<BTreeMap<String, Value>, CapabilityError> {
     let mut result = BTreeMap::new();
     if let Some(run) = run {
         result = crate::app::process::run_inputs::attachments(tx, run, &references)
@@ -97,7 +97,7 @@ async fn resolve(
             .map_err(storage)?;
         references.retain(|uri| !result.contains_key(uri));
     }
-    result.extend(file_share::input_sources(tx, room, agent, user, references).await?);
+    result.extend(INPUTS.emit((&mut *tx, room, agent, user, references)).await.map_err(|_| CapabilityError::Storage)??);
     Ok(result)
 }
 
@@ -160,7 +160,7 @@ impl Inputs {
         tx: &mut Tx<'_>,
         decision: &Value,
         retrieved: &BTreeSet<String>,
-    ) -> Result<bool, InferenceError> {
+    ) -> Result<bool, CapabilityError> {
         let single = decision["single_launch"] == true;
         let mut assessed = checked(
             &self.fields,

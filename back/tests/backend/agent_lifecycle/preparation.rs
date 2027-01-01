@@ -113,7 +113,7 @@ async fn postgres_agent_preparation_http_limits_catalogues_and_manager_scope()
     tx.commit().await?;
 
     crate::app::agent::preparation::tests::check_title_cache(title).await?;
-    crate::app::signals::test_catalogues(&pool).await;
+    crate::signal_integration::test_catalogues(&pool).await;
 
     let state = AppState {
         pool: pool.clone(),

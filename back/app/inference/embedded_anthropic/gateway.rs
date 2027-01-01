@@ -69,6 +69,46 @@ pub(crate) fn discovery_routes() -> Router<AppState> {
         )
 }
 
+// Scoped to a single Work HTTP request, including awaits and queue retries.
+// Only server-defined stages and an authenticated Work ID may reach the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct WorkDiagnostic {
+    pub(super) work: Option<uuid::Uuid>,
+    pub(super) stage: &'static str,
+}
+
+tokio::task_local! {
+    static DIAGNOSTIC: std::cell::Cell<WorkDiagnostic>;
+}
+
+pub(super) fn stage(stage: &'static str) {
+    let _ = DIAGNOSTIC.try_with(|current| {
+        current.set(WorkDiagnostic { stage, ..current.get() });
+    });
+}
+
+pub(super) fn authenticated(scope: super::Scope) {
+    if let super::Scope::Work(id) = scope {
+        let _ = DIAGNOSTIC.try_with(|current| {
+            current.set(WorkDiagnostic { work: Some(id), stage: "work_authorization" });
+        });
+    }
+}
+
+pub(super) async fn diagnose(
+    request: impl Future<Output = Response>,
+    report: impl FnOnce(WorkDiagnostic),
+) -> Response {
+    let initial = WorkDiagnostic { work: None, stage: "authentication" };
+    DIAGNOSTIC.scope(std::cell::Cell::new(initial), async {
+        let response = request.await;
+        if response.status() == StatusCode::FORBIDDEN {
+            report(DIAGNOSTIC.with(std::cell::Cell::get));
+        }
+        response
+    }).await
+}
+
 async fn dispatch(State(state): State<AppState>, request: Request) -> Response {
     let path = request.uri().path();
     let profile = path.starts_with("/api/profile/");
@@ -76,16 +116,37 @@ async fn dispatch(State(state): State<AppState>, request: Request) -> Response {
     let count = path.ends_with("/count_tokens");
     let token = anthropic::token(request.headers()).unwrap_or_default();
     if token.starts_with(super::WORK_TOKEN) || token.starts_with(super::DEEP_TOKEN) {
-        if profile {
-            return anthropic::error(StatusCode::FORBIDDEN);
+        let work = token.starts_with(super::WORK_TOKEN);
+        let handle = async move {
+            if profile {
+                stage("profile_route");
+                return anthropic::error(StatusCode::FORBIDDEN);
+            }
+            if models_route {
+                return models.call(request, state).await;
+            }
+            if count {
+                return count_tokens.call(request, state).await;
+            }
+            messages.call(request, state).await
+        };
+        if !work {
+            return handle.await;
         }
-        if models_route {
-            return models.call(request, state).await;
-        }
-        if count {
-            return count_tokens.call(request, state).await;
-        }
-        return messages.call(request, state).await;
+        let route = if count {
+            "count_tokens"
+        } else if models_route {
+            "models"
+        } else {
+            "messages"
+        };
+        return diagnose(handle, |diagnostic| {
+            tracing::warn!(
+                route, stage = diagnostic.stage,
+                work_id = diagnostic.work.as_ref().map(tracing::field::display),
+                status = 403, "Claude Agent Work gateway denied request"
+            );
+        }).await;
     }
     anthropic::serve(state, request, profile, models_route, count).await
 }
@@ -100,6 +161,7 @@ async fn models(
         .as_deref()
         .ok_or(InferenceError::Forbidden)?;
     let origin = EmbeddedOrigin::authenticate_request(encryption, peer, &headers, None)?;
+    authenticated(origin.scope);
     let mut transaction = state.pool.begin().await.map_err(StoreError::from)?;
     origin.authorize(&mut transaction, encryption).await?;
     transaction.commit().await.map_err(StoreError::from)?;
@@ -123,12 +185,14 @@ async fn messages(
         .as_deref()
         .ok_or(InferenceError::Forbidden)?;
     let origin = EmbeddedOrigin::authenticate_request(encryption, peer, &headers, Some(&body))?;
+    authenticated(origin.scope);
 
     // Load provider configuration without retaining a domain row lock or a
     // second checkout from the SQL pool. Recheck the origin for the physical call.
     let (mut authority, mut model, removed) =
         resolve_model(&state, &origin, encryption, &mut body, false).await?;
 
+    stage("request_body");
     let (mut body, mut tools) = provider_body_for_grant(
         body,
         &model.model_name,
@@ -146,6 +210,7 @@ async fn messages(
     }
     let mut fallback = None;
     while !model.native_messages() {
+        stage("provider_translation");
         let input = translated::prepare(&body, &model, &authority)?;
         let (id, mut pending) = admit_generation(state.clone(), origin.clone(), authority.clone(), &model,
             body.clone(), tools.clone(), fallback.as_ref()).await?;
@@ -170,6 +235,7 @@ async fn messages(
                 if fallback.is_some() || !matches!(origin.scope, super::Scope::Work(_)) {
                     return Err(error.into());
                 }
+                stage("fallback_model");
                 let backup = sqlx::query_scalar::<_, Option<sqlx::types::Json<crate::app::llm::profile_selection::FallbackModel>>>(
                     "SELECT i.request->'gateway_fallback' FROM llm_inference_attempts a
                      JOIN llm_inferences i ON i.id=a.inference_id WHERE a.id=$1 AND a.status='running'")
@@ -193,6 +259,7 @@ async fn messages(
             HeaderValue::from_str(&id).map_err(|_| InferenceError::Storage)?);
         return Ok(response);
     }
+    stage("provider_request");
     let wire = serde_json::to_vec(&body)
         .map_err(|_| InferenceError::InvalidRequest("Invalid Claude Messages request."))?;
     let request = model
@@ -285,6 +352,7 @@ async fn admit_generation(
     let mut waited = false;
     let mut retry_work_tools = false;
     let (call, live, pricing) = loop {
+        stage("queue_authorization");
         if state.shutdown.is_cancelled() {
             return Err(InferenceError::Cancelled.into());
         }
@@ -341,6 +409,7 @@ async fn admit_generation(
         };
         // A verified alternate completes the request already counted for the primary.
         if fallback.is_none() {
+            stage("request_allowance");
             embedded_limit::enforce(
                 &mut transaction,
                 live.run_id,
@@ -356,6 +425,7 @@ async fn admit_generation(
                 LimitError::Exhausted => GatewayError::RequestLimit,
             })?;
         }
+        stage("call_admission");
         let (call_scope, admission) = call_admission(model, &authority);
         if still_full {
             let _ = check_gateway_attempt(
@@ -394,6 +464,7 @@ async fn admit_generation(
             }
             Err(error) => return Err(error.into()),
         };
+        stage("model_recheck");
         model.recheck_signed(&mut transaction).await?;
         let pricing = if waited {
             model.queued_gateway_pricing(
@@ -469,8 +540,10 @@ async fn count_tokens(
         .as_deref()
         .ok_or(InferenceError::Forbidden)?;
     let origin = EmbeddedOrigin::authenticate_request(encryption, peer, &headers, Some(&body))?;
+    authenticated(origin.scope);
     let (authority, model, removed) =
         resolve_model(&state, &origin, encryption, &mut body, true).await?;
+    stage("request_body");
     let (mut body, mut tools) = count_body_for_grant(
         body,
         &model.model_name,
@@ -493,6 +566,7 @@ async fn count_tokens(
             &body,
         )
         .await?;
+    stage("count_admission");
     let (_, admission) = call_admission(&model, &live);
     let _ = check_gateway_attempt(
         &mut transaction,
@@ -505,7 +579,9 @@ async fn count_tokens(
     .await?;
     transaction.commit().await.map_err(StoreError::from)?;
 
+    stage("count_request");
     if !model.native_messages() {
+        stage("count_translation");
         let (_, api) = translated::translate(body)?;
         return Ok(Json(json!({"input_tokens":api.estimated_tokens})));
     }
@@ -617,12 +693,16 @@ async fn resolve_model(
     if let Some(grant) = origin.claims.work_tools {
         let context = origin.tool_context(authority.requester_user_id, encryption)?;
         // CLI declarations are untrusted, including on the token counting route.
+        stage("tool_catalogue");
         let definitions = Box::pin(grant.recheck(&mut transaction, &context, encryption)).await?;
         if matches!(origin.scope, super::Scope::Work(_)) {
+            stage("tool_result_format");
             super::wire::normalize_results(body)?;
+            stage("receipt_restoration");
             Box::pin(grant.restore_history(&mut transaction, &context, encryption,
                 origin.claims.restored_tools, body, &definitions)).await?;
         }
+        stage("tool_declarations");
         for entry in body.get_mut("tools").and_then(Value::as_array_mut).into_iter().flatten() {
             let name = entry["name"].as_str().and_then(|s| s.strip_prefix("mcp__galaris__"))
                 .ok_or(InferenceError::Forbidden)?;
@@ -634,6 +714,7 @@ async fn resolve_model(
             entry["input_schema"] = tool.schema.clone();
         }
     }
+    stage("model_lineage");
     let gateway = if let Some(inference_attempt) = origin.claims.inference_attempt
         && let Some(requester) = authority.requester_user_id
         && crate::app::inference::model_admission::gateway_codex(
@@ -650,6 +731,7 @@ async fn resolve_model(
             agent: authority.agent_id, run: authority.run_id, inference_attempt })
     } else { None };
     transaction.commit().await.map_err(StoreError::from)?;
+    stage("model_admission");
     let model = if count_only {
         crate::app::inference::model_admission::admit_model_for_count(
             &state.pool, Some(encryption), &authority, gateway,
@@ -668,6 +750,7 @@ async fn resolve_model(
         )
         .await?
     };
+    stage("model_identity");
     if model.model_code != authority.model_code {
         return Err(InferenceError::Forbidden.into());
     }

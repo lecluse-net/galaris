@@ -38,6 +38,7 @@ async fn verifies_exact_payload_and_limits_stream_even_without_declared_length()
 #[ignore = "requires synchronized disposable Rust integration PostgreSQL"]
 async fn postgres_whatsapp_push_replay_preserves_media_without_caption_and_contact_consent()
 -> Result<(), Box<dyn std::error::Error>> {
+    crate::subscribe_response_events();
     let settings = Settings::from_env()?;
     assert_eq!(settings.app_env, "test");
     assert_eq!(settings.database.name, "rust_test");
@@ -117,7 +118,7 @@ async fn postgres_whatsapp_push_replay_preserves_media_without_caption_and_conta
         .bind(connection_id).fetch_one(&mut *db).await?;
     sqlx::query("UPDATE permission_decisions SET allowed=true, answered_at=now() WHERE agent_id=$1")
         .bind(agent_id).execute(&mut *db).await?;
-    assert!(matches!(admit_observed_text(&mut db, account.scope, source).await?,
+    assert!(matches!(request_external(&mut db, account.scope, source).await?,
         Admission::Frozen { .. }));
     sqlx::query("UPDATE messenger_messages SET created_at=now()-interval '25 hours' WHERE id=$1")
         .bind(source)

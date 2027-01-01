@@ -286,8 +286,8 @@ pub(super) async fn receive(state: &AppState, account: &Binding, event: Value) -
         Err(_) => return None,
     };
     if !text.trim().is_empty() {
-        use crate::app::conversation::external_text_admission::{Admission, admit_observed_text};
-        let outcome = admit_observed_text(&mut tx, scope, id).await.ok()?;
+        use crate::app::messenger::response::{Admission, request_external};
+        let outcome = request_external(&mut tx, scope, id).await.ok()?;
         if matches!(kind, RoomKind::Group) && matches!(outcome, Admission::Unavailable) {
             // Another member may already own the room's frozen round.
             push::defer_group_reply(&mut tx, scope, id).await.ok()?;

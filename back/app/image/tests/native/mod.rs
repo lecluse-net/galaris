@@ -340,18 +340,6 @@ async fn native_image_openrouter_retries_only_after_a_specific_unbilled_rejectio
     server.abort();
 }
 
-#[test]
-fn mammouth_does_not_fetch_external_images() {
-    let reply = json!({"choices":[{"message":{"images":[
-        {"image_url":{"url":"https://untrusted.invalid/image.png"}},
-        {"image_url":{"url":"data:image/png;base64,"}}
-    ]}}]});
-    assert!(matches!(
-        bridge::mammouth::native_image::image_from_reply(&reply),
-        Err(Error::InvalidOutput)
-    ));
-}
-
 #[tokio::test]
 async fn mammouth_creation_and_edit_preserve_inline_images_and_usage() {
     let png = fixture();

@@ -68,6 +68,7 @@ async fn silent_discovery_times_out_but_a_slow_tool_can_finish() {
     }));
     let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let mut session = Session {
+        service: None,
         client: Client::builder().no_proxy().build().unwrap(),
         url: url.parse().unwrap(),
         headers: HeaderMap::new(),
@@ -85,4 +86,28 @@ async fn silent_discovery_times_out_but_a_slow_tool_can_finish() {
     session.discovery_timeout = None;
     assert!(session.exchange("tools/list", Some(3), json!({})).await.is_some());
     task.abort();
+}
+
+#[tokio::test]
+async fn service_signal_uses_session_service_and_preserves_reply() {
+    let pool = sqlx::PgPool::connect_lazy("postgres://unused:unused@localhost/unused").unwrap();
+    let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let output = observed.clone();
+    let source = pool.connect_options();
+    let subscription = catalogue::CHANGES.on(catalogue::TOOLS_CHANGED, move |event| {
+        if std::sync::Arc::ptr_eq(&source, &event.pool.connect_options()) {
+            output.lock().unwrap().push(event.service);
+        }
+    });
+    let frames = br#"data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{"service":99}}
+
+data: {"jsonrpc":"2.0","method":"notifications/resources/list_changed"}
+
+data: {"jsonrpc":"2.0","id":9,"result":{"tools":[]}}
+
+"#;
+    assert_eq!(stream_response(frames, 9, &pool, Some(42)), Some(json!({"tools":[]})));
+    assert!(stream_response(frames, 9, &pool, None).is_some());
+    catalogue::CHANGES.off(subscription);
+    assert_eq!(*observed.lock().unwrap(), [42]);
 }

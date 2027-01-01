@@ -170,12 +170,13 @@ async fn exercise_named_decision_http(pool: PgPool, kind: &str, expected_code: &
          VALUES($1,'Decision fixture',now(),now(),$2,$3) RETURNING id",
     ).bind(&code).bind(primary).bind(secondary).fetch_one(&pool).await.unwrap();
 
-    let gate = crate::app::inference::process::Selector::Gate {
+    use crate::app::inference::process::resolve_selector;
+    let gate = crate::app::process::capabilities::Selector::Gate {
         profile: Some(profile),
         alternate: None,
     };
     let mut db = pool.acquire().await.unwrap();
-    let (model, tier) = gate.resolve(&mut db).await.unwrap().unwrap();
+    let (model, tier) = resolve_selector(&gate, &mut db).await.unwrap().unwrap();
     assert_eq!(model, primary);
     let decision = crate::app::inference::process::Decision {
         run: Uuid::new_v4(),
@@ -199,7 +200,7 @@ async fn exercise_named_decision_http(pool: PgPool, kind: &str, expected_code: &
             .execute(&mut *tx)
             .await
             .unwrap();
-        assert!(gate.resolve(&mut tx).await.unwrap().is_none());
+        assert!(resolve_selector(&gate, &mut tx).await.unwrap().is_none());
         assert!(!decision.can_admit(&mut tx).await.unwrap());
         tx.rollback().await.unwrap();
     }

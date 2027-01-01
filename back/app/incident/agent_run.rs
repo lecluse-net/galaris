@@ -8,7 +8,7 @@ use super::{FailureEvent, observe, record};
 const FALLBACK: &str = "Agent run failed";
 const MASK: &str = "[REDACTED]";
 
-pub(crate) enum RunOrigin {
+pub enum RunOrigin {
     Deep {
         session_id: Uuid,
         attempt_id: Uuid,
@@ -22,7 +22,7 @@ pub(crate) enum RunOrigin {
 
 /// Minimal diagnostic prepared by the owner after accepting the exact
 /// terminal result. The request payload and ownership proof are never copied.
-pub(crate) struct AgentRunFailure<'a> {
+pub struct AgentRunFailure<'a> {
     pub run_id: Uuid,
     pub agent_id: i32,
     pub origin: RunOrigin,
@@ -81,7 +81,7 @@ fn masked_diagnostic<'a>(error: &str, private: impl Iterator<Item = &'a str>) ->
 impl AgentRunFailure<'_> {
     /// Apply the incident protections before an owner copies a failure to
     /// a visible Work summary, even if incident capture is unavailable.
-    pub(crate) fn public_message(error: &str, lease: Uuid, private_inputs: &[&str]) -> String {
+    pub fn public_message(error: &str, lease: Uuid, private_inputs: &[&str]) -> String {
         let ownership = lease_proofs(lease);
         let private = ownership
             .iter()
@@ -91,7 +91,7 @@ impl AgentRunFailure<'_> {
         masked_diagnostic(error, private)
     }
 
-    pub(crate) async fn capture(self, db: &mut PgConnection) {
+    pub async fn capture(self, db: &mut PgConnection) {
         let run = self.run_id;
         let (attempt_id, attempt_qualified, work, work_attempt, deep_session) = match self.origin {
             RunOrigin::Deep {

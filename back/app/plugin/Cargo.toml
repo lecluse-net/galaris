@@ -1,0 +1,43 @@
+[package]
+name = "galaris-app-plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+# Tests using server subscriptions or cross-domain fixtures run in the backend harness.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(galaris_server)'] }
+
+[dependencies]
+galaris-core-authorize = { path = "../../core/authorize" }
+galaris-core-buffers = { path = "../../core/buffers" }
+dbadmin = { path = "../../core/dbadmin" }
+galaris-core-events = { path = "../../core/events" }
+galaris-core-http = { path = "../../core/http" }
+galaris-core-settings = { path = "../../core/settings" }
+galaris-core-store = { path = "../../core/store" }
+galaris-core-user = { path = "../../core/user" }
+axum.workspace = true
+chrono.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+libc.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+base64.workspace = true

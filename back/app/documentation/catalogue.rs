@@ -11,7 +11,7 @@ use super::{
     search::{IndexStatus, SearchError, index_status},
 };
 
-pub(crate) const ROOT_URI: &str = "galaris://documentation/";
+pub const ROOT_URI: &str = "galaris://documentation/";
 const ENTRYPOINTS: [&str; 8] = [
     "docs/en/README.md",
     "docs/en/features.md",
@@ -24,7 +24,7 @@ const ENTRYPOINTS: [&str; 8] = [
 ];
 
 #[derive(Serialize)]
-pub(crate) struct Catalogue<'a> {
+pub struct Catalogue<'a> {
     pub uri: &'static str,
     pub corpus_revision: &'a str,
     pub build_version: &'a str,
@@ -40,7 +40,7 @@ pub(crate) struct Catalogue<'a> {
     pub guidance: &'static str,
 }
 
-pub(crate) async fn catalogue<'a>(
+pub async fn catalogue<'a>(
     corpus: &'a Corpus,
     model_key: Option<&str>,
     db: &mut PgConnection,
@@ -75,7 +75,7 @@ pub(crate) async fn catalogue<'a>(
 }
 
 #[derive(Serialize)]
-pub(crate) struct PageMetadata<'a> {
+pub struct PageMetadata<'a> {
     pub title: &'a str,
     pub language: &'a str,
     pub domain: &'a str,
@@ -87,7 +87,7 @@ pub(crate) struct PageMetadata<'a> {
 }
 
 #[derive(Serialize)]
-pub(crate) struct PageInfo<'a> {
+pub struct PageInfo<'a> {
     pub uri: String,
     pub name: &'a str,
     pub media_type: &'static str,
@@ -118,18 +118,18 @@ fn info<'a>(page: &'a Page, corpus: &'a Corpus) -> PageInfo<'a> {
     }
 }
 
-pub(crate) fn page_info<'a>(corpus: &'a Corpus, path: &str) -> Result<PageInfo<'a>, SourceError> {
+pub fn page_info<'a>(corpus: &'a Corpus, path: &str) -> Result<PageInfo<'a>, SourceError> {
     Ok(info(corpus.page_at(path)?, corpus))
 }
 
 #[derive(Serialize)]
-pub(crate) struct PageList<'a> {
+pub struct PageList<'a> {
     pub entries: Vec<PageInfo<'a>>,
     pub truncated: bool,
     pub next_cursor: Option<String>,
 }
 
-pub(crate) fn page_list<'a>(
+pub fn page_list<'a>(
     corpus: &'a Corpus,
     collection_prefix: &str,
     max_entries: usize,
@@ -179,7 +179,7 @@ pub(crate) fn page_list<'a>(
 }
 
 #[derive(Serialize)]
-pub(crate) struct PageRead<'a> {
+pub struct PageRead<'a> {
     pub uri: String,
     pub content: &'a str,
     pub media_type: &'static str,
@@ -193,7 +193,7 @@ pub(crate) struct PageRead<'a> {
     pub offset_unit: &'static str,
 }
 
-pub(crate) fn read_page<'a>(
+pub fn read_page<'a>(
     corpus: &'a Corpus,
     path: &str,
     offset: usize,

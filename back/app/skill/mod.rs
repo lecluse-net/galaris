@@ -18,7 +18,7 @@ mod seed;
 mod service;
 mod storage;
 
-pub(crate) use router::{routes, service_skill_target};
+pub(crate) use router::{routes, service_skill_target, skill_code};
 #[cfg(test)]
 pub(crate) use service::{deactivate_owned_assignments, initialize_agent_assignments};
 pub(crate) use service::{
@@ -73,3 +73,6 @@ pub(crate) async fn disable_shared_for_test<'e>(
     .await?;
     Ok(())
 }
+
+pub(crate) mod tools;
+pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");

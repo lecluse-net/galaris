@@ -5,10 +5,10 @@ use sqlx::{PgConnection, Postgres, Transaction, types::Json};
 use uuid::Uuid;
 
 use super::{catalogue::Scope, read};
+use super::projections::{MemoriesError, linked_memories};
 use crate::app::{
     document::{TopicResource, agent_topic_resources},
     inference::contracts::InferenceError,
-    memory::topic_projection::{MemoriesError, linked_memories},
 };
 
 #[derive(Clone, Copy)]

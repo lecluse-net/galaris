@@ -1,24 +1,20 @@
-use crate::modules::Module;
-
 mod cache;
 mod directory;
 mod models;
 mod policy;
 
-pub(crate) use directory::directory;
-pub(crate) use policy::{
+pub use directory::directory;
+pub use policy::{
     Collaborator, Grant, Kind, Level, Policy, Principal, SingleGrantUpdate, State, Update,
     UpdateError, transfer_grants,
 };
 
-pub(crate) const MODULE: Module = Module {
-    models: models::MODELS,
-    objects: cache::OBJECTS,
-    reconcilers: &[&cache::REBUILD],
-    ..Module::new("app.share")
-};
+pub use cache::OBJECTS;
+pub use models::MODELS;
+pub const RECONCILERS: &[&crate::core::dbadmin::module_actions::ModuleReconciler] =
+    &[&cache::REBUILD];
 
-pub(crate) async fn agent_readers(
+pub async fn agent_readers(
     db: &mut sqlx::PgConnection,
     share: uuid::Uuid,
 ) -> Result<Vec<i32>, sqlx::Error> {

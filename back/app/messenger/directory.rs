@@ -316,3 +316,72 @@ async fn persist(
         .fetch_all(&mut **tx)
         .await
 }
+
+use crate::app::process::capabilities::{DIRECTORY, ResolveDirectory};
+
+pub(crate) fn subscribe_to_process() {
+    crate::app::process::capabilities::VISIBLE_ROOMS.subscribe(|(db, viewer, ids)| Box::pin(async move {
+        sqlx::query_scalar("SELECT room.id FROM public.messenger_rooms room WHERE room.id=ANY($1)
+             AND room.deleted_at IS NULL AND room.conversation_type='text' AND EXISTS (
+               SELECT FROM public.messenger_room_users m
+               JOIN public.messenger_users i ON i.id=m.user_id AND NOT i.is_ai AND i.deleted_at IS NULL
+               JOIN public.connections c ON c.id=room.connection_id AND c.service_id=i.service_id
+               JOIN public.services s ON s.id=c.service_id
+               WHERE m.room_id=room.id AND (i.galaris_user_id=$2 OR
+                   (s.code='chat' AND i.galaris_user_id IS NULL AND i.external_id='user:'||$2::integer::text))
+             )").bind(ids).bind(viewer).fetch_all(db).await
+    })).expect("unique question room responder");
+    DIRECTORY.subscribe(|(state, actor, headers, agent, privileges)| Box::pin(async move {
+        let users = search_agent_users(state, actor, headers, agent, "", privileges).await?;
+        let resolve: ResolveDirectory = Box::new(move |tx| Box::pin(human_choices(tx, agent, users)));
+        Ok(resolve)
+    })).expect("unique process directory responder");
+}
+
+async fn human_choices(
+    tx: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    users: Vec<DirectoryUser>,
+) -> Result<Vec<(i32, String)>, sqlx::Error> {
+    use crate::app::contact::reachable::{self, Route};
+    let rows = human_directory_users(tx, agent, users).await?;
+    let routes = rows
+        .into_iter()
+        .map(
+            |(
+                connection_id,
+                service_id,
+                platform,
+                messenger_user_id,
+                external_id,
+                display_name,
+                galaris_user_id,
+            )| Route {
+                connection_id,
+                service_id,
+                platform,
+                messenger_user_id,
+                external_id,
+                display_name,
+                galaris_user_id,
+                is_ai: false,
+                agent_id: None,
+            },
+        )
+        .collect();
+    // Resolve private aliases before filtering by local account, as several
+    // remote identities can belong to one canonical contact.
+    let humans = reachable::list_reachable_humans(tx, agent, routes).await?;
+    let ids = humans
+        .iter()
+        .filter_map(|h| h.galaris_user_id)
+        .collect::<Vec<_>>();
+    let mut active = crate::core::user::active_ids(tx, &ids).await?;
+    Ok(humans
+        .into_iter()
+        .filter_map(|human| {
+            let id = human.galaris_user_id?;
+            active.remove(&id).then_some((id, human.display_name))
+        })
+        .collect())
+}

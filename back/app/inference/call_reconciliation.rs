@@ -1,6 +1,7 @@
 //! Autonomous reconciliation of traces outside the durable inference journal.
 //! This worker never dispatches, retries, or takes over a provider call.
-use crate::{app::realtime::notify_llm_call, core::params};
+use super::call_realtime::notify_llm_call;
+use crate::core::params;
 use sqlx::{PgConnection, PgPool};
 use std::time::Duration;
 use tokio::time::{MissedTickBehavior, interval};

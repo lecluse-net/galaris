@@ -60,3 +60,42 @@ impl<T> Events<T> {
 #[cfg(test)]
 #[path = "tests/unit/mod.rs"]
 mod tests;
+
+/// A named, asynchronous event with one responder for a side effect.
+/// H describes the payload and reply, including any borrowed transaction.
+/// The caller owns the future, so cancellation never detaches a background task.
+pub struct Request<H> {
+    name: &'static str,
+    responder: std::sync::OnceLock<H>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unhandled(pub &'static str);
+
+impl std::fmt::Display for Unhandled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "No responder subscribed to {}", self.0)
+    }
+}
+
+impl std::error::Error for Unhandled {}
+
+pub type Reply<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+impl<H> Request<H> {
+    pub const fn new(name: &'static str) -> Self {
+        Self { name, responder: std::sync::OnceLock::new() }
+    }
+
+    pub fn subscribe(&self, handler: H) -> Result<(), H> {
+        self.responder.set(handler)
+    }
+
+    pub async fn emit<I, F: Future>(&self, data: I) -> Result<F::Output, Unhandled>
+    where
+        H: Fn(I) -> F,
+    {
+        let respond = self.responder.get().ok_or(Unhandled(self.name))?;
+        Ok(respond(data).await)
+    }
+}

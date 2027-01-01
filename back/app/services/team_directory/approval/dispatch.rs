@@ -642,7 +642,7 @@ impl Claim {
         let execute = async move {
             match job {
                 Probe::Diagnostic(test) => Ok(test.execute(pool).await),
-                Probe::Catalogue(sync) => sync.execute().await,
+                Probe::Catalogue(sync) => sync.execute().await.map_err(InferenceError::from),
                 Probe::Refresh(ids) => Box::pin(self.refresh_catalogues(pool, key, cancellation, ids)).await,
             }
         };

@@ -8,22 +8,22 @@ use sqlx::{PgConnection, Postgres, Transaction};
 
 use crate::core::{events::Events, http::{ApiError, AppState}, store::Invalidation};
 
-pub(crate) const BEFORE_WRITE: &str = "agent.before_write";
-pub(crate) const CREATED: &str = "agent.created";
-pub(crate) const UPDATED: &str = "agent.updated";
-pub(crate) const ARCHIVED: &str = "agent.archived";
+pub const BEFORE_WRITE: &str = "agent.before_write";
+pub const CREATED: &str = "agent.created";
+pub const UPDATED: &str = "agent.updated";
+pub const ARCHIVED: &str = "agent.archived";
 
-pub(crate) static PREPARATIONS: LazyLock<Events<Event<()>>> = LazyLock::new(Events::default);
-pub(crate) static CREATIONS: LazyLock<Events<Event<Created, CreationEffect>>> =
+pub static PREPARATIONS: LazyLock<Events<Event<()>>> = LazyLock::new(Events::default);
+pub static CREATIONS: LazyLock<Events<Event<Created, CreationEffect>>> =
     LazyLock::new(Events::default);
-pub(crate) static CHANGES: LazyLock<Events<Event<i32>>> = LazyLock::new(Events::default);
+pub static CHANGES: LazyLock<Events<Event<i32>>> = LazyLock::new(Events::default);
 
 type Effect<T> = fn(&mut PgConnection, T) -> BoxFuture<'_, Result<(), sqlx::Error>>;
 
 #[derive(Clone, Copy)]
-pub(crate) struct Created {
-    pub(crate) id: i32,
-    pub(crate) operator: i32,
+pub struct Created {
+    pub id: i32,
+    pub operator: i32,
 }
 
 type CreationEffect = for<'a, 'pool> fn(
@@ -32,13 +32,13 @@ type CreationEffect = for<'a, 'pool> fn(
     &'a HeaderMap,
 ) -> BoxFuture<'a, Result<(), ApiError>>;
 
-pub(crate) struct Event<T, F = Effect<T>> {
-    pub(crate) data: T,
+pub struct Event<T, F = Effect<T>> {
+    pub data: T,
     effects: RefCell<Vec<F>>,
 }
 
 impl<T, F> Event<T, F> {
-    pub(crate) fn apply(&self, effect: F) {
+    pub fn apply(&self, effect: F) {
         self.effects.borrow_mut().push(effect);
     }
 
@@ -65,7 +65,7 @@ impl<T: Clone> Event<T> {
 }
 
 /// Allow subscribers to acquire catalogue locks before locking an agent row.
-pub(crate) async fn before_write(db: &mut PgConnection) -> Result<(), sqlx::Error> {
+pub async fn before_write(db: &mut PgConnection) -> Result<(), sqlx::Error> {
     Event::emit(&PREPARATIONS, BEFORE_WRITE, (), db).await
 }
 
@@ -92,24 +92,24 @@ pub(super) async fn changed(
     Event::emit(&CHANGES, name, id, db).await
 }
 
-pub(crate) const PROFILES_CHANGED: &str = "agent.profiles_changed";
-pub(crate) const MEMBERSHIP_CHANGED: &str = "agent.membership_changed";
-pub(crate) const MANAGER_CHANGED: &str = "agent.manager_changed";
-pub(crate) const TEAM_RETIRING: &str = "agent.team_retiring";
-pub(crate) const TEAM_RETIRED: &str = "agent.team_retired";
+pub const PROFILES_CHANGED: &str = "agent.profiles_changed";
+pub const MEMBERSHIP_CHANGED: &str = "agent.membership_changed";
+pub const MANAGER_CHANGED: &str = "agent.manager_changed";
+pub const TEAM_RETIRING: &str = "agent.team_retiring";
+pub const TEAM_RETIRED: &str = "agent.team_retired";
 
 #[derive(Clone, Copy)]
-pub(crate) struct Transfer {
+pub struct Transfer {
     pub agent: i32,
     pub previous: i32,
     pub next: i32,
 }
 
 type Profiles = std::sync::Arc<[i32]>;
-pub(crate) static PROFILES: LazyLock<Events<Event<Profiles>>> = LazyLock::new(Events::default);
-pub(crate) static MEMBERSHIPS: LazyLock<Events<Event<()>>> = LazyLock::new(Events::default);
-pub(crate) static TRANSFERS: LazyLock<Events<Event<Transfer>>> = LazyLock::new(Events::default);
-pub(crate) static TEAMS: LazyLock<Events<Event<i32>>> = LazyLock::new(Events::default);
+pub static PROFILES: LazyLock<Events<Event<Profiles>>> = LazyLock::new(Events::default);
+pub static MEMBERSHIPS: LazyLock<Events<Event<()>>> = LazyLock::new(Events::default);
+pub static TRANSFERS: LazyLock<Events<Event<Transfer>>> = LazyLock::new(Events::default);
+pub static TEAMS: LazyLock<Events<Event<i32>>> = LazyLock::new(Events::default);
 
 pub(super) async fn profiles_changed(
     db: &mut PgConnection,
@@ -118,7 +118,7 @@ pub(super) async fn profiles_changed(
     Event::emit(&PROFILES, PROFILES_CHANGED, ids.into(), db).await
 }
 
-pub(crate) fn membership_changed(db: &mut PgConnection) -> BoxFuture<'_, Result<(), sqlx::Error>> {
+pub fn membership_changed(db: &mut PgConnection) -> BoxFuture<'_, Result<(), sqlx::Error>> {
     Box::pin(Event::emit(&MEMBERSHIPS, MEMBERSHIP_CHANGED, (), db))
 }
 
@@ -134,16 +134,16 @@ pub(super) async fn team_changed(
     Event::emit(&TEAMS, name, team, db).await
 }
 
-pub(crate) const HTTP_CREATED: &str = "agent.http_created";
-pub(crate) const INVALIDATING: &str = "agent.invalidating";
-pub(crate) type AfterCommit = BoxFuture<'static, ()>;
+pub const HTTP_CREATED: &str = "agent.http_created";
+pub const INVALIDATING: &str = "agent.invalidating";
+pub type AfterCommit = BoxFuture<'static, ()>;
 type PrepareCommit = for<'a> fn(
     &'a mut PgConnection, i32, &'a AppState,
 ) -> BoxFuture<'a, Result<Option<AfterCommit>, sqlx::Error>>;
 
-pub(crate) static HTTP_CREATIONS: LazyLock<Events<Event<i32, PrepareCommit>>> =
+pub static HTTP_CREATIONS: LazyLock<Events<Event<i32, PrepareCommit>>> =
     LazyLock::new(Events::default);
-pub(crate) static INVALIDATIONS: LazyLock<Events<RefCell<Vec<Invalidation>>>> =
+pub static INVALIDATIONS: LazyLock<Events<RefCell<Vec<Invalidation>>>> =
     LazyLock::new(Events::default);
 
 /// Only the HTTP owner of the outer transaction can run these continuations.
@@ -167,7 +167,7 @@ pub(super) fn invalidations() -> Vec<Invalidation> {
     changes.into_inner()
 }
 
-pub(crate) fn subscribe_to_users() {
+pub fn subscribe_to_users() {
     use crate::core::user::lifecycle::{ACCOUNT_INVALIDATING, INVALIDATIONS, MEMBERSHIP_INVALIDATING};
     static SUBSCRIBED: std::sync::Once = std::sync::Once::new();
     SUBSCRIBED.call_once(|| {

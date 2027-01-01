@@ -1663,3 +1663,40 @@ async fn postgres_personal_workspace_user_management_follows_current_grants() {
         .bind(team).execute(&f.pool).await.unwrap();
     f.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL"]
+async fn postgres_service_signal_only_committed_availability_changes() {
+    use crate::app::connection::{AVAILABILITY_CHANGED, ensure_personal};
+    let f = fixture(crate::app::connection::routes()).await;
+    let mut listener = sqlx::postgres::PgListener::connect_with(&f.pool).await.unwrap();
+    listener.listen(AVAILABILITY_CHANGED).await.unwrap();
+    let mut tx = f.pool.begin().await.unwrap();
+    let (id, _) = ensure_personal(&mut tx, f.owner, "calendar").await.unwrap();
+    tx.commit().await.unwrap();
+
+    for (before, active, rollback) in [
+        (true, true, false), (true, false, true), (true, false, false),
+    ] {
+        let mut tx = f.pool.begin().await.unwrap();
+        management_write::update_personal(&mut tx, id, before, Some(active), false).await.unwrap();
+        if rollback {
+            tx.rollback().await.unwrap();
+        } else {
+            tx.commit().await.unwrap();
+        }
+    }
+    let mut tx = f.pool.begin().await.unwrap();
+    assert_eq!(ensure_personal(&mut tx, f.owner, "calendar").await.unwrap(), (id, true));
+    tx.commit().await.unwrap();
+    sqlx::query("DELETE FROM public.connections WHERE id=$1").bind(id).execute(&f.pool).await.unwrap();
+    sqlx::query("SELECT pg_notify($1,'done')").bind(AVAILABILITY_CHANGED).execute(&f.pool).await.unwrap();
+    let mut changes = Vec::new();
+    loop {
+        let notice = listener.recv().await.unwrap();
+        if notice.payload() == "done" { break; }
+        changes.push(serde_json::from_str::<(i32, bool)>(notice.payload()).unwrap());
+    }
+    f.close().await;
+    assert_eq!(changes, [(id, false), (id, true)]);
+}

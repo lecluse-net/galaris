@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::conversation::deep_text_admission as deep;
 use crate::core::settings::Settings;
 
 #[tokio::test]
@@ -9,7 +10,7 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
     assert_eq!(settings.database.name, "rust_test");
     let pool = crate::core::database::pool(&settings.database);
     let mut db = pool.begin().await?;
-    let store = InferenceStore::new(pool);
+    crate::subscribe_response_events();
     let key = Encryption::from_master_key(settings.encryption_master_key.as_deref(), false)
         .expect("disposable test key");
     let target = super::super::tests::fixture(&mut db).await?;
@@ -65,7 +66,7 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
     .bind(id)
     .execute(&mut *db)
     .await?;
-    assert!(!recover(&mut db, &store, id, None).await?);
+    assert!(!recover(&mut db, &pool, id, None).await?);
     let denied: (String, String) =
         sqlx::query_as("SELECT status,last_error FROM public.messenger_messages WHERE id=$1")
             .bind(id)
@@ -94,7 +95,7 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
             .bind(json!({(column):value}))
             .execute(&mut *modified)
             .await?;
-        assert!(!recover(&mut modified, &store, id, Some(&key)).await?);
+        assert!(!recover(&mut modified, &pool, id, Some(&key)).await?);
         modified.rollback().await?;
     }
     let mut old = db.begin().await?;
@@ -106,7 +107,7 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
     .bind(id)
     .execute(&mut *old)
     .await?;
-    assert!(recover(&mut old, &store, id, Some(&key)).await?);
+    assert!(recover(&mut old, &pool, id, Some(&key)).await?);
     let archived: bool = sqlx::query_scalar(
         "SELECT status='admitted' AND last_error IS NULL AND
         metadata#>>'{inbound_admission,disposition}'='dream_only' AND NOT EXISTS
@@ -151,7 +152,7 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
         .await?;
         // Recovery must remain retryable without a key, without falling
         // back to a normal reply or leaving a partially admitted session.
-        assert!(!recover(&mut branch, &store, id, None).await?);
+        assert!(!recover(&mut branch, &pool, id, None).await?);
         let deferred: bool = sqlx::query_scalar(
             "SELECT status='failed' AND last_error='UnsupportedAdmission'
              AND NOT EXISTS (SELECT FROM deep_submissions WHERE message_id=$1)
@@ -162,12 +163,12 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
         .fetch_one(&mut *branch)
         .await?;
         assert!(deferred);
-        assert!(recover(&mut branch, &store, id, Some(&key)).await?);
+        assert!(recover(&mut branch, &pool, id, Some(&key)).await?);
         sqlx::query("UPDATE public.messenger_messages SET status='failed' WHERE id=$1")
             .bind(id)
             .execute(&mut *branch)
             .await?;
-        assert!(recover(&mut branch, &store, id, Some(&key)).await?);
+        assert!(recover(&mut branch, &pool, id, Some(&key)).await?);
         let requests: Vec<(Uuid, Value)> = sqlx::query_as(
             "SELECT i.id,i.request FROM public.deep_submissions d
              JOIN public.deep_sessions s ON s.id=d.session_id
@@ -219,11 +220,11 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
         .bind(newer)
         .execute(&mut *delayed)
         .await?;
-    assert!(!recover(&mut delayed, &store, id, Some(&key)).await?);
+    assert!(!recover(&mut delayed, &pool, id, Some(&key)).await?);
     assert!(!deep::mode_enabled(&mut delayed, target.room_id).await?);
     delayed.rollback().await?;
-    assert!(recover(&mut toggle, &store, id, Some(&key)).await?);
-    assert!(!recover(&mut toggle, &store, id, Some(&key)).await?);
+    assert!(recover(&mut toggle, &pool, id, Some(&key)).await?);
+    assert!(!recover(&mut toggle, &pool, id, Some(&key)).await?);
     assert!(deep::mode_enabled(&mut toggle, target.room_id).await?);
     let state: String = sqlx::query_scalar(
         "SELECT state FROM public.deep_submissions WHERE message_id=$1 AND session_id IS NULL",
@@ -233,15 +234,15 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
     .await?;
     assert_eq!(state, "toggle");
     toggle.rollback().await?;
-    assert!(recover(&mut db, &store, id, None).await?);
-    assert!(!recover(&mut db, &store, id, None).await?);
+    assert!(recover(&mut db, &pool, id, None).await?);
+    assert!(!recover(&mut db, &pool, id, None).await?);
     // A prior admission with only the final journal update missing must not
     // invoke the scheduler a second time.
     sqlx::query("UPDATE public.messenger_messages SET status='received' WHERE id=$1")
         .bind(id)
         .execute(&mut *db)
         .await?;
-    assert!(recover(&mut db, &store, id, None).await?);
+    assert!(recover(&mut db, &pool, id, None).await?);
     let rounds: Vec<(String, Uuid, Value)> = sqlx::query_as(
         "SELECT r.language,i.id,i.request FROM public.messenger_messages m
          JOIN public.conversation_round_messages l ON l.message_id=m.id AND l.role='input'

@@ -12,7 +12,7 @@ pub(super) async fn snapshot(
     level: &str,
     op: Change,
     args: &Value,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     let id = run_id(&args["run_id"])?;
     let (definition,launcher,state):(i32,Option<i32>,Value)=sqlx::query_as(
         "SELECT process_id,launcher_agent_id,
@@ -78,13 +78,13 @@ pub(super) async fn apply(
     op: Change,
     args: &Value,
     before: &Value,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     let id = run_id(&args["run_id"])?;
     let result = scheduled_control::delegated(tx, id, (op == Change::Control).then_some(args))
         .await
         .map_err(|e| {
             if e.status().is_server_error() {
-                InferenceError::Storage
+                CapabilityError::Storage
             } else {
                 DENIED
             }

@@ -3,7 +3,7 @@
 use super::*;
 use sqlx::Row;
 
-fn parse(args: &Value) -> Result<(Uuid, String, Value), InferenceError> {
+fn parse(args: &Value) -> Result<(Uuid, String, Value), CapabilityError> {
     let id = run_id(&args["run_id"])?;
     let key = args["event_id"]
         .as_str()
@@ -28,7 +28,7 @@ pub(super) async fn snapshot(
     tx: &mut Tx<'_>,
     agent: i32,
     args: &Value,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     let (id, key, event) = parse(args)?;
     let (version, status, native): (i32, String, Value) = sqlx::query_as(
         "SELECT d.lock_version,r.status,
@@ -106,7 +106,7 @@ pub(super) async fn apply(
     tx: &mut Tx<'_>,
     args: &Value,
     before: &Value,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     if before["existing"].is_object() {
         return Ok(before["existing"].clone());
     }

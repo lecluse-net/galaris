@@ -23,21 +23,7 @@ pub(super) const READ_ONLY_CONTEXT: &str = "\nTool access: read-only directory."
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
-#[derive(Debug)]
-pub(crate) enum TextRejection {
-    ModeChanged(bool),
-    Unsupported,
-    Busy,
-    ModelUnavailable(ModelIssue),
-    Storage(sqlx::Error),
-    Inference(InferenceError),
-}
-
-impl From<sqlx::Error> for TextRejection {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Storage(error)
-    }
-}
+pub(crate) use crate::app::messenger::response::{ModelIssue, TextRejection};
 
 pub(super) use profile_selection::TextModel as Model;
 
@@ -193,14 +179,6 @@ pub(super) async fn deep_pending(db: &mut Tx<'_>, room_id: Uuid) -> Result<bool,
 pub(super) enum TextTier {
     Conversation,
     StandardExecution,
-}
-
-#[derive(Debug)]
-pub(crate) enum ModelIssue {
-    Setting(ModelSetting),
-    ImageInput,
-    Deep,
-    Work,
 }
 
 pub(super) async fn model_context(
@@ -413,7 +391,7 @@ pub(crate) async fn admit(
         } else {
             (
                 prompt,
-                native_input::history(db, target, turn.message_id).await?,
+                native_input::history(db, target, turn.message_id, crate::app::inference::facade::strip_history_headers).await?,
             )
         };
     crate::app::contact::acquisition::capture_in(

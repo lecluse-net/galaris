@@ -20,7 +20,7 @@ use super::{
 };
 
 #[derive(Clone)]
-pub(crate) struct ProviderPolicy {
+pub struct ProviderPolicy {
     pub(super) publishers: BTreeMap<String, String>,
     pub(super) executable: BTreeSet<String>,
     pub(super) host_version: String,
@@ -33,7 +33,7 @@ pub(crate) struct ProviderPolicy {
 }
 
 impl ProviderPolicy {
-    pub(crate) fn from_env() -> Result<&'static Self, &'static str> {
+    pub fn from_env() -> Result<&'static Self, &'static str> {
         static POLICY: OnceLock<Result<ProviderPolicy, &'static str>> = OnceLock::new();
         POLICY
             .get_or_init(Self::read_env)
@@ -140,7 +140,7 @@ fn setting_json<T: serde::de::DeserializeOwned + Default>(name: &str) -> Result<
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Authentication {
+pub enum Authentication {
     ApiKey,
     OptionalApiKey,
 }
@@ -162,7 +162,7 @@ struct WireDefinition {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub(crate) struct ProviderDeclaration {
+pub struct ProviderDeclaration {
     pub code: String,
     pub display_name: String,
     pub base_url: String,
@@ -173,14 +173,14 @@ pub(crate) struct ProviderDeclaration {
 }
 
 impl ProviderDeclaration {
-    pub(crate) fn requires_api_key(&self) -> bool {
+    pub fn requires_api_key(&self) -> bool {
         self.auth_type == Authentication::ApiKey
     }
 
     /// Configuration lookup only. An alias never authorizes forwarding a
     /// credential or choosing the destination of a provider request.
     #[cfg(test)]
-    pub(crate) fn matches_endpoint(&self, configured: &str) -> bool {
+    pub fn matches_endpoint(&self, configured: &str) -> bool {
         self.matches_normalized(&normalize_endpoint(configured))
     }
 
@@ -329,7 +329,7 @@ impl StoredMetadata {
 
 /// Read effective profiles from committed selection and exact signed bytes.
 /// A withdrawal needs no notification or cache invalidation to be visible.
-pub(crate) async fn list(
+pub async fn list(
     db: &mut PgConnection,
     policy: &ProviderPolicy,
 ) -> Result<Vec<ProviderDeclaration>, sqlx::Error> {
@@ -337,7 +337,7 @@ pub(crate) async fn list(
 }
 
 /// Identity is the signed contribution code, never a guess based on an endpoint.
-pub(crate) async fn resolve(
+pub async fn resolve(
     db: &mut PgConnection,
     policy: &ProviderPolicy,
     code: &str,
@@ -352,7 +352,7 @@ pub(crate) async fn resolve(
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) enum EndpointMatch {
+pub enum EndpointMatch {
     Absent,
     Unique(ProviderDeclaration),
     Ambiguous,
@@ -360,7 +360,7 @@ pub(crate) enum EndpointMatch {
 
 /// Match a configured endpoint to an effective signed declaration
 /// without guessing authority from a label or choosing between two claims.
-pub(crate) async fn match_endpoint(
+pub async fn match_endpoint(
     db: &mut PgConnection,
     policy: &ProviderPolicy,
     endpoint: &str,
@@ -386,7 +386,7 @@ pub(crate) async fn match_endpoint(
 /// Hold inside a real transaction across definition resolution and the
 /// dependent configuration or execution admission. Plugin mutations take
 /// the matching exclusive transaction lock.
-pub(crate) async fn fence(db: &mut PgConnection) -> Result<(), sqlx::Error> {
+pub async fn fence(db: &mut PgConnection) -> Result<(), sqlx::Error> {
     sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended('plugin-releases',0))")
         .execute(db)
         .await?;

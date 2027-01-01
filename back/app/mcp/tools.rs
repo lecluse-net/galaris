@@ -8,6 +8,7 @@ use std::{collections::BTreeMap, sync::{LazyLock, OnceLock}};
 
 use crate::{
     app::{
+        messenger::mail_tools,
         services::agent_management,
         contact::mcp as contact,
         file_share::documentation_navigation::{self, Error as NavigationError},
@@ -58,7 +59,7 @@ enum Tool {
     Topic(crate::app::topic::tools::Operation),
     Lab(caps::LabRead),
     Calendar(CalendarRead),
-    Mail(caps::mail::Read),
+    Mail(mail_tools::Read),
     Upcoming,
     AdminRead(caps::ServiceRead),
     WorkControl(caps::WorkControl),
@@ -142,7 +143,7 @@ impl Tool {
             .chain(caps::ProcessRead::ALL.map(Self::Process))
             .chain(crate::app::topic::tools::Operation::ALL.map(Self::Topic))
             .chain(caps::LabRead::ALL.map(Self::Lab))
-            .chain(caps::mail::Read::ALL.map(Self::Mail))
+            .chain(mail_tools::Read::ALL.map(Self::Mail))
             .chain([
                 CalendarRead::List,
                 CalendarRead::Events,
@@ -312,10 +313,10 @@ impl Tool {
                     caps::AgentReference::SetHarness
                         | caps::AgentReference::ResetHarness
                         | caps::AgentReference::Change(_)
-                ) | Self::Mail(caps::mail::Read::Process | caps::mail::Read::Change(_)) | Self::Contact(contact::Tool::Create | contact::Tool::Update)
+                ) | Self::Mail(mail_tools::Read::Process | mail_tools::Read::Change(_)) | Self::Contact(contact::Tool::Create | contact::Tool::Update)
             );
         let output = if matches!(self,Self::Process(op) if op.array())
-            || matches!(self, Self::Mail(caps::mail::Read::Folders))
+            || matches!(self, Self::Mail(mail_tools::Read::Folders))
             || matches!(self, Self::Calendar(CalendarRead::List | CalendarRead::Slots | CalendarRead::Actions))
             || matches!(
                 self,
@@ -387,7 +388,7 @@ impl Tool {
             Self::Contact(tool) => contact::schema(tool),
             Self::ServiceList => service_catalogue::schema(),
             Self::AdminChange(op) => crate::app::services::service_change::schema(op),
-            Self::Process(op) => crate::app::process::mcp::schema(op),
+            Self::Process(op) => crate::app::services::process_commands::schema(op),
             Self::Topic(op) => op.definition()["inputSchema"].take(),
             Self::Lab(op) => crate::app::lab::mcp::schema(op),
             Self::Calendar(op) => crate::app::calendar::mcp::schema(op),
@@ -580,7 +581,7 @@ pub(super) async fn console_probe(
     if !principal.internal_driver || principal.managed || principal.task.is_some() {
         return Ok(None);
     }
-    match Box::pin(crate::app::console::Probe::admit(tx, key, principal.agent_id)).await {
+    match Box::pin(caps::console::probe(tx, key, principal.agent_id)).await {
         Ok(probe) => Ok(Some(probe)),
         Err(InferenceError::Storage) => Err(ApiError::internal()),
         Err(_) => Ok(None),
@@ -1143,7 +1144,7 @@ async fn call_ordinary(
             Err(contact::ReadError::Operation) => return Err(ApiError::internal()),
         },
         Authorized::Process(op) => {
-            match crate::app::process::mcp::read(tx, principal.agent_id, op, &arguments, None).await {
+            match crate::app::services::process_commands::read(tx, principal.agent_id, op, &arguments, None).await {
                 Ok(v) if op.array() => return Ok(with_warning(approval_result(v), warning)),
                 Ok(v) => (v, false),
                 Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_call(schema, params)),
@@ -1450,6 +1451,7 @@ pub(super) fn reserved(name: &str) -> bool {
         return true;
     }
     name == caps::WORK_RUN.name
+        || name == crate::app::messenger::questions::TOOL
         || name == caps::SERVICES_LIST.name
         || name == caps::console::STATUS.name
         || caps::console::Operation::from_name(name).is_some()

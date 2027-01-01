@@ -159,6 +159,12 @@ pub(super) async fn execute(
             }
             None
         }
+        InferenceOrigin::Standalone if binding.question_scope().is_some() => {
+            if !super::decision_router::owns_question(claim.lease.inference_id,request,&claim.authority) {
+                return finish_error(store,claim,request,InferenceError::Forbidden,false).await;
+            }
+            None
+        }
         InferenceOrigin::Standalone if binding.memory_scope().is_some() => {
             if !crate::app::memory::deduplication::owns(
                 claim.lease.inference_id,
@@ -473,6 +479,7 @@ impl DecisionExecution<'_> {
                 .or_else(|| self.binding.process_agent())
                 .or_else(|| self.binding.process_reply_agent())
                 .or_else(|| self.binding.dream_agent())
+                .or_else(|| self.binding.question_scope().map(|scope|scope.0))
                 .or_else(|| self.binding.memory_scope().map(|scope| scope.0))
                 .or_else(|| self.binding.contact_agent()),
             purpose: &self.original.purpose,

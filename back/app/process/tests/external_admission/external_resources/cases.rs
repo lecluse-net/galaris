@@ -2,6 +2,7 @@
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_process_external_resource_metadata_rechecks_agent_access()
 -> Result<(), Box<dyn std::error::Error>> {
+    crate::subscribe_process_events();
     let pool =
         sqlx::PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
     let mut tx = pool.begin().await?;

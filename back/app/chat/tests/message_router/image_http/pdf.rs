@@ -30,7 +30,7 @@ async fn postgres_chat_published_pdf_reloads_authorized_physical_pages()
         crate::core::http::AppState {
             pool: pool.clone(), encryption: None, secure_cookies: false, shutdown: shutdown.clone(),
         },
-        "https://example.invalid", &crate::app::realtime::POLICIES,
+        "https://example.invalid", &crate::WEBSOCKET_POLICIES,
         vec![signals::wakeup(), websocket::Wakeup::Notice("test.ready", ready.clone())],
     );
     tokio::time::timeout(Duration::from_secs(5), ready.notified()).await?;

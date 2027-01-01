@@ -442,7 +442,7 @@ impl DirectoryApprovalProposal {
             DirectoryApprovalInput::Console(op, _, _) => Action::Console(*op),
             DirectoryApprovalInput::Browser(tool, _, _) => Action::Browser(tool),
             DirectoryApprovalInput::SearchWeb(_) => Action::SearchWeb,
-            DirectoryApprovalInput::Mail(item)=>match item.operation(){crate::app::services::native_capabilities::mail::Read::Change(op)=>Action::MailChange(op),_=>Action::MailProcess},
+            DirectoryApprovalInput::Mail(item)=>match item.operation(){crate::app::messenger::mail_tools::Read::Change(op)=>Action::MailChange(op),_=>Action::MailProcess},
             DirectoryApprovalInput::List(_) => Action::List,
             DirectoryApprovalInput::Members(_) => Action::Members,
             DirectoryApprovalInput::Agents(_) => Action::Agents,
@@ -1183,22 +1183,8 @@ async fn reserve_snapshot(
         && matches!(proposal.arguments,DirectoryApprovalInput::List(_)|DirectoryApprovalInput::Members(_)|DirectoryApprovalInput::Agents(_))
         && snapshot.arguments.bytes().all(|c| c.is_ascii_alphanumeric() || b"{}[]\":,_ -".contains(&c)) {
         let detail=format!("Work {work_id}\n{name} {}",snapshot.arguments);
-        let room = crate::app::orchestration::work::execution::approval_room(
-            db,
-            work_id,
-            proposal.agent_id,
-            requester_user_id,
-        )
-        .await?;
-        Box::pin(crate::app::messenger::choices::notify(
-            db,
-            proposal.agent_id,
-            requester_user_id,
-            id,
-            &detail,
-            room,
-        ))
-        .await?;
+        use crate::app::messenger::questions::{publish,Prompt};
+        publish(db,Prompt::Directory(proposal.agent_id, requester_user_id, id, &detail, work_id)).await?;
     }
     snapshot.request(encryption, proposal, id, ApprovalStatus::Pending)
 }

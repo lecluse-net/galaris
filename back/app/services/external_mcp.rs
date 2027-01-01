@@ -19,6 +19,7 @@ pub(crate) mod approval;
 pub(crate) mod chat;
 pub(crate) mod catalogue;
 pub(crate) mod diagnostic;
+pub(crate) mod probe;
 mod dispatch;
 pub(crate) mod deep;
 pub(crate) mod desktop;
@@ -177,6 +178,7 @@ fn build_credentials(
 /// Read-only administration probe. This type cannot authorize a tool call.
 #[derive(PartialEq, Eq)]
 pub(crate) struct Inventory {
+    service: i32,
     protected: Vec<String>,
     legacy_sse: bool,
     grant: Option<crate::app::connection::mcp_oauth::Lease>,
@@ -263,6 +265,7 @@ pub(crate) async fn inventory_from_source(
         return Ok(None);
     };
     Ok(Some(Inventory {
+        service,
         protected,
         legacy_sse: source["type"] == "sse",
         grant,

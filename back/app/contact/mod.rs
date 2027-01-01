@@ -38,3 +38,5 @@ pub(crate) const MODULE: Module = Module {
 
 pub(crate) use directory::is_known_mail_contact;
 pub(crate) use edits::observe_sent_recipients;
+
+pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");

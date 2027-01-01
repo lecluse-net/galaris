@@ -385,10 +385,11 @@ async fn persist(
             fields.remove("content_profile");
             fields.remove("content_profile_version");
         }
-        websocket::notify(tx, "document.update", None, notice).await?;
-        websocket::notify(tx, "document.invalidate", None, json!({})).await?;
+        notice[super::events::LIFECYCLE] = json!(super::events::CREATED);
+        websocket::notify(tx, crate::app::document::events::UPDATED, None, notice).await?;
+        websocket::notify(tx, crate::app::document::events::INVALIDATED, None, json!({})).await?;
     } else {
-        websocket::notify(tx, "document.create", None, notice).await?;
+        websocket::notify(tx, crate::app::document::events::CREATED, None, notice).await?;
     }
 
     Ok(created)

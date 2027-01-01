@@ -174,7 +174,7 @@ impl Account {
     pub(super) async fn change(
         self,
         mut input: Value,
-        action: crate::app::services::native_capabilities::mail::Change,
+        action: crate::app::messenger::mail_tools::Change,
     ) -> Result<Value, ApiError> {
         let label = input.as_object_mut().and_then(|o|o.remove("label"))
             .map(serde_json::from_value::<(u64, bool)>).transpose().map_err(|_|failure(Failure::Configuration))?;

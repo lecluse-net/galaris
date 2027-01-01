@@ -147,7 +147,7 @@ impl Grant {
         // receipt must go through the worker's durable input handoff.
         entries.retain(|entry| match entry.name.as_str() {
             "chat_screenshot" => false,
-            "goal_ask_referrer" | "process_activity_question" => !entry.binding.ask,
+            crate::app::messenger::questions::TOOL | "goal_ask_referrer" | "process_activity_question" => !entry.binding.ask,
             _ => WorkTool::from_name(&entry.name).is_some(),
         });
         if entries.iter().any(|entry| entry.name == caps::console::STATUS.name || command(&entry.name)) {

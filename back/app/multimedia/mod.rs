@@ -1,5 +1,8 @@
 use crate::modules::Module;
 
+pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");
+pub(crate) mod tools;
+
 mod admission;
 mod analysis_transport;
 pub(crate) use analysis_transport::{DescriptionInput, describe};

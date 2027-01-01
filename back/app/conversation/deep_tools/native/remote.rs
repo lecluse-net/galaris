@@ -4,7 +4,8 @@ use super::*;
 use crate::{
     app::{
         console::Probe,
-        services::native_capabilities::{console::STATUS, mail, search},
+        messenger::mail_tools as mail,
+        services::native_capabilities::{console::STATUS, search},
     },
     bridge::mail::agent::Plan as MailPlan,
 };

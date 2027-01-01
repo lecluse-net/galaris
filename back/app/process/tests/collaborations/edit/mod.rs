@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(galaris_server)]
 use uuid::Uuid;
 
 fn original() -> String {
@@ -121,6 +122,7 @@ fn malformed_edits_and_repeated_targets_are_rejected() {
     }
 }
 
+#[cfg(galaris_server)]
 pub(in crate::app::process::collaborations) async fn verify(
     pool: &sqlx::PgPool,
     client: &reqwest::Client,

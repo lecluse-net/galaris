@@ -120,7 +120,7 @@ impl Prepared {
         let account = match self.source {
             Source::Account(account) => account,
             Source::Candidate { config, target } => {
-                let mut diagnostic = crate::app::services::mcp_preview::run(
+                let mut diagnostic = super::probe::run(
                     pool,
                     &HeaderMap::new(),
                     &config,

@@ -226,7 +226,7 @@ pub(in crate::app::orchestration::work) async fn resolve_dispatch_profile(
     model.check_turn(
         protocol,
         reasoning_effort.as_deref(),
-        choices.output()?,
+        crate::app::orchestration::dispatch_output::output(&choices)?,
         "agent.dispatch",
         0.0,
     )?;

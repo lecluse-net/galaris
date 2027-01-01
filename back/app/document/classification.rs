@@ -346,7 +346,7 @@ async fn publish_change(
     sharing_changed: bool,
 ) -> Result<(), sqlx::Error> {
     if sharing_changed {
-        websocket::notify(db, "document.invalidate", None, json!({})).await?;
+        websocket::notify(db, crate::app::document::events::INVALIDATED, None, json!({})).await?;
     }
     tags.sort_unstable();
     tags.dedup();

@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::sanitizer;
 
 #[derive(Clone, Copy, Default)]
-pub(crate) enum Kind {
+pub enum Kind {
     #[default]
     Llm,
     Tool,
@@ -21,7 +21,7 @@ impl Kind {
     }
 }
 
-pub(crate) struct FailureEvent<'a> {
+pub struct FailureEvent<'a> {
     pub idempotency_key: &'a str,
     pub kind: Kind,
     pub occurred_at: DateTime<Utc>,
@@ -89,7 +89,7 @@ impl Default for FailureEvent<'_> {
 
 /// Persist one observation within the owner's transaction. The originating call
 /// and its journal event can then share durable identities without a second run.
-pub(crate) async fn record(
+pub async fn record(
     db: &mut PgConnection,
     event: FailureEvent<'_>,
 ) -> Result<Uuid, sqlx::Error> {
@@ -321,7 +321,7 @@ async fn mark_run_recovered(db: &mut PgConnection, run: Uuid) -> Result<u64, sql
 }
 
 /// Approval continuations span attempts. A manual retry starts a different run.
-pub(crate) async fn mark_work_recovered(
+pub async fn mark_work_recovered(
     db: &mut PgConnection,
     work: Uuid,
     run: Uuid,
@@ -346,7 +346,7 @@ pub(crate) async fn mark_work_recovered(
     .await;
 }
 
-pub(crate) enum ConversationRecovery {
+pub enum ConversationRecovery {
     Round(Uuid),
     Deep(Uuid),
 }
@@ -354,7 +354,7 @@ pub(crate) enum ConversationRecovery {
 /// The caller still owns the terminal transaction. A successful result for a
 /// different run, agent, or round (or an error observed later) is not evidence
 /// that this incident recovered.
-pub(crate) async fn mark_conversation_recovered(
+pub async fn mark_conversation_recovered(
     db: &mut PgConnection,
     source: ConversationRecovery,
     agent_id: i32,

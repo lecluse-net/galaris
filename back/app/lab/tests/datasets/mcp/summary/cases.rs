@@ -3,7 +3,7 @@
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_lab_summary_pages_keep_public_values_and_skip_large_evidence()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::app::services::native_capabilities::LabRead::*;
+    use crate::app::lab::tools::LabRead::*;
     use crate::app::lab::mcp::authorize_observation;
     use serde_json::json;
     let pool =
@@ -130,7 +130,7 @@ async fn postgres_lab_summary_pages_keep_public_values_and_skip_large_evidence()
     // A copy returns the parent and the aggregate counts, even when a
     // captured case would exceed the public response size on its own.
     use super::super::commands;
-    use crate::app::services::native_capabilities::LabChange;
+    use crate::app::lab::tools::LabChange;
     let copy = json!({"dataset_id":dataset,"revision":1,"name":"Copy"});
     let proof = commands::snapshot(&mut tx, 0, LabChange::Clone, &key, &copy)
         .await

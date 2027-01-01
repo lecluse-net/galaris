@@ -1,5 +1,3 @@
-use crate::modules::Module;
-
 mod catalogue;
 mod corpus;
 mod indexing;
@@ -10,19 +8,18 @@ mod snapshots;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use catalogue::{PageInfo, catalogue, page_info, page_list, read_page};
-pub(crate) use corpus::{Corpus, SourceError, load};
-pub(crate) use indexing::serve_indexing;
-pub(crate) use readiness::command;
+pub use catalogue::{PageInfo, catalogue, page_info, page_list, read_page};
+pub use corpus::{Corpus, SourceError, load};
+pub use indexing::{EMBEDDING_MODEL, EmbeddingModel, INDEX_NEEDED, serve_indexing};
+pub use readiness::command;
 #[cfg(test)]
-pub(crate) use search::{index_embeddings, synchronize};
-pub(crate) use search::{
+pub use search::{index_embeddings, synchronize};
+pub use search::{
     EmbeddingQuery, SearchError, SearchFilters,
     search, validate_query,
 };
-pub(crate) use snapshots::Snapshots;
+pub use snapshots::Snapshots;
 
-pub(crate) const MODULE: Module = Module {
-    models: models::MODELS,
-    ..Module::new("app.documentation")
-};
+pub use models::MODELS;
+
+pub const TOOL_INVENTORY: &str = include_str!("tools.json");

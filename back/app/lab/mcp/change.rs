@@ -5,7 +5,7 @@ use super::{REGISTRY, operation};
 use super::super::process_campaign::start::delegated;
 pub(crate) mod generation;
 use crate::app::{
-    inference::contracts::InferenceError, services::native_capabilities::LabChange as Op,
+    inference::contracts::InferenceError, lab::tools::LabChange as Op,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -232,10 +232,10 @@ pub(crate) async fn snapshot(
         return super::process_dataset::snapshot(tx, agent, args, prior.as_ref()).await;
     }
     if op == Op::SourceImport {
-        crate::app::services::native_capabilities::LabRead::inspect(tx, agent).await?;
+        crate::app::lab::tools::LabRead::inspect(tx, agent).await?;
     }
     let mechanism = if op == Op::TopicImport {
-        crate::app::services::native_capabilities::LabRead::inspect(tx, agent).await?;
+        crate::app::lab::tools::LabRead::inspect(tx, agent).await?;
         "topic_classification"
     } else if op.work() {
         "work_analysis"
@@ -254,7 +254,7 @@ pub(crate) async fn snapshot(
         return Ok(json!({"eligible":true,"fingerprint":page["fingerprint"]}));
     }
     if op.work() {
-        crate::app::services::native_capabilities::LabRead::inspect(tx, agent).await?;
+        crate::app::lab::tools::LabRead::inspect(tx, agent).await?;
         let id = work_id(args)?;
         let source = super::super::work::agent_source(tx, user, id, args.get("pagination")).await?;
         if op != Op::WorkDiagnoses && receipt(tx, agent, op, args).await?.is_some() {

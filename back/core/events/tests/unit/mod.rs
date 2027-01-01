@@ -42,3 +42,34 @@ fn removing_another_subscriber_cannot_stop_propagation() {
     events.emit(CREATED, &());
     assert_eq!(*count.lock().unwrap(), 1);
 }
+
+#[test]
+fn asynchronous_request_borrows_input_and_returns_one_reply() {
+    use std::task::{Context, Poll, Waker};
+    let event = Request::<for<'a> fn(&'a mut u32) -> Reply<'a, u32>>::new("counter.increment");
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut value = 0;
+    assert_eq!(
+        std::pin::pin!(event.emit(&mut value)).poll(&mut cx),
+        Poll::Ready(Err(Unhandled("counter.increment")))
+    );
+    event.subscribe(|value| Box::pin(async move {
+        *value += 1;
+        let mut waiting = true;
+        std::future::poll_fn(|cx| {
+            if std::mem::take(&mut waiting) {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            } else {
+                Poll::Ready(*value)
+            }
+        }).await
+    })).unwrap();
+    assert!(event.subscribe(|_| Box::pin(async { 99 })).is_err());
+    {
+        let mut reply = std::pin::pin!(event.emit(&mut value));
+        assert_eq!(reply.as_mut().poll(&mut cx), Poll::Pending);
+        assert_eq!(reply.poll(&mut cx), Poll::Ready(Ok(1)));
+    }
+    assert_eq!(value, 1);
+}

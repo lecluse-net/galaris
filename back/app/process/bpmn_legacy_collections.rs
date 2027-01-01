@@ -306,13 +306,12 @@ fn writes(node: &Node, name: &str, allow_end_selection: bool) -> bool {
         })
 }
 
-pub(super) fn validates(node: &Node, registry: &Registry, typed: bool) -> bool {
+pub(super) fn validates(node: &Node, registry: &Registry) -> bool {
     let Some(Repetition::MultiInstance { count, output, .. }) = &node.repetition else {
         return true;
     };
     let input = if let Cardinality::Collection(input) = count {
-        if !typed
-            || registry.is_array(&input.array_variable) != Some(true)
+        if registry.is_array(&input.array_variable) != Some(true)
             || registry.is_array(&input.item_variable).is_none()
             || input.array_variable == input.item_variable
             || writes(node, &input.item_variable, false)
@@ -324,8 +323,7 @@ pub(super) fn validates(node: &Node, registry: &Registry, typed: bool) -> bool {
         None
     };
     let Some(output) = output else { return true };
-    if !typed
-        || registry.is_array(&output.array_variable) != Some(true)
+    if registry.is_array(&output.array_variable) != Some(true)
         || registry.is_array(&output.item_variable) != Some(false)
     {
         return false;

@@ -12,7 +12,7 @@ SELECT m.messenger_room_id AS room,m.id AS source,$1::integer AS agent,u.id AS "
              JOIN public.users u ON u.id=m.requester_user_id AND u.is_active AND NOT u.invitation_pending
              LEFT JOIN LATERAL (SELECT protocol_cursors FROM public.messenger_listener_state
                 WHERE connection_id=m.connection_id FOR SHARE) l ON true
-             WHERE w.id=$4 AND u.id=$5 AND m.platform=$6 AND m.direction='inbound'
+             WHERE ($9::uuid IS NULL OR m.id=$9) AND w.id=$4 AND u.id=$5 AND m.platform=$6 AND m.direction='inbound'
                AND m.deleted_at IS NULL AND ((m.status='admitted' AND m.metadata ? 'rust_external_admitted_round')
                     OR (m.platform='one_bot' AND m.status='received' AND m.metadata ? 'rust_external_observation'
                         AND m.reply_to IS NULL AND service.messenger_config#>>'{settings,platform}' IS NOT NULL)

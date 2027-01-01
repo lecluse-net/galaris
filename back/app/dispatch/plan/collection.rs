@@ -12,7 +12,7 @@ struct Receipt {
 
 /// Historical document aliases are normalized only for the subsequent
 /// verified Data lookup. A text document cannot qualify as an inventory.
-pub(crate) fn inventory_uri(response: &str) -> Option<String> {
+pub fn inventory_uri(response: &str) -> Option<String> {
     let response = response.trim();
     let response = match response.strip_prefix("```") {
         Some(block) => {
@@ -41,7 +41,7 @@ pub(crate) fn inventory_uri(response: &str) -> Option<String> {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Inventory {
+pub struct Inventory {
     schema_version: String,
     collection_work: String,
     complete: bool,
@@ -51,14 +51,14 @@ pub(crate) struct Inventory {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Item {
+pub struct Item {
     pub key: String,
     pub label: String,
     inputs: BTreeMap<String, String>,
 }
 
 impl Inventory {
-    pub(crate) fn parse(text: &str, root: Uuid) -> Option<Self> {
+    pub fn parse(text: &str, root: Uuid) -> Option<Self> {
         let inventory: Self = serde_json::from_str(text).ok()?;
         let mut keys = BTreeSet::new();
         if inventory.schema_version != "galaris.collection/v1"
@@ -81,11 +81,11 @@ impl Inventory {
         Some(inventory)
     }
 
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.items.len()
     }
 
-    pub(crate) fn wave(&self, allocated: usize, limit: usize) -> Option<&[Item]> {
+    pub fn wave(&self, allocated: usize, limit: usize) -> Option<&[Item]> {
         self.items
             .get(allocated..allocated.saturating_add(limit).min(self.items.len()))
     }

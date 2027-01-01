@@ -7,7 +7,7 @@ use serde_json::Value;
 use super::invalid_body;
 use crate::core::http::{ApiError, localized};
 
-pub(in crate::app::agent) fn check_contract(
+pub(in super::super) fn check_contract(
     value: &Value,
     headers: &HeaderMap,
 ) -> Result<(), ApiError> {
@@ -48,7 +48,7 @@ pub(in crate::app::agent) fn check_contract(
     Ok(())
 }
 
-pub(in crate::app::agent) fn normalize(
+pub(in super::super) fn normalize(
     value: Option<String>,
     headers: &HeaderMap,
 ) -> Result<Option<String>, ApiError> {

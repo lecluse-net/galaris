@@ -343,3 +343,47 @@ pub(crate) async fn round_sources(
     .fetch_all(db)
     .await
 }
+
+use crate::app::process::capabilities::{LINK, PREPARE, Preparation, SAVE};
+
+pub(crate) fn subscribe_to_process() {
+    use crate::app::process::capabilities::{LINKED_RUNS, DOSSIER_LINK};
+    LINKED_RUNS.subscribe(|(db, rounds)| Box::pin(async move {
+        sqlx::query_scalar("SELECT DISTINCT process_run_id FROM public.conversation_process_links
+            WHERE round_id=ANY($1)").bind(rounds).fetch_all(db).await
+    })).expect("unique linked run responder");
+    DOSSIER_LINK.subscribe(|(db, run, origin, round)| Box::pin(async move {
+        sqlx::query_scalar("SELECT
+            EXISTS(SELECT FROM public.conversation_process_links WHERE round_id=$2 AND process_run_id=$1)
+            AND NOT EXISTS(SELECT FROM public.conversation_process_links WHERE round_id=$3 AND process_run_id<>$1)")
+            .bind(run).bind(origin).bind(round).fetch_one(db).await
+    })).expect("unique dossier link responder");
+    PREPARE.subscribe(|(db, room, round, agent, user, workflow)| {
+        Box::pin(prepare(db, room, round, agent, user, workflow))
+    }).expect("unique conversation input responder");
+    SAVE.subscribe(|(db, save)| Box::pin(save_preparation(
+        db, save.origin, save.room, save.user, save.workflow, save.prior, save.dossier,
+    ))).expect("unique conversation save responder");
+    LINK.subscribe(|(db, origin, run, definition)| Box::pin(async move {
+        link_process(db, origin, run, &format!("input-preparation:{definition}")).await
+    })).expect("unique conversation link responder");
+}
+
+async fn prepare(
+    db: &mut PgConnection, room: Uuid, round: Uuid, agent: i32, user: i32, workflow: &str,
+) -> Result<Option<Preparation>, sqlx::Error> {
+    let Some((id, participant, message, attached)) =
+        lock_preparation_input(db, room, round, user).await? else {
+            return Ok(None);
+        };
+    let scope = serde_json::json!([room, agent, user, participant]);
+    let (origin,prior)=sqlx::query_as::<_,(Uuid,Value)>("SELECT id,process_preparations->$3::text FROM public.conversation_rounds
+ WHERE room_id=$1 AND requester_user_id=$2 AND process_preparations->$3::text->'native_scope'=$4
+ AND (process_preparations->$3::text->>'run_id' IS NULL OR EXISTS(
+   SELECT FROM public.process_runs r WHERE r.id::text=process_preparations->$3::text->>'run_id' AND r.deleted_at IS NULL
+   AND (r.status='waiting' OR process_preparations->$3::text->'last_round'=to_jsonb($5::uuid))))
+ AND (process_preparations->$3::text->>'status' IN ('ready','collecting') OR process_preparations->$3::text->'last_round'=to_jsonb($5::uuid))
+ ORDER BY created_at DESC,id DESC LIMIT 1 FOR SHARE")
+ .bind(room).bind(user).bind(workflow).bind(&scope).bind(round).fetch_optional(db).await?.unwrap_or((round,Value::Null));
+    Ok(Some(Preparation { id, message, attached, scope, origin, prior }))
+}

@@ -10,7 +10,7 @@ mod schedule;
 mod wait;
 mod timer_cycle;
 
-pub(crate) use schedule::wakeup;
+pub use schedule::wakeup;
 use crate::core::crypto::Encryption;
 use std::time::Duration;
 
@@ -49,10 +49,10 @@ struct Node {
 }
 
 #[cfg(test)]
-pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
+pub async fn serve(pool: PgPool, shutdown: CancellationToken) {
     serve_with_key(pool, shutdown, None).await
 }
-pub(crate) use schedule::serve_with_key;
+pub use schedule::serve_with_key;
 
 // Returned only after committing the transaction. A released run is either
 // terminal or waiting for a durable event (Work, model, human, debugger, REST).
@@ -82,19 +82,37 @@ const ELIGIBLE: &str = "FROM public.process_runs r WHERE r.status IN ('queued','
                WHERE n.run_id=r.id AND (
                  (n.status='waiting' AND n.context->'native_rest'=to_jsonb(a.id)
                   AND a.status IN ('rest_ready','started') AND n.context->>'rest_uncertain' IS DISTINCT FROM 'true')
-                 OR (n.status='waiting' AND a.status='accepted' AND n.context ? 'native_work'
-                  AND EXISTS (SELECT FROM public.work w WHERE w.id=a.work_id
-                      AND w.deleted_at IS NULL AND w.status NOT IN ('SUCCESS','ERROR')
-                      AND (w.status<>'DISPATCH' OR n.context#>>'{activity_question,status}' IS DISTINCT FROM 'answered')))
-                 OR (n.status='ready' AND a.status='llm_waiting' AND EXISTS (
-                      SELECT FROM public.llm_inferences i
-                      WHERE i.id=CASE WHEN pg_input_is_valid(n.context->>'llm_inference_id','uuid')
-                                      THEN (n.context->>'llm_inference_id')::uuid END
-                        AND i.status IN ('queued','running')))
                ))";
 
+async fn waiting(db: &mut PgConnection, runs: &[Uuid]) -> Result<std::collections::HashSet<Uuid>, sqlx::Error> {
+    use super::capabilities::{WAITING_MODELS, WAITING_WORK, unavailable};
+    let mut waiting = std::collections::HashSet::new();
+    if runs.is_empty() { return Ok(waiting); }
+    let links: Vec<(Uuid, Option<Uuid>, bool, Option<Uuid>)> = sqlx::query_as(
+        "SELECT n.run_id, CASE WHEN a.status='accepted' THEN a.work_id END,
+                coalesce(n.context#>>'{activity_question,status}'='answered',false),
+                CASE WHEN a.status='llm_waiting' AND pg_input_is_valid(n.context->>'llm_inference_id','uuid')
+                     THEN (n.context->>'llm_inference_id')::uuid END
+         FROM public.process_node_runs n JOIN public.process_node_attempts a ON a.node_run_id=n.id
+         WHERE n.run_id=ANY($1) AND ((n.status='waiting' AND a.status='accepted' AND n.context ? 'native_work')
+             OR (n.status='ready' AND a.status='llm_waiting'))"
+    ).bind(runs).fetch_all(&mut *db).await?;
+    let works: Vec<_> = links.iter().filter_map(|row| row.1).collect();
+    if !works.is_empty() {
+        let answers: Vec<_> = links.iter().filter(|row| row.2).filter_map(|row| row.1).collect();
+        let pending = WAITING_WORK.emit((&mut *db, works.as_slice(), answers.as_slice())).await.map_err(unavailable)??;
+        waiting.extend(links.iter().filter(|row| row.1.is_some_and(|id| pending.contains(&id))).map(|row| row.0));
+    }
+    let calls: Vec<_> = links.iter().filter_map(|row| row.3).collect();
+    if !calls.is_empty() {
+        let pending = WAITING_MODELS.emit((db, calls.as_slice())).await.map_err(unavailable)??;
+        waiting.extend(links.iter().filter(|row| row.3.is_some_and(|id| pending.contains(&id))).map(|row| row.0));
+    }
+    Ok(waiting)
+}
+
 #[cfg(test)]
-pub(crate) async fn step_with_wait(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error> {
+pub async fn step_with_wait(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error> {
     let progressed = step_selected(pool, None, Some(id)).await?;
     let mut tx = pool.begin().await?;
     super::external_callback::resolve(&mut tx, id).await?;
@@ -102,11 +120,11 @@ pub(crate) async fn step_with_wait(pool: &PgPool, id: Uuid) -> Result<bool, sqlx
     Ok(progressed)
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 pub(super) async fn step(pool: &PgPool) -> Result<bool, sqlx::Error> {
     step_with_key(pool, None).await
 }
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 pub(super) async fn step_with_key(
     pool: &PgPool,
     key: Option<&Encryption>,
@@ -135,7 +153,9 @@ async fn transition(
     selected: Option<Uuid>,
 ) -> Result<Option<Next>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let run: Option<Run> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    let mut offset = 0i64;
+    let run = loop {
+    let candidate: Option<Run> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT r.id,r.process_id,r.launcher_agent_id,r.status,r.launch_snapshot,r.engine_metadata,r.input,
           r.data || coalesce(r.engine_metadata->'native'->'iteration_inputs',jsonb_build_object()) AS data
          {ELIGIBLE} AND ($2::uuid IS NULL OR r.id=$2)
@@ -146,8 +166,13 @@ async fn transition(
            AND COALESCE((r.engine_metadata#>>'{{native,timer_after}}')::timestamptz<=now(),true)
            AND (r.status='running' OR EXISTS(
                SELECT FROM public.process_start_jobs j WHERE j.run_id=r.id AND j.status='pending' AND j.available_at<=now()))
-         ORDER BY r.updated_at NULLS FIRST,r.created_at,r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED"
-    ))).bind(PROFILE).bind(selected).fetch_optional(&mut *tx).await?;
+         ORDER BY r.updated_at NULLS FIRST,r.created_at,r.id LIMIT 1 OFFSET $3 FOR UPDATE OF r SKIP LOCKED"
+    ))).bind(PROFILE).bind(selected).bind(offset).fetch_optional(&mut *tx).await?;
+        let Some(candidate) = candidate else { break None; };
+        if !waiting(&mut tx, &[candidate.id]).await?.contains(&candidate.id) { break Some(candidate); }
+        if selected.is_some() { break None; }
+        offset += 1;
+    };
     if let Some(run) = run {
         if let Some(position) = imports::pending(&run) {
             tx.commit().await?;
@@ -248,17 +273,6 @@ async fn advance(
         sqlx::query("UPDATE public.process_runs SET engine_metadata=$2,updated_at=clock_timestamp() WHERE id=$1")
             .bind(run.id).bind(run.engine_metadata).execute(&mut *db).await?;
         realtime::updated(db, run.id, Status::Running).await?;
-        return Ok(Next::Release);
-    }
-    if run.launch_snapshot["rest_then_work"] == true
-        && let Some(task) = run.launch_snapshot["definition"]["graph"]["nodes"].as_array()
-        .and_then(|nodes| nodes.iter().find(|task| task["id"] == node.node_key && task["kind"] == "rest"))
-    {
-        if node.started || node.waiting
-            || !super::legacy_graph::enter_rest(db, run.id, node.id, task, &run.data, native).await?
-        {
-            return fail(db, run.id, "invalid_rest_transition").await;
-        }
         return Ok(Next::Release);
     }
     let mut node_output = None;
@@ -466,13 +480,7 @@ async fn advance(
         let Some(result) = super::human_requests::receipt(db, node.id, &spec).await? else {
             return fail(db, run.id, "invalid_human_receipt").await;
         };
-        if !spec.binary
-            && run.launch_snapshot["definition"]["graph"]["schema_version"] == "galaris.bpmn/v1"
-        {
-            if !super::human_requests::valid_summary(&result) {
-                return fail(db, run.id, "invalid_human_receipt").await;
-            }
-        } else if !spec.binary {
+        if !spec.binary {
             let Some(patch) = plan.activity_outputs(&node.node_key, &result, &run.data) else {
                 return fail(db, run.id, "invalid_human_receipt").await;
             };

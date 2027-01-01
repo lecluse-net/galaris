@@ -74,6 +74,7 @@ fn broker_accepts_distinct_handles_and_never_reissues_an_expired_invocation() {
 #[ignore = "requires disposable PostgreSQL"]
 async fn postgres_process_runner_rechecks_call_identity_and_service_access()
 -> Result<(), Box<dyn std::error::Error>> {
+    crate::subscribe_process_events();
     use sqlx::PgPool;
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
     assert_eq!(

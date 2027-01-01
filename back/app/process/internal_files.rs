@@ -58,14 +58,7 @@ fn missing() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "Run attachment not found")
 }
 
-#[derive(sqlx::FromRow)]
-struct Attachment {
-    id: Uuid,
-    name: String,
-    media_type: String,
-    size_bytes: i64,
-    sha256: String,
-}
+use super::capabilities::files::{self, Stored as Attachment};
 
 async fn attachment(
     db: &mut PgConnection,
@@ -79,29 +72,12 @@ async fn attachment(
     let Path((run, file)) = ids.map_err(invalid)?;
     let Query(viewer) =
         filters.map_err(|_| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid agent"))?;
-    let lock = if matches!(access, Access::Control) {
-        "FOR NO KEY UPDATE OF f"
-    } else {
-        "FOR SHARE OF f"
-    };
+    let edit = matches!(access, Access::Control);
     let AuthorizedRun { global, admin, .. } =
         require_run(db, actor, headers, run, viewer.agent_id, access).await?;
-    let scope = super::run_access::file_scope();
-    sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{scope} SELECT f.id,f.name,f.media_type,f.size_bytes,f.sha256
-         FROM public.process_run_files link JOIN public.files f ON f.id=link.file_id
-         WHERE link.id IN (SELECT id FROM readable_files) AND f.id=$6 AND link.uri COLLATE \"C\"=$7
-           AND link.deleted_at IS NULL AND f.deleted_at IS NULL AND f.purged_at IS NULL
-           AND f.backend='disk' AND f.storage_key=$8
-         FOR SHARE OF link {lock}"
-    )))
-    .bind(run)
-    .bind(actor.user.id).bind(global).bind(viewer.agent_id).bind(admin)
-    .bind(file)
-    .bind(format!("galaris://processes/runs/{run}/attachments/{file}"))
-    .bind(storage::file_key(file))
-    .fetch_optional(db)
-    .await
+    let access = super::capabilities::visibility(db, viewer.agent_id).await?;
+    let viewer = files::Viewer { user: actor.user.id, global, agent: viewer.agent_id, admin, launchers: access.launchers };
+    files::STORED.emit((db, run, viewer, file, edit)).await.map_err(super::capabilities::unavailable)?
     .map_err(|error| {
         if error
             .as_database_error()
@@ -181,6 +157,6 @@ async fn rename(
     Ok(Json(()))
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/internal_files/mod.rs"]
 mod tests;

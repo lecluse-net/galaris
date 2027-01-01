@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use tokio::{net::TcpListener, sync::Notify};
 
+use crate::app::inference::configured_embeddings;
 use super::super::{
     Corpus,
     corpus::load_root,

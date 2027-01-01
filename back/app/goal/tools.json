@@ -1,0 +1,383 @@
+[
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "question": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "question"
+      ]
+    },
+    "effect": null,
+    "service": "goal",
+    "name": "goal_ask_referrer",
+    "description": "Ask the configured human Messenger referrer of the current agent's own Goal a question and wait for their answer. Use only when an answer or decision is required; use messenger_send_message_to_user for non-blocking progress updates. The question is correlated durably, the current work item waits, automatic reminders are sent every 24 hours up to the Goal's configured limit, and the Goal pauses if no answer arrives.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "expected_revision": {
+          "type": "integer"
+        },
+        "goal_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "goal_id",
+        "expected_revision"
+      ]
+    },
+    "effect": null,
+    "service": "goal",
+    "name": "goal_complete",
+    "description": "Mark a Goal completed and stop future cycles, using the revision read from galaris://goal/<uuid>.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "account_email": {},
+        "active": {
+          "type": "boolean"
+        },
+        "agent_id": {
+          "type": "integer"
+        },
+        "cycle_delay_seconds": {
+          "type": "integer"
+        },
+        "description": {
+          "type": "string"
+        },
+        "process_code": {},
+        "referrer_display_name": {
+          "type": "string"
+        },
+        "referrer_max_reminders": {
+          "type": "integer"
+        },
+        "referrer_user_id": {
+          "type": "string"
+        },
+        "schedule": {},
+        "schedule_enabled": {
+          "type": "boolean"
+        },
+        "service_code": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent_id",
+        "service_code",
+        "referrer_user_id",
+        "referrer_display_name",
+        "title",
+        "description"
+      ]
+    },
+    "effect": null,
+    "service": "goal",
+    "name": "goal_create",
+    "description": "Assign a new long-running Goal to an agent. The owner agent performs the work and the selected Messenger contact supervises it as its human contact. The description must be a rich-text HTML fragment; title stays plain text. The first cycle is scheduled immediately when active is true. An enabled schedule adds a Goal-specific restriction inside the global Goal time window. To run a native process on each cycle, set process_code to its exact code (metadata.native_code in file_list('galaris://processes/')). The process must be available to the owner agent with process_start enabled for automatic use. Omit process_code to run an ordinary Work.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "goal_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "goal_id"
+      ]
+    },
+    "effect": null,
+    "service": "goal",
+    "name": "goal_delete",
+    "description": "Soft-delete a Goal. A Goal with an unfinished execution cycle cannot be deleted; complete or wait for it first.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "expected_revision": {
+          "type": "integer"
+        },
+        "goal_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "goal_id",
+        "expected_revision"
+      ]
+    },
+    "effect": null,
+    "service": "goal",
+    "name": "goal_pause",
+    "description": "Pause a Goal using the revision read from galaris://goal/<uuid>.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "expected_revision": {
+          "type": "integer"
+        },
+        "goal_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "goal_id",
+        "expected_revision"
+      ]
+    },
+    "effect": null,
+    "service": "goal",
+    "name": "goal_resume",
+    "description": "Resume a paused or errored Goal, or restart a completed Goal while preserving its history, using the revision read from galaris://goal/<uuid>.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "source_work_uri": {}
+      }
+    },
+    "effect": null,
+    "service": "goal",
+    "name": "goal_retrospective_evidence",
+    "description": "List a bounded sample of your own terminal WorkItems for the current self-learning cycle. Pass one returned source_work_uri to read its redacted observations and evidence references.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": "_weekly_retrospective_available"
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "operation": {
+          "type": "object"
+        },
+        "source_work_uri": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_work_uri",
+        "operation"
+      ]
+    },
+    "effect": null,
+    "service": "goal",
+    "name": "goal_retrospective_learn",
+    "description": "Apply one evidence-backed improvement to your own personal skill during the self-learning cycle. Use the exact work_uri as source_work_uri and copy evidence_refs from learning_evidence_refs for the chosen action in goal_retrospective_evidence. Skip actions with no eligible references. operation takes action (CREATE, REINFORCE, REVISE, WEAKEN), evidence_refs, rationale, confidence (0 to 1); CREATE requires code (use the returned prefix), label and complete SKILL.md markdown. Existing skills require target_skill_id; REVISE also requires expected_revision and the complete replacement markdown. A changed count of zero means check the current package before claiming a change.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": "_weekly_retrospective_available"
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "expected_revision": {
+          "type": "integer"
+        },
+        "tracking_content": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "tracking_content"
+      ]
+    },
+    "effect": null,
+    "service": "goal",
+    "name": "goal_retrospective_record",
+    "description": "Replace this retrospective's tracking with a short HTML fragment. Use the goal_revision from goal_retrospective_evidence. The active Goal is resolved by the server.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": "_weekly_retrospective_available"
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "expected_revision": {
+          "type": "integer"
+        },
+        "goal_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "goal_id",
+        "expected_revision"
+      ]
+    },
+    "effect": null,
+    "service": "goal",
+    "name": "goal_run_now",
+    "description": "Schedule a Goal cycle immediately, using the revision read from galaris://goal/<uuid>. This also reactivates a paused or errored Goal when its referrer is available. By default only the current agent's Goals can be launched. Delegated scope controls any wider access.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "account_email": {},
+        "agent_id": {},
+        "clear_process": {
+          "type": "boolean"
+        },
+        "cycle_delay_seconds": {},
+        "description": {},
+        "expected_revision": {
+          "type": "integer"
+        },
+        "goal_id": {
+          "type": "string"
+        },
+        "process_code": {},
+        "referrer_display_name": {},
+        "referrer_max_reminders": {},
+        "referrer_user_id": {},
+        "schedule": {},
+        "schedule_enabled": {},
+        "service_code": {},
+        "title": {}
+      },
+      "required": [
+        "goal_id",
+        "expected_revision"
+      ]
+    },
+    "effect": null,
+    "service": "goal",
+    "name": "goal_update",
+    "description": "Update a Goal using the revision read from galaris://goal/<uuid>. Any omitted field is preserved. description must be a rich-text HTML fragment; title stays plain text. The owner assignment can only change before the first cycle; a supplied referrer is always a human Galaris user. An enabled schedule can only further restrict the global Goal time window. Use the exact native process_code to select a process available to the owner agent, or clear_process=true to return to ordinary WorkItems. Omit both to preserve the current choice.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "expected_revision": {
+          "type": "integer"
+        },
+        "goal_id": {
+          "type": "string"
+        },
+        "tracking_content": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "goal_id",
+        "expected_revision",
+        "tracking_content"
+      ]
+    },
+    "effect": null,
+    "service": "goal",
+    "name": "goal_update_suivi",
+    "description": "Replace the tracking HTML of one visible Goal using the revision returned by file_read on galaris://goal/<uuid>. By default only the current agent's Goals can be updated; an explicit goal scope permits the delegated agents' Goals.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  }
+]

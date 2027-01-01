@@ -1,0 +1,361 @@
+[
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "integer"
+        },
+        "expected_version": {
+          "type": "string"
+        },
+        "service_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service_code",
+        "agent_id",
+        "expected_version"
+      ]
+    },
+    "effect": null,
+    "service": "service",
+    "name": "service_connection_create",
+    "description": "Create an inactive connection for an existing agent/Tool pair. Requires the Tool expected_version. Existing pairs return conflict; read the pair to reconcile.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "account_email": {},
+        "agent_id": {
+          "type": "integer"
+        },
+        "expected_version": {
+          "type": "string"
+        },
+        "service_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service_code",
+        "agent_id",
+        "expected_version"
+      ]
+    },
+    "effect": null,
+    "service": "service",
+    "name": "service_connection_delete",
+    "description": "Delete an optional connection with its local parameters and overrides, following domain FK cleanup and listener reconciliation. Inspect references with connection_get first.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "account_email": {},
+        "agent_id": {
+          "type": "integer"
+        },
+        "conversation_only": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "runtime": {
+          "type": "string"
+        },
+        "service_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service_code",
+        "agent_id"
+      ]
+    },
+    "effect": null,
+    "service": "service",
+    "name": "service_connection_function_list",
+    "description": "Discover functions for this connection and show local/global/effective permission plus availability for the selected runtime and conversation/work context.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "account_email": {},
+        "agent_id": {
+          "type": "integer"
+        },
+        "expected_version": {
+          "type": "string"
+        },
+        "function_name": {
+          "type": "string"
+        },
+        "service_code": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service_code",
+        "agent_id",
+        "function_name",
+        "state",
+        "expected_version"
+      ]
+    },
+    "effect": null,
+    "service": "service",
+    "name": "service_connection_function_set",
+    "description": "Set local default/enabled/disabled. A local override wins over the global state; default removes it. Returns the effective state and current connection version.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "account_email": {},
+        "agent_id": {
+          "type": "integer"
+        },
+        "service_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service_code",
+        "agent_id"
+      ]
+    },
+    "effect": null,
+    "service": "service",
+    "name": "service_connection_get",
+    "description": "Read local and effective redacted parameters, inheritance origins, forced values and current version. Resolve by service_code and target agent_id.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "active": {},
+        "agent_id": {},
+        "limit": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "service_code": {}
+      }
+    },
+    "effect": null,
+    "service": "service",
+    "name": "service_connection_list",
+    "description": "List administrative connections, including inactive ones. Filter by service_code, agent_id and active; pages default to 50, maximum 500.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "account_email": {},
+        "agent_id": {
+          "type": "integer"
+        },
+        "expected_version": {
+          "type": "string"
+        },
+        "param_name": {
+          "type": "string"
+        },
+        "service_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service_code",
+        "agent_id",
+        "param_name",
+        "expected_version"
+      ]
+    },
+    "effect": null,
+    "service": "service",
+    "name": "service_connection_param_delete",
+    "description": "Remove one local parameter override and return its resulting inherited value, redacted if secret.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "account_email": {},
+        "agent_id": {
+          "type": "integer"
+        },
+        "expected_version": {
+          "type": "string"
+        },
+        "params": {
+          "type": "object"
+        },
+        "service_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service_code",
+        "agent_id",
+        "params",
+        "expected_version"
+      ]
+    },
+    "effect": null,
+    "service": "service",
+    "name": "service_connection_params_set",
+    "description": "Atomically patch local parameters. Entries use value, clear or secret_reference; omitted secrets remain unchanged. Forced globals cannot be overridden. Requires connection expected_version.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "account_email": {},
+        "agent_id": {
+          "type": "integer"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "service_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service_code",
+        "agent_id"
+      ]
+    },
+    "effect": null,
+    "service": "service",
+    "name": "service_connection_test",
+    "description": "Test the resolved HTTP/SSE configuration of an active or inactive connection. Reads inherited credentials server-side; does not activate, save parameters or call a remote function.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "account_email": {},
+        "active": {
+          "type": "boolean"
+        },
+        "agent_id": {
+          "type": "integer"
+        },
+        "expected_version": {
+          "type": "string"
+        },
+        "service_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service_code",
+        "agent_id",
+        "active",
+        "expected_version"
+      ]
+    },
+    "effect": null,
+    "service": "service",
+    "name": "service_connection_update",
+    "description": "Change only activation of an optional connection. Agent and Tool identity are immutable. Requires expected_version from connection_get.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": null
+  }
+]

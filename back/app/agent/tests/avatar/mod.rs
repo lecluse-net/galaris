@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::*;
 use crate::app::agent::management_read;
 
-pub(crate) fn normalized_fixture(bytes: &[u8]) -> Vec<u8> {
+pub fn normalized_fixture(bytes: &[u8]) -> Vec<u8> {
     normalize(bytes).unwrap()
 }
 

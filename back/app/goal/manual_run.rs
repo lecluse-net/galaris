@@ -15,10 +15,6 @@ use super::{
     schedule::Schedule, terminal, windows,
 };
 use crate::{
-    app::orchestration::work::{
-        LaunchError,
-        scheduled_admission::{GoalDraft, admit_goal},
-    },
     core::{authorize, http::ApiError, crypto::Encryption, user::Actor},
 };
 
@@ -284,60 +280,49 @@ pub(super) async fn stage_cycle(
     if !crate::app::orchestration::work::lock_idle_agent(tx, goal.agent_id).await? {
         return Ok(None);
     }
-    let (work, run, engine) = if goal.process_definition_id.is_some() {
-        use super::process;
-        match Box::pin(process::stage(tx, goal, id)).await? {
-            process::Admission::Started(run, engine) => (None, Some(run), Some(engine)),
-            process::Admission::Deferred => return Ok(None),
-            process::Admission::Unavailable => {
-                sqlx::query("UPDATE goals SET status='ERROR',revision=revision+1,updated_at=clock_timestamp(),
-                    last_error='The process could not start. Check the agent''s access, the start event and the required inputs.'
-                    WHERE id=$1").bind(goal_id).execute(&mut **tx).await?;
-                calendar::sync_plan(tx, goal_id, false).await?;
-                crate::app::memory::stage_goal_projections(tx, &[goal_id]).await?;
-                crate::core::websocket::notify(
-                    tx,
-                    "goal.update",
-                    None,
-                    serde_json::json!({"id":goal_id}),
-                )
-                .await?;
-                return Ok(Some(Admission::Failed));
-            }
+    use super::cycle_event::{Cycle, Receipt, Target};
+    let target = if let Some(definition) = goal.process_definition_id {
+        if !super::process::budget_available(tx, goal).await? {
+            return Ok(None);
         }
+        Target::Process { definition, requester: goal.requester_user_id }
     } else {
-        let label = format!("{} — cycle {sequence}", goal.title);
         let Some(objective) = context::objective(tx, &draft, sequence).await? else {
             return Ok(None);
         };
-        let work = match Box::pin(admit_goal(
-            pool,
-            tx,
-            encryption,
-            GoalDraft {
-                cycle: id,
-                goal: goal_id,
-                agent: goal.agent_id,
-                requester: Some(requester),
-                label: &label,
-                objective: &objective,
-                original_demand: if goal.review_mode() {
-                    &objective
-                } else {
-                    &goal.description
-                },
-            },
-        ))
-        .await
-        {
-            Ok(work) => work,
-            Err(LaunchError::Storage(error)) => return Err(error),
-            // The Work savepoint leaves nothing to clean up. A release of a slot,
-            // restoration of a policy/key, or an explicit retry can unblock this.
-            Err(_) => return Ok(None),
-        };
-
-        (Some(work), None, None)
+        Target::Work {
+            requester,
+            label: format!("{} — cycle {sequence}", goal.title),
+            objective,
+            original_demand: (!goal.review_mode()).then(|| goal.description.clone()),
+        }
+    };
+    let cycle = Cycle {
+        goal: goal_id,
+        cycle: id,
+        agent: goal.agent_id,
+        target,
+        effect: Default::default(),
+    };
+    let (work, run, engine) = match cycle.emit(pool, tx, encryption).await? {
+        Receipt::Work(work) => (Some(work), None, None),
+        Receipt::Process(run, engine) => (None, Some(run), Some(engine)),
+        Receipt::Deferred => return Ok(None),
+        Receipt::Unavailable => {
+            sqlx::query("UPDATE goals SET status='ERROR',revision=revision+1,updated_at=clock_timestamp(),
+                last_error='The process could not start. Check the agent''s access, the start event and the required inputs.'
+                WHERE id=$1").bind(goal_id).execute(&mut **tx).await?;
+            calendar::sync_plan(tx, goal_id, false).await?;
+            crate::app::memory::stage_goal_projections(tx, &[goal_id]).await?;
+            crate::core::websocket::notify(
+                tx,
+                "goal.update",
+                None,
+                serde_json::json!({"id":goal_id}),
+            )
+            .await?;
+            return Ok(Some(Admission::Failed));
+        }
     };
     let (trigger, source) = match cause {
         Cause::Manual(_) => ("MANUAL", None),

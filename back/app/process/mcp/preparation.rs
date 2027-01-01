@@ -1,6 +1,7 @@
 //! A typed dossier is scoped to one direct Chat participant and one immutable
 //! local definition. No start job exists before a separate launch decision.
 use super::*;
+use crate::app::process::capabilities::{LINK, PREPARE, Preparation, SAVE, Save, unavailable};
 use crate::app::process::{
     signal_starts::projection,
     execution_plan::Plan,
@@ -27,9 +28,9 @@ pub(in crate::app::process) async fn verify_sources(
     ) else {
         return Ok(false);
     };
-    let live = match collection::sources(tx, room, agent, user, Some(run), fields, values).await {
+    let live = match Box::pin(collection::sources(tx, room, agent, user, Some(run), fields, values)).await {
         Ok(live) => live,
-        Err(InferenceError::Storage) => {
+        Err(CapabilityError::Storage) => {
             return Err(sqlx::Error::Protocol(
                 "Cannot verify process input sources".into(),
             ));
@@ -53,7 +54,7 @@ struct Arguments {
     actor_assignments: Option<Map<String, Value>>,
 }
 
-pub(crate) struct Inputs {
+pub struct Inputs {
     agent: i32,
     user: i32,
     round: Uuid,
@@ -76,50 +77,40 @@ pub(crate) struct Inputs {
     attachments: Vec<String>,
     sources: BTreeMap<String, Value>,
     message: String,
-    pub(crate) prompt: String,
+    pub prompt: String,
 }
 
 fn hash(mut data: Value) -> String {
     data.sort_all_objects();
     hex::encode(Sha256::digest(data.to_string()))
 }
-pub(crate) async fn inputs(
+pub async fn inputs(
     tx: &mut Tx<'_>,
     agent: i32,
     user: i32,
     room: Uuid,
     round: Uuid,
     raw: Value,
-) -> Result<Inputs, InferenceError> {
+) -> Result<Inputs, CapabilityError> {
     let args: Arguments = serde_json::from_value(raw).map_err(|_| INVALID)?;
     if args.workflow_id.trim().is_empty() {
         return Err(INVALID);
     }
     let workflow = args.workflow_id.trim();
-    let definition:i32=sqlx::query_scalar("SELECT d.id FROM public.process_definitions d JOIN public.services s ON s.id=d.service_id AND s.code='galaris'
- WHERE d.engine_process_id=$1 AND d.deleted_at IS NULL AND d.code IS NOT NULL AND NOT d.archived
+    let engine = crate::app::process::capabilities::engines::lock_by_code(tx, "galaris").await.map_err(storage)?;
+    let definition:i32=sqlx::query_scalar("SELECT d.id FROM public.process_definitions d
+ WHERE d.service_id=$3 AND d.engine_process_id=$1 AND d.deleted_at IS NULL AND d.code IS NOT NULL AND NOT d.archived
    AND EXISTS(SELECT FROM public.share_effective_access e WHERE e.share_id=d.share_id AND e.agent_id=$2)
- FOR SHARE OF d,s")
- .bind(workflow).bind(agent).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
+ FOR SHARE OF d")
+ .bind(workflow).bind(agent).bind(engine).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
     let mut row = admission::visible_definition(tx, agent, definition, false)
         .await
         .map_err(storage)?
         .ok_or(DENIED)?;
-    let (id, participant, message, attached) =
-        crate::app::conversation::lock_preparation_input(tx, room, round, user)
-            .await
-            .map_err(storage)?
-            .ok_or(DENIED)?;
+    let Preparation { id, message, attached, scope, origin, prior } =
+        PREPARE.emit((&mut **tx, room, round, agent, user, workflow)).await
+            .map_err(unavailable).and_then(|result| result).map_err(storage)?.ok_or(DENIED)?;
     let attached = serde_json::from_value::<Vec<String>>(attached).map_err(|_| DENIED)?;
-    let scope = json!([room, agent, user, participant]);
-    let (origin,prior)=sqlx::query_as::<_,(Uuid,Value)>("SELECT id,process_preparations->$3::text FROM public.conversation_rounds
- WHERE room_id=$1 AND requester_user_id=$2 AND process_preparations->$3::text->'native_scope'=$4
- AND (process_preparations->$3::text->>'run_id' IS NULL OR EXISTS(
-   SELECT FROM public.process_runs r WHERE r.id::text=process_preparations->$3::text->>'run_id' AND r.deleted_at IS NULL
-   AND (r.status='waiting' OR process_preparations->$3::text->'last_round'=to_jsonb($5::uuid))))
- AND (process_preparations->$3::text->>'status' IN ('ready','collecting') OR process_preparations->$3::text->'last_round'=to_jsonb($5::uuid))
- ORDER BY created_at DESC,id DESC LIMIT 1 FOR SHARE")
- .bind(room).bind(user).bind(workflow).bind(&scope).bind(round).fetch_optional(&mut **tx).await.map_err(storage)?.unwrap_or((round,Value::Null));
     if !prior.is_null() && prior["definition"] != definition {
         return Err(DENIED);
     }
@@ -220,7 +211,7 @@ pub(crate) async fn inputs(
         .as_str()
         .map(|s| Uuid::parse_str(s).map_err(|_| DENIED))
         .transpose()?;
-    let mut sources = collection::sources(tx, room, agent, user, run, &fields, &known).await?;
+    let mut sources = Box::pin(collection::sources(tx, room, agent, user, run, &fields, &known)).await?;
     collection::validate_sources(&fields, &mut known, &sources, previous_sources, &mut issues);
     let current = collection::references(&fields, &known);
     sources.retain(|uri, _| current.contains(uri));
@@ -237,8 +228,9 @@ pub(crate) async fn inputs(
             .filter(|uri| seen.insert(*uri))
             .map(str::to_owned)
             .collect();
-        let live = crate::app::file_share::chat_attachments(tx, room, agent, user, &candidates)
-            .await?
+        let live = crate::app::process::capabilities::files::ATTACHMENTS
+            .emit((&mut *tx, room, agent, user, candidates.as_slice()))
+            .await.map_err(|_| CapabilityError::Storage)??
             .unwrap_or_default();
         for uri in candidates {
             if let Some(info) = live.get(&uri) {
@@ -284,12 +276,12 @@ pub(crate) async fn inputs(
 }
 
 impl Inputs {
-    pub(crate) async fn apply(
+    pub async fn apply(
         mut self,
         tx: &mut Tx<'_>,
         decision: &Value,
         retrieved: &BTreeSet<String>,
-    ) -> Result<Value, InferenceError> {
+    ) -> Result<Value, CapabilityError> {
         if decision["action"] == "unrelated" {
             return Ok(json!({"status":"unrelated","started":false,"created":false}));
         }
@@ -303,7 +295,7 @@ impl Inputs {
             return Err(DENIED);
         }
         let requested = !cancel && decision["launch_requested"] == true;
-        let single = !cancel && self.collect(tx, decision, retrieved).await?;
+        let single = !cancel && Box::pin(self.collect(tx, decision, retrieved)).await?;
         let missing = self
             .plan
             .selected_inputs()
@@ -346,9 +338,9 @@ impl Inputs {
         }
         let created = self.prior["run_id"].is_null() && requested;
         if created || !self.prior["run_id"].is_null() {
-            self.sync(tx, &mut dossier, created).await?;
+            Box::pin(self.sync(tx, &mut dossier, created)).await?;
         } else if !cancel {
-            dossier["input_provenance"] = Value::Object(self.origins()?);
+            dossier["input_provenance"] = Value::Object(self.origins().await?);
         }
         let receipt = json!({"status":status,"started":false,"created":created,"origin_round_id":self.origin,"workflow_id":self.row.workflow,"run_id":dossier["run_id"],
         "run_status":dossier["run_status"],"run_revision":dossier["synced_run_revision"],"input":self.known,"missing":missing,"issues":self.issues,"question":question,
@@ -377,12 +369,12 @@ impl Inputs {
 }
 
 impl Inputs {
-    pub(crate) async fn verify(
+    pub async fn verify(
         &self,
         tx: &mut Tx<'_>,
         started: bool,
         receipt: &Value,
-    ) -> Result<(), InferenceError> {
+    ) -> Result<(), CapabilityError> {
         if receipt["status"] == "unrelated" && !started {
             return Ok(());
         }
@@ -411,7 +403,7 @@ impl Inputs {
                     .as_str()
                     .map(|s| Uuid::parse_str(s).map_err(|_| DENIED))
                     .transpose()?;
-                live = collection::sources(
+                live = Box::pin(collection::sources(
                     tx,
                     self.room,
                     self.agent,
@@ -419,8 +411,7 @@ impl Inputs {
                     run,
                     &self.fields,
                     values,
-                )
-                .await?;
+                )).await?;
             }
             if live.len() != uris.len() {
                 return Err(DENIED);

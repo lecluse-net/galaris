@@ -3,16 +3,11 @@ use super::{Activity, Value};
 use crate::app::process::{
     bpmn_linear_compiler::call_profile,
     execution_plan::data::plain,
-    simulation::expressions::{Projection, valid_template},
+    simulation::expressions::Projection,
 };
 use serde_json::Map;
 
 type Ports = Map<String, Value>;
-
-pub(super) fn valid(task: &Value) -> bool {
-    let c = &task["config"];
-    valid_template(&c["request"]) && c.get("input_mapping").is_none_or(valid_template)
-}
 
 pub(in crate::app::process) fn select(task: &Value, data: &Ports) -> Option<Ports> {
     let mut ports = Ports::new();

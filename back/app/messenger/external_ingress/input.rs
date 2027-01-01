@@ -440,7 +440,7 @@ pub(crate) async fn awaiting_reply_receipt(
            AND m.status='received' AND m.reply_to IS NOT NULL AND EXISTS (
              SELECT FROM public.messenger_interactions i WHERE i.connection_id=m.connection_id
                AND i.room_id=m.messenger_room_id::text AND i.user_id=m.user_id
-               AND i.kind='goal_referrer_question' AND i.status='PENDING'
+               AND i.kind IN ('goal_referrer_question','question') AND i.status='PENDING'
                AND (i.expires_at IS NULL OR i.expires_at>clock_timestamp()) AND i.metadata ? (m.platform||'_delivery'))
          RETURNING m.id",
     )

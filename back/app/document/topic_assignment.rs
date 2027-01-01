@@ -190,7 +190,7 @@ async fn write_assignments(
         return Err(TopicAssignmentError::Conflict);
     }
     if !notices.is_empty() {
-        websocket::notify_many(db, "document.update", None, notices).await?;
+        websocket::notify_many(db, crate::app::document::events::UPDATED, None, notices).await?;
     }
     Ok(version)
 }

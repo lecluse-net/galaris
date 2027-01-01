@@ -1,14 +1,14 @@
 //! Paginated projection of the shared agent directory.
 
-pub(crate) mod management;
-pub(crate) mod profile;
+pub mod management;
+pub mod profile;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DirectoryError {
+pub enum DirectoryError {
     InvalidRequest(&'static str),
     Unavailable(&'static str),
     Forbidden,
@@ -35,7 +35,7 @@ const MATCHING_MEMBERSHIP: &str = "SELECT FROM public.agent_teams membership
            AND ($1::bigint IS NULL OR membership.team_id = $1)
            AND ($2::text IS NULL OR lower(team.name) = $2)";
 
-pub(crate) fn schema() -> Value {
+pub fn schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
@@ -50,7 +50,7 @@ pub(crate) fn schema() -> Value {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct AgentList {
+pub struct AgentList {
     limit: i64,
     offset: i64,
     team_id: Option<i64>,
@@ -69,7 +69,7 @@ impl Default for AgentList {
 }
 
 impl AgentList {
-    pub(crate) fn validate(&self) -> Result<(), DirectoryError> {
+    pub fn validate(&self) -> Result<(), DirectoryError> {
         if self.limit < 1
             || self.offset < 0
             || self.team_id.is_some_and(|id| id < 1)
@@ -144,7 +144,7 @@ struct AgentPage {
 }
 
 /// Project the directory under the caller's current Agent Service authorization.
-pub(crate) async fn list(
+pub async fn list(
     db: &mut Transaction<'_, Postgres>,
     arguments: AgentList,
 ) -> Result<String, DirectoryError> {
@@ -187,7 +187,7 @@ fn render_page(rows: Vec<AgentRow>, arguments: &AgentList) -> Result<String, Dir
 }
 
 /// Recheck the identities and requested team scope of an authenticated prior receipt.
-pub(crate) async fn receipt_visible(
+pub async fn receipt_visible(
     db: &mut Transaction<'_, Postgres>,
     args: &Map<String, Value>,
     content: &str,
@@ -252,7 +252,7 @@ fn valid_cursor(page: &AgentPage) -> bool {
 
 /// The caller plus non-deleted agents sharing an active team. Resolve this on
 /// each delegated operation, never from a previous list or a cached identity.
-pub(crate) async fn active_team_agent_ids(
+pub async fn active_team_agent_ids(
     db: &mut PgConnection,
     caller: i32,
 ) -> Result<Vec<i32>, sqlx::Error> {

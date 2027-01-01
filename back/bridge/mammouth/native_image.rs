@@ -52,3 +52,7 @@ pub(crate) fn image_from_reply(reply: &Value) -> Result<(&str, Value), Error> {
         .map_or_else(|| json!({}), |_| reply["usage"].clone());
     Ok((encoded, usage))
 }
+
+#[cfg(test)]
+#[path = "tests/native_image.rs"]
+mod tests;

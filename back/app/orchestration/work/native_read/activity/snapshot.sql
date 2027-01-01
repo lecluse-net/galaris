@@ -18,6 +18,10 @@ WITH visible AS (SELECT w.id, w.revision, w.status, w.paused,
           'streams_ai_messages',w.data#>'{_agent_run_identity,execution_target,metadata,streams_ai_messages}' IS DISTINCT FROM 'false'::jsonb,
           'delivery_policy',w.data->'delivery_policy',
           '_demand',w.data->>'_original_demand',
+          '_question', w.status='EXEC' AND NOT w.cancel_requested AND latest.status='CLAIMED'
+             AND (latest.lease_token=w.lease_token OR w.data->'parked_question'=latest.data->'pending_question')
+             AND latest.data ? 'pending_question'
+             AND NOT latest.data ? 'question_answer',
           '_live',latest.data->'live_activity','_runtime',latest.data->'runtime_activity',
           '_effects',CASE WHEN w.status='EXEC' AND latest.status='CLAIMED'
               AND latest.worker_id=$4 AND latest.finished_at IS NULL

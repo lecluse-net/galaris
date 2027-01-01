@@ -15,7 +15,7 @@ use crate::core::{
     user::{Actor, lock_account_sharing},
 };
 
-pub(crate) fn routes() -> Router<AppState> {
+pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/agents/{id}", delete(archive))
 }

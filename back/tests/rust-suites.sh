@@ -149,8 +149,8 @@ regression_selectors() {
 }
 
 event_consumer_cases=(
-    app::signals::tests::postgres_catalogues_observe_local_facts_and_transactional_peer_changes
-    app::signals::tests::postgres_queue_commits_wake_all_consumers_and_rollback_stays_idle
+    signal_integration::postgres_catalogues_observe_local_facts_and_transactional_peer_changes
+    signal_integration::postgres_queue_commits_wake_all_consumers_and_rollback_stays_idle
     app::project::tests::postgres_project_tasks
     app::document::manager_projection::tests::postgres_document_archive_revokes_only_derived_access_and_preserves_history
     app::calendar::sync::tests::postgres_calendar_sync_preserves_pending_revisions_and_rejects_stale_leases

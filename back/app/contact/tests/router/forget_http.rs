@@ -334,7 +334,7 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
         "name": "memory.invalidate", "room": null, "data": {"agent_id": editor.agent}
     }));
     assert!(tokio::time::timeout(Duration::from_millis(150), next_memory_notice(&mut notices)).await.is_err());
-    let policy = crate::app::realtime::POLICIES.events.iter()
+    let policy = crate::WEBSOCKET_POLICIES.events.iter()
         .find(|policy| policy.subject == "memory")
         .expect("Memory delivery registered");
     let owner = Actor::authenticate(&state, &HeaderMap::new(), &edit_token)

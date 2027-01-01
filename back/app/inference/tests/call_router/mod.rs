@@ -4,6 +4,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::app::inference::{
+    call_read::{archived_notice, visible_notice},
     document_summary::PRIVATE_REQUEST_FIELD,
     inference_router::ownership_tests::token,
     transport::provider_transport,

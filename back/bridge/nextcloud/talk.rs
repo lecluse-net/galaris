@@ -3,8 +3,8 @@ use super::{Account,history};
 use crate::core::http::remote_json as remote;
 mod inbox;
 mod journal;
-pub(crate) use journal::scopes;
-pub(crate) use inbox::{archive_matches,bound,synchronize,Receiver,POLL,INTERVAL};
+pub use journal::scopes;
+pub use inbox::{archive_matches,bound,synchronize,Receiver,POLL,INTERVAL};
 use reqwest::{Method, RequestBuilder};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
-pub(crate) enum Error {
+pub enum Error {
     Revoked,
     Conflict,
     Storage(sqlx::Error),
@@ -49,7 +49,7 @@ async fn data(request: RequestBuilder) -> Option<Value> {
     ocs.get_mut("data").map(Value::take)
 }
 
-pub(crate) fn valid_token(token: &str) -> bool {
+pub fn valid_token(token: &str) -> bool {
     !matches!(token, "" | "." | "..")
         && !token.trim().is_empty()
         && !token.contains(['/', '\\'])
@@ -57,7 +57,7 @@ pub(crate) fn valid_token(token: &str) -> bool {
         && !token.chars().any(char::is_control)
 }
 
-pub(crate) fn segment(token: &str) -> String {
+pub fn segment(token: &str) -> String {
     url::form_urlencoded::byte_serialize(token.as_bytes())
         .collect::<String>()
         .replace('+', "%20")
@@ -93,7 +93,7 @@ fn joined(members: &Value, bot: &str, group: bool) -> Option<std::collections::H
     Some(ids)
 }
 
-pub(crate) async fn participants(
+pub async fn participants(
     account: &impl Account,
     token: &str,
     bot: &str,
@@ -120,14 +120,14 @@ pub(crate) async fn participants(
 #[cfg(test)]
 include!("tests/talk/cases.rs");
 
-pub(crate) fn prepare(account: &impl Account, room: &str, parent: &str, text: &str) -> Option<(RequestBuilder,u64)> {
+pub fn prepare(account: &impl Account, room: &str, parent: &str, text: &str) -> Option<(RequestBuilder,u64)> {
     let parent = parent.parse::<u64>().ok()?;
     let send = request(account, Method::POST, &format!("v1/chat/{}", segment(room)))?
         .json(&json!({"message":text,"replyTo":parent}));
     Some((send,parent))
 }
 
-pub(crate) async fn deliver((send,parent): (RequestBuilder,u64), bot: &str, room: &str) -> Option<u64> {
+pub async fn deliver((send,parent): (RequestBuilder,u64), bot: &str, room: &str) -> Option<u64> {
     data(send).await
         .filter(|v| {
             v["actorId"] == bot
@@ -141,7 +141,7 @@ fn number(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| value.as_str()?.parse().ok())
 }
 
-pub(crate) struct Reply {
+pub struct Reply {
     pub remote: String,
     pub parent: String,
     pub text: String,
@@ -149,7 +149,7 @@ pub(crate) struct Reply {
     pub observed: chrono::DateTime<chrono::Utc>,
 }
 
-pub(crate) async fn replies(
+pub async fn replies(
     account: &impl Account, room: &str, sender: &str, after: u64,
 ) -> Result<(u64, Vec<Reply>), Error> {
     let rows = page(account, room, Some(after)).await?;
@@ -224,20 +224,20 @@ async fn page(
     Ok(rows)
 }
 
-pub(crate) const PROTOCOL: &str = env!("ROOM_PROTOCOL");
-pub(crate) const CURSOR: &str = "talk_cursor";
-pub(crate) const DEADLINE: &str = "talk_poll_at";
-pub(crate) const LABEL: &str = "Nextcloud Talk";
-pub(crate) const WORKER: &str = "rust-talk-text";
-pub(crate) const OWNER: &str = "rust-talk-delivery";
-pub(crate) const AUTHOR: &str = "login";
-pub(crate) const UNCONFIRMED: &str = "Talk delivery unconfirmed";
-pub(crate) const RECEIPT: &str = "awaiting_nextcloud_talk_receipt";
+pub const PROTOCOL: &str = env!("ROOM_PROTOCOL");
+pub const CURSOR: &str = "talk_cursor";
+pub const DEADLINE: &str = "talk_poll_at";
+pub const LABEL: &str = "Nextcloud Talk";
+pub const WORKER: &str = "rust-talk-text";
+pub const OWNER: &str = "rust-talk-delivery";
+pub const AUTHOR: &str = "login";
+pub const UNCONFIRMED: &str = "Talk delivery unconfirmed";
+pub const RECEIPT: &str = "awaiting_nextcloud_talk_receipt";
 
-pub(crate) const SETTINGS: &[(&str,&str,&str)] = &[
+pub const SETTINGS: &[(&str,&str,&str)] = &[
     ("base_url", "Base Url", "Nextcloud server URL shared by the Tool"),
 ];
-pub(crate) const PARAMETERS: &[(&str,&str,&str)] = &[
+pub const PARAMETERS: &[(&str,&str,&str)] = &[
     ("login", "Login", "Nextcloud login for the agent account"),
     ("password", "Password", "Nextcloud password"),
 ];

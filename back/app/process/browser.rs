@@ -4,12 +4,12 @@ use crate::core::{http::ApiError, user::Actor};
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 
-pub(crate) enum Target<'a> {
+pub enum Target<'a> {
     Runs(Option<uuid::Uuid>),
     Definitions(Option<&'a str>, bool),
 }
 
-pub(crate) async fn resources(
+pub async fn resources(
     db: &mut Transaction<'_, Postgres>,
     actor: &Actor,
     agent: i32,
@@ -63,12 +63,13 @@ pub(crate) async fn resources(
                 .await?)
         }
         Target::Definitions(id, native) => {
+    let engines = crate::app::process::capabilities::engines::catalogue(db, false).await?;
             let sql=format!("{PRINCIPALS}
                 SELECT jsonb_build_object('workflow_id',d.engine_process_id,'definition_id',d.id,
                   'native_code',d.code,'label',d.label,'description',d.description,'service_id',d.service_id,
-                  'service_code',s.code,'revision',d.revision,'created_at',d.created_at,'updated_at',d.updated_at)
-                FROM public.process_definitions d JOIN public.services s ON s.id=d.service_id {SHARE_CONFIG}
-                WHERE d.deleted_at IS NULL AND NOT d.archived AND NOT starts_with(d.engine_process_id,'agent_admin:')
+                  'service_code',$11::jsonb->d.service_id::text->>'code','revision',d.revision,'created_at',d.created_at,'updated_at',d.updated_at)
+                FROM public.process_definitions d  {SHARE_CONFIG}
+                WHERE $11::jsonb ? d.service_id::text AND d.deleted_at IS NULL AND NOT d.archived AND NOT starts_with(d.engine_process_id,'agent_admin:')
                  AND ((d.code IS NULL AND d.agent_id=$6) OR (d.code IS NOT NULL AND d.bpmn_xml IS NOT NULL AND {NATIVE_ACL}))
                  AND ($1::text IS NULL OR CASE WHEN $7 THEN d.code ELSE d.engine_process_id END=$1)
                  AND strpos(lower(concat_ws(' ',d.label,d.code,d.description,d.engine_process_id)),lower($8))>0
@@ -83,7 +84,7 @@ pub(crate) async fn resources(
                 .bind(native)
                 .bind(query)
                 .bind(i64::try_from(offset).unwrap_or(i64::MAX))
-                .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+                .bind(i64::try_from(limit).unwrap_or(i64::MAX)).bind(engines)
                 .fetch_all(&mut **db)
                 .await?)
         }

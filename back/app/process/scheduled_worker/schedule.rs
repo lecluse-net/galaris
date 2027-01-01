@@ -3,7 +3,7 @@
 //! Notifications are hints and can never bypass the transactional claim.
 use super::{ELIGIBLE, Encryption, Next, PROFILE, transition};
 use crate::{
-    app::{signals::PROCESS, work::scheduled_status::ACTIVITY_RUN_IDS},
+    app::signals::PROCESS,
     core::{health::rollout, websocket::Wakeup},
 };
 use serde_json::Value;
@@ -111,7 +111,7 @@ impl Inbox {
 // clock is woken. A different pool or unavailable listener uses SQL recovery.
 static INBOX: Mutex<Option<Inbox>> = Mutex::new(None);
 
-pub(crate) fn wakeup() -> Wakeup {
+pub fn wakeup() -> Wakeup {
     Wakeup::Observer(
         |pool, event| {
             let Some((
@@ -206,13 +206,12 @@ impl Schedule {
         changes: Option<&Changes>,
         loading: &[Uuid],
     ) -> Result<Vec<(Uuid, f64)>, sqlx::Error> {
-        let (filter, excluded) = match changes {
-            None => (String::new(), 2),
-            Some(hints) if hints.works.is_empty() => ("AND r.id=ANY($2::uuid[])".to_owned(), 3),
-            Some(_) => {
-                (format!("AND r.id IN (SELECT unnest($2::uuid[]) UNION ALL {ACTIVITY_RUN_IDS})"), 4)
-            }
+        let (filter, excluded) = if changes.is_some() {
+            ("AND r.id=ANY($2::uuid[])", 3)
+        } else {
+            ("", 2)
         };
+        let offset_param = excluded + 1;
         let sql = format!(
             "SELECT r.id,extract(epoch FROM greatest(
                 (r.engine_metadata#>>'{{native,lease_until}}')::timestamptz,
@@ -225,16 +224,32 @@ impl Schedule {
              {ELIGIBLE} {filter} AND r.id <> ALL(${excluded}::uuid[])
              AND (r.status='running' OR EXISTS (SELECT FROM public.process_start_jobs j
                  WHERE j.run_id=r.id AND j.status='pending'))
-             ORDER BY delay, r.updated_at NULLS FIRST,r.created_at,r.id LIMIT {PAGE}"
+             ORDER BY delay, r.updated_at NULLS FIRST,r.created_at,r.id LIMIT {PAGE} OFFSET ${offset_param}"
         );
-        let mut query = sqlx::query_as::<_, (Uuid, f64)>(sqlx::AssertSqlSafe(sql.as_str())).bind(PROFILE);
+        let mut runs = Vec::new();
         if let Some(hints) = changes {
-            query = query.bind(&hints.runs);
+            runs.extend_from_slice(&hints.runs);
             if !hints.works.is_empty() {
-                query = query.bind(&hints.works);
+                use crate::app::process::capabilities::{unavailable, work::ACTIVITY_RUNS};
+                runs.extend(ACTIVITY_RUNS.emit((pool, hints.works.as_slice())).await.map_err(unavailable)??);
             }
         }
-        query.bind(loading).fetch_all(pool).await
+        let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY").await?;
+        let mut offset = 0i64;
+        let mut ready = Vec::new();
+        // A page of pending activities must never hide runnable later entries.
+        loop {
+            let mut query = sqlx::query_as::<_, (Uuid, f64)>(sqlx::AssertSqlSafe(sql.as_str())).bind(PROFILE);
+            if changes.is_some() { query = query.bind(&runs); }
+            let rows = query.bind(loading).bind(offset).fetch_all(&mut *tx).await?;
+            let ids = rows.iter().map(|row| row.0).collect::<Vec<_>>();
+            let waiting = super::waiting(&mut tx, &ids).await?;
+            ready.extend(rows.into_iter().filter(|row| !waiting.contains(&row.0)).take(PAGE - ready.len()));
+            if ready.len() == PAGE || ids.len() < PAGE { break; }
+            offset += PAGE as i64;
+        }
+        tx.commit().await?;
+        Ok(ready)
     }
 
     fn replacement_fits(&self, changes: &Changes, batch: &[(Uuid, f64)]) -> bool {
@@ -299,7 +314,7 @@ impl Schedule {
     }
 }
 
-pub(crate) async fn serve_with_key(
+pub async fn serve_with_key(
     pool: PgPool,
     shutdown: CancellationToken,
     key: Option<Arc<Encryption>>,
@@ -408,6 +423,6 @@ pub(crate) async fn serve_with_key(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "../tests/scheduled_worker/schedule/mod.rs"]
 mod tests;

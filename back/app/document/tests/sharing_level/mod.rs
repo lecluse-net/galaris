@@ -77,6 +77,8 @@ async fn postgres_document_sharing_http_rechecks_access_and_invalidates_after_co
 
     let mut listener = PgListener::connect_with(&pool).await.unwrap();
     listener.listen(websocket::CHANNEL).await.unwrap();
+    let sharing = crate::app::document::events::SHARING_CHANGED;
+    listener.listen(sharing).await.unwrap();
     let granted = grant(id, &token)
         .await
         .unwrap()
@@ -134,9 +136,15 @@ async fn postgres_document_sharing_http_rechecks_access_and_invalidates_after_co
     // events from concurrent tests, including anonymous invalidations.
     tokio::time::timeout(Duration::from_secs(5), async {
         let mut versions = Vec::new();
+        let mut changes = 0;
         let mut invalidated = false;
         while versions.len() < 2 || !invalidated {
             let notice = listener.recv().await.unwrap();
+            if notice.channel() == sharing {
+                let ids: Vec<Uuid> = serde_json::from_str(notice.payload()).unwrap();
+                changes += usize::from(ids.contains(&id));
+                continue;
+            }
             let event: Value = serde_json::from_str(notice.payload()).unwrap();
             if event["name"] == "document.invalidate" {
                 assert_eq!(event["data"], json!({}));
@@ -147,6 +155,7 @@ async fn postgres_document_sharing_http_rechecks_access_and_invalidates_after_co
             }
         }
         assert_eq!(versions, [2, 3]);
+        assert_eq!(changes, 2);
     })
     .await
     .unwrap();

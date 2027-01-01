@@ -14,6 +14,28 @@ use super::parameters::{GlobalParam, definition, effective, is_password};
 
 pub(crate) const DEFAULT_LIMIT: i64 = 50;
 
+pub(crate) fn list_schema() -> Value {
+    serde_json::json!({
+        "type":"object", "additionalProperties":false,
+        "properties":{
+            "service_code":{"type":["string","null"]},
+            "agent_id":{"type":["integer","null"],"minimum":1},
+            "active":{"type":["boolean","null"]},
+            "offset":{"type":"integer","minimum":0,"default":0},
+            "limit":{"type":"integer","minimum":1,"default":DEFAULT_LIMIT},
+        },
+    })
+}
+
+/// Executable schemas have different inputs from the administrative inventory.
+pub(crate) fn tool_schema(name: &str) -> Value {
+    static INPUTS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("delegated_inputs.json"))
+            .expect("delegated connection tool schemas")
+    });
+    INPUTS[name].clone()
+}
+
 pub(crate) struct Filters<'a> {
     pub(crate) service_code: Option<&'a str>,
     pub(crate) agent_id: Option<i32>,

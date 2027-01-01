@@ -10,11 +10,11 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    app::inference::contracts::InferenceError,
+    app::{harnesses, inference::contracts::InferenceError},
     core::{
         authorize,
         http::{ApiError, AppState, localized},
-        user::Actor,
+        user::{AccountActor, Actor, account_language},
     },
 };
 
@@ -31,6 +31,8 @@ use crate::app::work::router::{ACCESS, EDIT, forbidden, lock_scope, not_found};
 
 pub(crate) fn routes() -> Router<AppState> {
     crate::app::work::router::routes()
+        .merge(harness_control_routes())
+        .route("/api/services/{id}/generate-skill", post(super::skill_generation::request))
         .route("/api/work/{work_id}", get(read))
         .route("/api/work/{work_id}/full", get(read))
         .route("/api/work/{work_id}/costs", get(costs))
@@ -435,9 +437,27 @@ async fn force_terminate(
     work_response(&state, &actor, work_id, &[EDIT], &headers).await
 }
 
+pub(crate) fn harness_control_routes() -> Router<AppState> {
+    Router::new().route(
+        "/api/harnesses/agents/{id}/work-blockers/terminate-paused",
+        post(stop_paused_for_harness),
+    )
+}
+
+async fn stop_paused_for_harness(
+    State(state): State<AppState>,
+    AccountActor(actor): AccountActor,
+    Path(id): Path<i32>,
+) -> Result<Json<native_read::HarnessBlockers>, ApiError> {
+    let headers = account_language(&state, actor.user.language.as_deref()).await?;
+    let observed = harnesses::read_blockers(&state, &actor, id, &headers).await?;
+    terminate_paused(&state, &actor, id, &observed, &headers).await?;
+    harnesses::read_blockers(&state, &actor, id, &headers).await.map(Json)
+}
+
 /// The Harness dialog targets the roots observed as paused. Recheck each
 /// root under its own row lock so a concurrent resume or reassignment wins.
-pub(crate) async fn terminate_paused(
+async fn terminate_paused(
     state: &AppState,
     actor: &Actor,
     agent_id: i32,

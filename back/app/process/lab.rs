@@ -12,7 +12,7 @@ use crate::core::{authorize, http::ApiError, user::Actor};
 
 /// Scheduler hint only. The operator must still authorize each run when
 /// collecting its evidence or requesting a cancellation.
-pub(crate) const TERMINAL_RUN_IDS: &str =
+pub const TERMINAL_RUN_IDS: &str =
     "SELECT id FROM public.process_runs WHERE status IN ('success','error','cancelled')";
 
 pub(super) async fn lock_definition(db: &mut PgConnection, code: &str) -> Result<(), sqlx::Error> {
@@ -29,7 +29,7 @@ pub(super) async fn lock_definition(db: &mut PgConnection, code: &str) -> Result
 
 /// The Lab has already checked its own grants and the Process read privilege.
 /// Generation and linking stabilize the revision before evaluating its ACL.
-pub(crate) async fn lab_source(
+pub async fn lab_source(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
     code: &str,
@@ -76,7 +76,7 @@ pub(crate) async fn lab_source(
     Ok((id, revision, xml))
 }
 
-pub(crate) async fn agent_can_read_native(
+pub async fn agent_can_read_native(
     db: &mut PgConnection,
     agent: i32,
     id: i32,
@@ -95,7 +95,7 @@ pub(crate) async fn agent_can_read_native(
 }
 
 /// Recheck the same authorized source before generation and publication.
-pub(crate) async fn lock_visible_revision(
+pub async fn lock_visible_revision(
     db: &mut PgConnection,
     user: i32,
     global: bool,
@@ -120,7 +120,7 @@ pub(crate) async fn lock_visible_revision(
 
 /// Delegated generation checks both the agent's and the manager's access to
 /// this locked candidate before it can be used.
-pub(crate) async fn lock_native_source(
+pub async fn lock_native_source(
     db: &mut PgConnection,
     code: &str,
 ) -> Result<Option<(i32, i32, String)>, sqlx::Error> {
@@ -133,7 +133,7 @@ pub(crate) async fn lock_native_source(
     .await
 }
 
-pub(crate) async fn launch_lab_case(
+pub async fn launch_lab_case(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
     agent: i32,
@@ -204,10 +204,10 @@ static EVIDENCE: LazyLock<String> = LazyLock::new(|| {
         "",
         "r.id=$1 AND r.engine_code='galaris' AND r.launcher_agent_id=$6",
     )
-    .replace("/* accounting */", &internal_metrics::accounting_query())
+    .replace("/* accounting */", &internal_metrics::accounting_query().replace("$6", "ARRAY[]::integer[]"))
 });
 
-pub(crate) async fn lab_run_evidence(
+pub async fn lab_run_evidence(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
     agent: i32,
@@ -227,6 +227,6 @@ pub(crate) async fn lab_run_evidence(
 }
 
 #[cfg(test)]
-pub(crate) async fn advance_lab_run(pool: &sqlx::PgPool, run: Uuid) -> Result<bool, sqlx::Error> {
+pub async fn advance_lab_run(pool: &sqlx::PgPool, run: Uuid) -> Result<bool, sqlx::Error> {
     super::scheduled_worker::step_selected(pool, None, Some(run)).await
 }

@@ -24,7 +24,7 @@ use super::protocol_catalogue::{catalogue, truthy};
 
 mod references;
 pub(crate) use references::{
-    ServiceReference, SkillSource, lock_by_code, lock_code, lock_skill_source, references, references_in,
+    SkillSource, lock_by_code, lock_code, lock_skill_source, references, references_in,
     lock_skill_target, lock_stamp, resource_providers,
 };
 

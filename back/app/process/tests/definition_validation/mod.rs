@@ -41,6 +41,7 @@ fn missing_variable_warns_only_on_paths_that_bypass_an_assignment() {
     assert!(diagnostics::missing(&compiled).unwrap().is_empty());
 }
 
+#[cfg(galaris_server)]
 pub(in crate::app::process) async fn verify(
     client: &reqwest::Client,
     api: &str,

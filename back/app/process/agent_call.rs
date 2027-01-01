@@ -8,10 +8,10 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 mod lookup;
-pub(crate) use lookup::ExecutionLookup;
+pub use lookup::ExecutionLookup;
 
 #[derive(Default, Deserialize)]
-pub(crate) struct AgentCorrelation {
+pub struct AgentCorrelation {
     #[serde(rename = "galaris_process_run_id")]
     run: Option<Uuid>,
     #[serde(rename = "galaris_engine_run_id")]
@@ -60,7 +60,7 @@ impl SystemContext for AgentCorrelation {
 }
 
 impl AgentCorrelation {
-    pub(crate) async fn record(
+    pub async fn record(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         actor: &Actor,
@@ -72,19 +72,19 @@ impl AgentCorrelation {
         }
         let manage_all =
             authorize::lock_any(tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
+        let engines = crate::app::process::capabilities::engines::catalogue(tx, true).await?;
         let matches=sqlx::query_scalar::<_,Uuid>("SELECT r.id
             FROM public.process_runs r
             JOIN public.process_definitions d ON d.id=r.process_id AND d.deleted_at IS NULL
             JOIN public.agents target ON target.id=d.agent_id AND target.deleted_at IS NULL
             JOIN public.agents launcher ON launcher.id=r.launcher_agent_id AND launcher.deleted_at IS NULL
-            JOIN public.services service ON service.id=d.service_id
-            WHERE r.deleted_at IS NULL AND (launcher.user_id=$1 OR $2)
+            WHERE $8::jsonb ? d.service_id::text AND r.deleted_at IS NULL AND (launcher.user_id=$1 OR $2)
               AND target.id=$3 AND target.code=$4 AND (
                 r.id=$5 OR ($5 IS NULL AND d.engine_process_id=$6 AND r.engine_run_id=$7
-                    AND service.code=r.engine_code AND (target.user_id=$1 OR $2)))
-            ORDER BY r.id LIMIT 2 FOR UPDATE OF r FOR SHARE OF d,launcher,target,service")
+                    AND $8->d.service_id::text->>'code'=r.engine_code AND (target.user_id=$1 OR $2)))
+            ORDER BY r.id LIMIT 2 FOR UPDATE OF r FOR SHARE OF d,launcher,target")
             .bind(actor.user.id).bind(manage_all).bind(agent).bind(code)
-            .bind(self.run).bind(&self.workflow).bind(&self.engine).fetch_all(&mut **tx).await?;
+            .bind(self.run).bind(&self.workflow).bind(&self.engine).bind(engines).fetch_all(&mut **tx).await?;
         let [run] = matches.as_slice() else {
             return Err(invalid());
         };

@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 #[derive(Serialize)]
-pub(crate) struct Message {
+pub struct Message {
     pub id: String,
     pub sender: String,
     pub label: String,
@@ -15,7 +15,7 @@ pub(crate) struct Message {
 }
 
 #[derive(Debug, PartialEq, Serialize)]
-pub(crate) struct File {
+pub struct File {
     pub id: String,
     pub name: String,
     pub mime: String,
@@ -141,7 +141,7 @@ pub(super) fn message(raw: &Value) -> Option<Message> {
     })
 }
 
-pub(crate) async fn fetch(
+pub async fn fetch(
     account: &impl Account,
     token: &str,
     limit: i64,
@@ -217,4 +217,4 @@ pub(crate) async fn fetch(
 #[cfg(test)]
 include!("tests/history/cases.rs");
 
-pub(crate) const MESSAGES: &str = include_str!("history.sql");
+pub const MESSAGES: &str = include_str!("history.sql");

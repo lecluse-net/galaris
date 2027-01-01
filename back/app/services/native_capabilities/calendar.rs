@@ -4,56 +4,7 @@ use super::*;
 use crate::app::connection::delegated_catalogue::mail_addresses;
 use serde::Serialize;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Operation {
-    List,
-    Events,
-    Availability,
-    Slots,
-    Detail,
-    Actions,
-    Create,
-    Update,
-    Delete,
-    Action,
-}
-
-impl Operation {
-    pub(crate) const ALL: [Self; 10] = [
-        Self::List,
-        Self::Events,
-        Self::Availability,
-        Self::Slots,
-        Self::Detail,
-        Self::Actions,
-        Self::Create,
-        Self::Update,
-        Self::Delete,
-        Self::Action,
-    ];
-    pub(crate) fn change(self) -> Option<Change> {
-        match self {
-            Self::Update => Some(Change::Update),
-            Self::Delete => Some(Change::Delete),
-            Self::Action => Some(Change::Action),
-            _ => None,
-        }
-    }
-    pub(crate) fn tool(self) -> &'static Tool {
-        &CALENDAR[match self {
-            Self::List => 0,
-            Self::Events => 1,
-            Self::Availability => 2,
-            Self::Slots => 3,
-            Self::Detail => 7,
-            Self::Actions => 8,
-            Self::Create => 4,
-            Self::Update => 5,
-            Self::Delete => 6,
-            Self::Action => 9,
-        }]
-    }
-}
+pub(crate) use crate::app::calendar::tools::{Operation, Change};
 
 #[derive(Serialize)]
 pub(crate) struct Account {
@@ -128,22 +79,4 @@ pub(crate) async fn accounts(
         item.email = aliases.remove(&item.connection);
     }
     Ok(allowed)
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Change {
-    Create,
-    Action,
-    Update,
-    Delete,
-}
-impl Change {
-    pub(crate) fn tool(self) -> &'static Tool {
-        match self {
-            Self::Create => Operation::Create.tool(),
-            Self::Action => &CALENDAR[9],
-            Self::Update => &CALENDAR[5],
-            Self::Delete => &CALENDAR[6],
-        }
-    }
 }

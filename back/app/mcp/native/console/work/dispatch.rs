@@ -158,7 +158,7 @@ impl WorkTools {
             Outcome::Completed(value) => (value, false, None),
             Outcome::Observed(value, references) => (value, false, Some(references)),
             Outcome::Rejected(value) => (value, true, None),
-            Outcome::ApprovalRequired(_) => return Err(DENIED),
+            Outcome::WaitingForInput(_) | Outcome::ApprovalRequired(_) => return Err(DENIED),
         };
         let catalogue_change = if let Some((expected, change)) = reviewed {
             // A provider may have run outside the transaction after the decision.

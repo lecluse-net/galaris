@@ -56,17 +56,17 @@ async fn children(
         &mut tx, &actor, &headers, id, agent, super::run_access::Access::Read,
     )
     .await?;
-    let delegated = crate::app::services::process_administration_sql().replace("$1", "$4");
+    let access = crate::app::process::capabilities::visibility(&mut tx, agent).await?;
     let (total, items): (i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{PRINCIPALS}, visible AS (
             SELECT r.id,r.created_at
             FROM public.process_runs r
             LEFT JOIN public.process_definitions d ON d.id=r.process_id
             {SHARE_CONFIG}
-            CROSS JOIN LATERAL ({delegated}) permission
+
             WHERE r.parent_run_id=$1 AND r.deleted_at IS NULL
               AND ((d.deleted_at IS NULL AND d.code IS NOT NULL AND {NATIVE_ACL})
-                   OR ($4 IS NOT NULL AND permission.unambiguous AND permission.delegated))
+                   OR ($4 IS NOT NULL AND ($8::integer[] IS NULL OR r.launcher_agent_id=ANY($8))))
          ), selected AS (
             SELECT id FROM visible ORDER BY created_at,id LIMIT $6 OFFSET $7
          )
@@ -83,7 +83,7 @@ async fn children(
     .bind(agent)
     .bind(admin)
     .bind(limit)
-    .bind(offset)
+    .bind(offset).bind(access.launchers)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -93,7 +93,7 @@ async fn children(
     ))
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 pub(super) async fn verify(
     pool: &sqlx::PgPool,
     client: &reqwest::Client,

@@ -35,7 +35,7 @@ impl Transfer {
 }
 
 impl Client {
-    pub(crate) async fn playback(
+    pub async fn playback(
         &self,
         encoded: &str,
         offset: u64,

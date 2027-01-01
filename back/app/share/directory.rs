@@ -14,7 +14,7 @@ struct Entry {
     has_avatar: bool,
 }
 
-pub(crate) async fn directory(db: &mut PgConnection) -> Result<Vec<Collaborator>, sqlx::Error> {
+pub async fn directory(db: &mut PgConnection) -> Result<Vec<Collaborator>, sqlx::Error> {
     let rows = sqlx::query_as::<_, Entry>(
         "SELECT kind,id,label,group_ids,avatar_url,has_avatar FROM (
             SELECT 0 AS kind, a.id, COALESCE(NULLIF(trim(a.first_name || ' ' || a.last_name),''),a.code) AS label,

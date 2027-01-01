@@ -1,19 +1,17 @@
-use crate::modules::Module;
-
-pub(crate) mod archive;
-pub(crate) mod avatar;
-pub(crate) mod configuration;
-pub(crate) mod creation;
-pub(crate) use creation::preferences::voice_selection;
+pub mod archive;
+pub mod avatar;
+pub mod configuration;
+pub mod creation;
+pub use creation::preferences::voice_selection;
 mod dbadmin;
-pub(crate) mod defaults;
-pub(crate) mod dialogue;
-pub(crate) mod directory;
-pub(crate) mod edit;
+pub mod defaults;
+pub mod dialogue;
+pub mod directory;
+pub mod edit;
 mod entities;
 #[cfg(test)]
-pub(crate) use entities::lock_quota_owner;
-pub(crate) use entities::{
+pub use entities::lock_quota_owner;
+pub use entities::{
     contacts::{
         label_in, lock_delegation_peer, lock_label, lock_managed_label, lock_presentation,
         lock_team_members, managed_driver_options, managed_options,
@@ -30,24 +28,24 @@ pub(crate) use entities::{
         lock_work_profile, managed_driver, profile_in, profiles_in, voice_profile,
     },
 };
-pub(crate) mod lifecycle;
-pub(crate) mod management_read;
-pub(crate) mod manager_transfer;
-pub(crate) mod memory_source;
+pub mod lifecycle;
+pub mod management_read;
+pub mod manager_transfer;
+pub mod memory_source;
 mod models;
-pub(crate) mod openai;
-pub(crate) mod preparation;
+pub mod openai;
+pub mod preparation;
 mod privileges;
 mod service;
-pub(crate) use service::get;
-pub(crate) mod setup_status;
-pub(crate) mod team_membership;
+pub use service::get;
+pub mod setup_status;
+pub mod team_membership;
 
-pub(crate) const DEFAULT_CREATION_DRIVER: &str = "internal";
+pub const DEFAULT_CREATION_DRIVER: &str = "internal";
 
-pub(crate) const MODULE: Module = Module {
-    models: models::MODELS,
-    privileges: privileges::DEFINITIONS,
-    actions: &[&dbadmin::INITIAL_TITLES, &dbadmin::PRESERVE_GALARIS_IDENTITY],
-    ..Module::new("app.agent")
-};
+pub use models::MODELS;
+pub use privileges::DEFINITIONS as PRIVILEGES;
+pub const ACTIONS: &[&crate::core::dbadmin::module_actions::ModuleAction] =
+    &[&dbadmin::INITIAL_TITLES, &dbadmin::PRESERVE_GALARIS_IDENTITY];
+
+pub const TOOL_INVENTORY: &str = include_str!("tools.json");

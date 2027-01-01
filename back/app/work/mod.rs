@@ -9,6 +9,7 @@ pub(crate) const HAS_ACTIVE_WORK: &str = "EXISTS(
 )";
 
 pub(crate) mod control;
+pub(crate) mod questions;
 mod dbadmin;
 pub(crate) mod file_links;
 mod models;
@@ -53,3 +54,5 @@ pub(crate) const MODULE: Module = Module {
     )],
     ..Module::new("app.work")
 };
+
+pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");

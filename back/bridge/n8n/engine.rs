@@ -1,14 +1,14 @@
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+pub(crate) use crate::app::process::capabilities::external::{
+    ExecutionError, RunReference, RunStatus, Snapshot, StartReceipt, WebhookFile, WorkflowDefinition,
+};
 use reqwest::{
     Url,
     header::{HeaderMap, HeaderName, HeaderValue},
 };
-use serde::Serialize;
 use serde_json::{Map, Value};
 use tokio::time::{Instant, timeout_at};
-use uuid::Uuid;
 
 use super::client::{Error, N8nClient, append_path, base_url, secret_header};
 
@@ -16,8 +16,7 @@ const RUN_ID: HeaderName = HeaderName::from_static("x-galaris-run-id");
 const CALLBACK_URL: HeaderName = HeaderName::from_static("x-galaris-callback-url");
 const IDEMPOTENCY: HeaderName = HeaderName::from_static("idempotency-key");
 
-pub(crate) const SERVICE_CODE: &str = "n8n";
-pub(crate) const CANCEL_MODE: &str = "best_effort";
+pub(crate) use crate::app::process::capabilities::external::SERVICE_CODE;
 
 /// Server-side configuration; never return it as an HTTP DTO or log it.
 pub(crate) struct Configuration {
@@ -31,36 +30,7 @@ pub(crate) struct Configuration {
     pub(crate) timeout: Duration,
 }
 
-pub(crate) struct RunReference<'a> {
-    pub(crate) id: Uuid,
-    pub(crate) engine_run_id: Option<&'a str>,
-    pub(crate) correlation_id: &'a str,
-    pub(crate) callback_token: &'a str,
-}
-
-/// This transport projection intentionally has no local URI, task identity,
-/// runtime or launch checkpoint. Process owns the authorized file references.
-#[derive(Serialize)]
-pub(crate) struct WebhookFile<'a> {
-    pub(crate) id: &'a str,
-    pub(crate) filename: &'a str,
-    pub(crate) content_type: &'a str,
-    pub(crate) size: Option<u64>,
-    pub(crate) description: &'a str,
-    pub(crate) slot: Option<&'a str>,
-    pub(crate) download_url: &'a str,
-    pub(crate) expires_at: DateTime<Utc>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct WorkflowDefinition {
-    pub(crate) engine_process_id: String,
-    pub(crate) label: String,
-    pub(crate) active: bool,
-}
-
-impl WorkflowDefinition {
-    fn from_wire(mut row: Map<String, Value>) -> Option<Self> {
+fn workflow_definition(mut row: Map<String, Value>) -> Option<WorkflowDefinition> {
         let engine_process_id = identifier(row.get("id")?)?;
         let label = match row.remove("name") {
             Some(Value::String(name)) if !name.trim().is_empty() => name,
@@ -77,30 +47,14 @@ impl WorkflowDefinition {
             ),
             _ => false,
         };
-        Some(Self {
+        Some(WorkflowDefinition {
             engine_process_id,
             label,
             active,
         })
     }
-}
 
-#[derive(Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum RunStatus {
-    Queued,
-    Running,
-    Waiting,
-    Success,
-    Error,
-    Cancelling,
-    Cancelled,
-    #[default]
-    Unknown,
-}
-
-impl RunStatus {
-    fn from_wire(status: Option<&Value>) -> Self {
+fn run_status(status: Option<&Value>) -> RunStatus {
         match status
             .and_then(Value::as_str)
             .unwrap_or_default()
@@ -109,29 +63,16 @@ impl RunStatus {
             .replace('_', "-")
             .as_str()
         {
-            "new" | "queued" => Self::Queued,
-            "running" | "active" => Self::Running,
-            "waiting" | "wait" | "waiting-for-webhook" => Self::Waiting,
-            "success" | "succeeded" | "completed" => Self::Success,
-            "error" | "failed" | "crashed" => Self::Error,
-            "cancelling" | "canceling" | "stopping" => Self::Cancelling,
-            "canceled" | "cancelled" | "stopped" => Self::Cancelled,
-            _ => Self::Unknown,
+            "new" | "queued" => RunStatus::Queued,
+            "running" | "active" => RunStatus::Running,
+            "waiting" | "wait" | "waiting-for-webhook" => RunStatus::Waiting,
+            "success" | "succeeded" | "completed" => RunStatus::Success,
+            "error" | "failed" | "crashed" => RunStatus::Error,
+            "cancelling" | "canceling" | "stopping" => RunStatus::Cancelling,
+            "canceled" | "cancelled" | "stopped" => RunStatus::Cancelled,
+            _ => RunStatus::Unknown,
         }
     }
-}
-
-pub(crate) struct ExecutionError {
-    pub(crate) code: String,
-    pub(crate) message: String,
-    pub(crate) node_name: Option<String>,
-}
-
-pub(crate) struct StartReceipt {
-    pub(crate) engine_run_id: String,
-    /// Process owns diagnostic settings and field redaction before storage.
-    pub(crate) raw: Value,
-}
 
 /// One-shot transport state. Dropping it after a failed Process recheck
 /// never delivers a webhook. Do not log headers or callback credentials.
@@ -140,25 +81,6 @@ pub(crate) struct PreparedStart {
     webhook: Url,
     headers: HeaderMap,
     callback_token: String,
-}
-
-impl std::fmt::Debug for StartReceipt {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("StartReceipt")
-            .finish_non_exhaustive()
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct Snapshot {
-    pub(crate) status: RunStatus,
-    pub(crate) engine_run_id: Option<String>,
-    // Business output only. Process must sanitize and bound it before storage.
-    pub(crate) output: Option<Map<String, Value>>,
-    pub(crate) error: Option<ExecutionError>,
-    // Diagnostic data only. Process redacts fields and bounds this before storage.
-    pub(crate) raw: Map<String, Value>,
 }
 
 pub(crate) struct Engine {
@@ -197,7 +119,7 @@ impl Engine {
         let mut definitions = Vec::new();
         self.client
             .visit_workflows(None, |row| {
-                if let Some(definition) = WorkflowDefinition::from_wire(row) {
+                if let Some(definition) = workflow_definition(row) {
                     definitions.push(definition);
                 } else {
                     tracing::warn!("Skipped n8n workflow without a usable identity");
@@ -313,7 +235,7 @@ impl Engine {
         {
             return Err(Error::new("invalid_response", false));
         }
-        Ok(RunStatus::from_wire(response.get("status")))
+        Ok(run_status(response.get("status")))
     }
 
     pub(crate) async fn get_run(&self, run: &RunReference<'_>) -> Result<Snapshot, Error> {
@@ -324,7 +246,7 @@ impl Engine {
         if response.get("id").and_then(identifier).as_deref() != Some(id) {
             return Err(Error::new("invalid_response", false));
         }
-        let status = RunStatus::from_wire(response.get("status"));
+        let status = run_status(response.get("status"));
         self.mask_echoes(&mut response, run.callback_token);
         let result = response.get("data").and_then(|data| data.get("resultData"));
         let output = if status == RunStatus::Success {
@@ -361,7 +283,7 @@ impl Engine {
         {
             return Err(Error::new("invalid_response", false));
         }
-        let status = RunStatus::from_wire(response.get("status"));
+        let status = run_status(response.get("status"));
         // A successful POST is acknowledgement of the stop request, not proof
         // the run stopped. Only a terminal status establishes a terminal event.
         let status = match status {

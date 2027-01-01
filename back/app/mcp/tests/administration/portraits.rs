@@ -97,7 +97,7 @@ pub(super) async fn run(
     );
     // Warm the shared Team directory after approval. The first read after
     // generation must see the committed portrait without waiting for replay.
-    crate::app::signals::test_catalogues(pool).await;
+    crate::signal_integration::test_catalogues(pool).await;
     let (api, _) = url.rsplit_once("/mcp/").unwrap();
     let directory = format!("{api}/agents/selection?scope=teams");
     let has_avatar = async || {

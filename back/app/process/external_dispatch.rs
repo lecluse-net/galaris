@@ -1,4 +1,4 @@
-//! Human n8n starts. Only retry failures known to precede the webhook.
+//! External n8n starts. Only retry failures known to precede the webhook.
 //! Once a delivery may have happened, a callback or observation must settle it.
 use std::{collections::BTreeMap, time::Instant};
 
@@ -9,13 +9,13 @@ use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{
-    external_admission::{eligible, validate_origin},
+    external_admission::eligible,
     external_callback as callback,
     external_worker::{PENDING, SCOPE, START_TIMEOUT, timeout},
     metrics,
 };
 use crate::{
-    bridge::n8n,
+    app::process::capabilities::external as n8n,
     core::{
         http::{ApiError, AppState},
         params,
@@ -23,7 +23,7 @@ use crate::{
 };
 
 mod files;
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/external_dispatch/mod.rs"]
 pub(super) mod tests;
 
@@ -73,8 +73,8 @@ struct Launch {
     external_dispatch_retry_source: Option<Uuid>,
 }
 
-#[cfg(test)]
-pub(crate) async fn check_scheduled_delivery(
+#[cfg(all(test, galaris_server))]
+pub async fn check_scheduled_delivery(
     tx: &mut Transaction<'_, Postgres>,
     run: Uuid,
 ) -> Result<bool, ApiError> {
@@ -88,16 +88,15 @@ pub(crate) async fn check_scheduled_delivery(
     authorized(tx, &job, &launch).await
 }
 
+/// Admission establishes the origin once. Delivery checks Process permissions
+/// and resources independently of the originating Calendar event, Goal or Work.
 async fn authorized(
     tx: &mut Transaction<'_, Postgres>,
     job: &Job,
     launch: &Launch,
 ) -> Result<bool, ApiError> {
     if job.launch_snapshot["calendar_trigger"] == true {
-        let (Ok(trigger), Some(by_agent)) = (
-            serde_json::from_value::<Uuid>(job.launch_snapshot["calendar_trigger_id"].clone()),
-            job.launch_snapshot["scheduled_by_agent"].as_bool(),
-        ) else {
+        let Some(by_agent) = job.launch_snapshot["scheduled_by_agent"].as_bool() else {
             return Ok(false);
         };
         return Ok(job.launch_snapshot["calendar_dispatch_runtime"] == "rust"
@@ -112,15 +111,6 @@ async fn authorized(
             && launch.external_dispatch_work_id.is_none()
             && launch.files.is_empty()
             && launch.input.is_empty()
-            && crate::app::calendar::owns_process(
-                tx,
-                job.launcher_agent_id,
-                job.process_id,
-                trigger,
-                job.run_id,
-                by_agent,
-            )
-            .await?
             && super::scheduled_admission::visible_definition(
                 tx,
                 job.launcher_agent_id,
@@ -145,7 +135,6 @@ async fn authorized(
             && launch.external_dispatch_work_id.is_none()
             && launch.files.is_empty()
             && launch.input.is_empty()
-            && crate::app::goal::owns_run(tx, job.launcher_agent_id, job.run_id).await?
             && eligible(tx, job.launcher_agent_id, &launch.workflow_id)
                 .await?
                 .is_some_and(|(id, _)| id == job.process_id));
@@ -174,33 +163,6 @@ async fn authorized(
         || !eligible(tx, job.launcher_agent_id, &launch.workflow_id)
             .await?
             .is_some_and(|(id, _)| id == job.process_id)
-    {
-        return Ok(false);
-    }
-    let origin = if let Some(work) = job.work_id {
-        if !crate::app::work::lock_process_origin(
-            tx,
-            user,
-            role,
-            work,
-            job.launcher_agent_id,
-            false,
-        )
-        .await?
-        {
-            return Ok(false);
-        }
-        match validate_origin(tx, work, job.launcher_agent_id).await {
-            Ok(origin) => origin,
-            Err(error) if error.status().is_client_error() => return Ok(false),
-            Err(error) => return Err(error),
-        }
-    } else {
-        None
-    };
-    if origin.map(|v| v.0) != job.parent_run_id
-        || origin.map(|v| v.1) != job.root_run_id
-        || origin.map(|v| v.2) != job.caller_node_attempt_id
     {
         return Ok(false);
     }
@@ -273,7 +235,7 @@ async fn authorize_delivery(
         fail(&mut tx, job, revoked(job), false).await?;
     } else if !resources_available {
         fail(&mut tx, job, "process_file_unavailable", false).await?;
-    } else if params::lock_stored_values(&mut tx, n8n::LAUNCH_SETTINGS).await? != *settings {
+    } else if params::lock_stored_values(&mut tx, n8n::keys().await?.launch).await? != *settings {
         fail(&mut tx, job, "configuration_changed", false).await?;
     } else {
         tx.commit().await?;
@@ -345,7 +307,7 @@ pub(super) async fn dispatch(
         fail(&mut tx, &job, revoked(&job), false).await?;
         return commit_outcome(tx, state, &job).await;
     }
-    let settings = params::lock_stored_values(&mut tx, n8n::LAUNCH_SETTINGS).await?;
+    let settings = params::lock_stored_values(&mut tx, n8n::keys().await?.launch).await?;
     tx.commit().await?;
 
     let started = Instant::now();
@@ -355,20 +317,21 @@ pub(super) async fn dispatch(
         correlation_id: &job.correlation_id,
         callback_token: &job.callback_token,
     };
-    let result = match n8n::prepare_launch(state.encryption.as_deref(), &settings, app_host) {
-        Ok(engine) => match engine.prepare_start(&launch.workflow_id, &reference).await {
-            Ok(prepared) => {
+    let request = n8n::Launch {
+        encryption: state.encryption.as_deref(), settings: &settings,
+        host: app_host, workflow: &launch.workflow_id, run: reference,
+    };
+    let result = match n8n::START.emit(request).await.map_err(n8n::Failure::from).and_then(|r| r) {
+            Ok(deliver) => {
                 let ready =
                     Box::pin(files::describe(state, &mut job, attempt, &mut launch.files)).await?;
                 if !authorize_delivery(state, &mut job, attempt, &launch, &settings, ready).await? {
                     return Ok(true);
                 }
                 let files = files::project(&launch.files).ok_or_else(ApiError::internal)?;
-                engine.deliver_start(prepared, launch.input, &files).await
+                deliver(launch.input, &files).await
             }
             Err(error) => Err(error),
-        },
-        Err(error) => Err(error),
     };
     let elapsed = started.elapsed();
     let mut tx = state.pool.begin().await?;

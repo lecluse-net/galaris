@@ -550,6 +550,8 @@ async fn seed_work_model(
     model_id: i32,
     model_code: &str,
 ) -> Result<(WorkClaim, Uuid), sqlx::Error> {
+    // Catalogue admission checks Process assignments even for standalone Work.
+    crate::subscribe_process_events();
     let tag = Uuid::new_v4();
     let user: i32 = sqlx::query_scalar(
         "INSERT INTO public.users (email, hashed_password, is_active)

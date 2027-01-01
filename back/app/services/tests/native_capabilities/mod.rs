@@ -289,7 +289,7 @@ async fn set_local(
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_agent_tool_and_skill_catalogues_follow_configuration()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::app::services::tools::{Destination, Tools};
+    use crate::app::tools::{Destination, Tools};
     use crate::core::store;
     use std::sync::Arc;
     let settings = crate::core::settings::Settings::from_env()?;
@@ -309,7 +309,7 @@ async fn postgres_agent_tool_and_skill_catalogues_follow_configuration()
     set_local(&mut tx, media, connection, &IMAGE_READ, State::Enabled).await;
     tx.commit().await?;
     let mut tx = pool.begin().await?;
-    let chat = Tools { pool: &pool, agent, destination: Destination::Chat };
+    let chat = Tools { sources: &crate::modules::TOOL_SOURCES, pool: &pool, agent, destination: Destination::Chat };
     let work = Tools { destination: Destination::Work, ..chat };
     let peer = Tools { agent: other, ..chat };
     let first = chat.get_tools(&mut tx).await?;
@@ -354,4 +354,27 @@ async fn postgres_agent_tool_and_skill_catalogues_follow_configuration()
     connected(&pool, false);
     tx.rollback().await?;
     Ok(())
+}
+
+#[test]
+fn delegated_tool_contracts_keep_their_schemas_and_approval_policy() {
+    use crate::app::services::{service_change, service_reads};
+
+    for op in ServiceChange::ALL {
+        if matches!(op, ServiceChange::Topic(_) | ServiceChange::Skill(_) | ServiceChange::Goal(_)
+            | ServiceChange::TestAccount) || op.account().is_some()
+        {
+            let tool = op.tool();
+            assert_eq!(tool.capability().default, State::Ask, "{}", tool.name);
+            assert!(!tool.conversation, "{}", tool.name);
+            let schema = service_change::schema(op);
+            assert!(schema.is_object(), "{}", tool.name);
+            jsonschema::validator_for(&schema).expect("valid delegated change schema");
+        }
+    }
+    for op in [ServiceRead::AccountFunctions, ServiceRead::Connection] {
+        let schema = service_reads::schema(op);
+        assert!(schema.is_object(), "{}", op.tool().name);
+        jsonschema::validator_for(&schema).expect("valid connection read schema");
+    }
 }

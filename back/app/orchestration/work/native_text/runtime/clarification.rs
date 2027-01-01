@@ -125,9 +125,9 @@ pub(super) async fn park(
     if target.agent_id != work.agent_id {
         return Err(InferenceError::Forbidden);
     }
-    let interaction = clarification::ask(
+    let interaction = crate::app::messenger::questions::publish(
         db,
-        Question {
+        crate::app::messenger::questions::Prompt::Clarification(Question {
             room,
             anchor,
             agent: work.agent_id,
@@ -138,7 +138,7 @@ pub(super) async fn park(
             language,
             title: &label,
             questions: &questions,
-        },
+        }),
     )
     .await?;
     projection["policy_notes"] = json!([]);

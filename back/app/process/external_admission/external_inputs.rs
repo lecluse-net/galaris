@@ -9,8 +9,8 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{
-    app::document::canonical_data,
-    bridge::n8n,
+    app::process::capabilities::canonical_data,
+    app::process::capabilities::external as n8n,
     core::http::{ApiError, query_flag},
 };
 
@@ -111,7 +111,7 @@ impl Request {
         })
     }
 
-    pub(in crate::app::process) fn fingerprint(
+    pub(in crate::app::process) async fn fingerprint(
         &self,
         process_id: i32,
         files: &[Value],
@@ -127,12 +127,12 @@ impl Request {
             })
             .collect::<Vec<_>>();
         let invocation = json!({"process_id":process_id, "input":self.input, "files":stable});
-        let canonical = canonical_data(&invocation.to_string())
+        let canonical = canonical_data(&invocation.to_string()).await
             .map_err(|_| invalid("Invalid process input"))?;
         Ok(hex::encode(Sha256::digest(canonical.as_bytes())))
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "../tests/external_admission/external_inputs/mod.rs"]
 mod tests;

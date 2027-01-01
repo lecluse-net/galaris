@@ -14,14 +14,14 @@ use uuid::Uuid;
 mod acceptance;
 pub(super) mod profile;
 pub(super) use acceptance::{accept_signal, matching_signal_waits};
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/signal_deliveries/mod.rs"]
 mod tests;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 type Result<T> = std::result::Result<T, sqlx::Error>;
 
-pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
+pub async fn serve(pool: PgPool, shutdown: CancellationToken) {
     let mut timer = crate::app::signals::DELIVERY.clock(Duration::from_secs(1));
     loop {
         tokio::select! {

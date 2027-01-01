@@ -3,6 +3,7 @@
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_process_directory_provenance_revalidates_inputs_and_sources()
 -> Result<(), sqlx::Error> {
+    crate::subscribe_process_events();
     let pool =
         sqlx::PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
             .await?;
@@ -54,7 +55,7 @@ async fn postgres_process_directory_provenance_revalidates_inputs_and_sources()
         for metadata in [true, false] {
             assert!(matches!(
                 fetch(&mut tx, agent, run, name, metadata).await,
-                Err(InferenceError::Forbidden)
+                Err(CapabilityError::Forbidden)
             ));
         }
     }

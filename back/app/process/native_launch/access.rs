@@ -39,11 +39,12 @@ pub(in crate::app::process) async fn authorize_launch(
     let id = definition_store::Definition::read(tx, code, actor, grants.management())
         .await?
         .id;
+    let engine = crate::app::process::capabilities::engines::lock_by_code(tx, "galaris").await?;
     let row:Definition=sqlx::query_as(
-        "SELECT d.engine_process_id AS workflow,d.label,d.bpmn_xml AS xml,d.revision,s.code AS engine
-         FROM public.process_definitions d JOIN public.services s ON s.id=d.service_id
-         WHERE d.id=$1 AND s.code='galaris' FOR SHARE OF s")
-        .bind(id).fetch_optional(&mut **tx).await?.ok_or_else(denied)?;
+        "SELECT d.engine_process_id AS workflow,d.label,d.bpmn_xml AS xml,d.revision,'galaris'::text AS engine
+         FROM public.process_definitions d
+         WHERE d.id=$1 AND d.service_id=$2")
+        .bind(id).bind(engine).fetch_optional(&mut **tx).await?.ok_or_else(denied)?;
     Ok((id, row, archived))
 }
 
@@ -66,7 +67,7 @@ pub(in crate::app::process) async fn check_requester(
     if !plan.is_interactive() {
         return Err(invalid("Unsupported native Process plan"));
     }
-    if plan.uses_python && crate::app::process::python_runner::Runner::configured().is_none() {
+    if plan.uses_python && crate::app::process::capabilities::code_origin().await.is_none() {
         return Err(invalid("A dedicated HTTPS Python runner is required"));
     }
     if !plan.is_local() && !manages_agent(tx, agent, user, false).await? {
@@ -111,18 +112,16 @@ pub(in crate::app::process) async fn still_allowed(
     snapshot: &Value,
     owner_required: bool,
 ) -> Result<bool, sqlx::Error> {
-    // A REST activity uses the launching agent's account. A transfer of the
-    // agent after HTTP admission invalidates that authority before dispatch.
-    let owner_required = owner_required || snapshot["http_rest_start"] == true;
     let mut tx = db.begin().await?;
+    let engine = crate::app::process::capabilities::engines::lock_by_code(&mut tx, "galaris").await?;
     let Some((id,agent,user))=sqlx::query_as::<_,(i32,i32,i32)>(
         "SELECT d.id,r.launcher_agent_id,r.requester_user_id
          FROM public.process_runs r JOIN public.process_definitions d ON d.id=r.process_id
-         JOIN public.services s ON s.id=d.service_id AND s.code='galaris'
-         WHERE r.id=$1 AND r.requester_user_id IS NOT NULL AND d.deleted_at IS NULL AND NOT d.archived
+
+         WHERE d.service_id=$2 AND r.id=$1 AND r.requester_user_id IS NOT NULL AND d.deleted_at IS NULL AND NOT d.archived
            AND d.code IS NOT NULL AND d.bpmn_xml IS NOT NULL
-           AND d.engine_process_id=r.launch_snapshot->>'workflow_id' FOR SHARE OF d,s")
-        .bind(run).fetch_optional(&mut *tx).await? else{return Ok(false)};
+           AND d.engine_process_id=r.launch_snapshot->>'workflow_id' FOR SHARE OF d")
+        .bind(run).bind(engine).fetch_optional(&mut *tx).await? else{return Ok(false)};
     let Ok(role) = serde_json::from_value::<Option<i32>>(snapshot["http_role_id"].clone()) else {
         return Ok(false);
     };

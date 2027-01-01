@@ -38,9 +38,9 @@ pub(in crate::app::orchestration::work) async fn ask(
         return Err(InferenceError::Forbidden);
     }
     let questions = questions_for(output, &[], &language);
-    let id = clarification::ask(
+    let id = crate::app::messenger::questions::publish(
         tx,
-        Question {
+        crate::app::messenger::questions::Prompt::Clarification(Question {
             room,
             anchor,
             agent,
@@ -51,7 +51,7 @@ pub(in crate::app::orchestration::work) async fn ask(
             language: &language,
             title: &label,
             questions: &questions,
-        },
+        }),
     )
     .await?;
     let changed = sqlx::query(

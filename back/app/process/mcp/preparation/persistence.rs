@@ -10,7 +10,7 @@ pub(super) async fn reserved_definition(
     user: i32,
     definition: i32,
     workflow: &str,
-) -> Result<Definition, InferenceError> {
+) -> Result<Definition, CapabilityError> {
     let run: Uuid = serde_json::from_value(prior["run_id"].clone()).map_err(|_| DENIED)?;
     let revision: i32 =
         serde_json::from_value(prior["definition_revision"].clone()).map_err(|_| DENIED)?;
@@ -55,7 +55,7 @@ pub(super) async fn observe(
     agent: i32,
     user: i32,
     definition: i32,
-) -> Result<Option<Observed>, InferenceError> {
+) -> Result<Option<Observed>, CapabilityError> {
     if prior["run_id"].is_null()
         || !matches!(prior["status"].as_str(), Some("ready" | "collecting"))
     {
@@ -91,18 +91,13 @@ impl Inputs {
         &self,
         tx: &mut Tx<'_>,
         dossier: &Value,
-    ) -> Result<(), InferenceError> {
-        if !crate::app::conversation::save_preparation(
-            tx,
-            self.origin,
-            self.room,
-            self.user,
-            &self.row.workflow,
-            &self.prior,
-            dossier,
-        )
-        .await
-        .map_err(storage)?
+    ) -> Result<(), CapabilityError> {
+        let save = Save {
+            origin: self.origin, room: self.room, user: self.user,
+            workflow: &self.row.workflow, prior: &self.prior, dossier,
+        };
+        if !SAVE.emit((&mut **tx, save)).await.map_err(unavailable)
+            .and_then(|result| result).map_err(storage)?
         {
             return Err(DENIED);
         }
@@ -111,7 +106,7 @@ impl Inputs {
 
     // A human may supply several answers before authorizing a launch. Until
     // there is a run, keep their original receipts with the draft itself.
-    pub(super) fn origins(&self) -> Result<Map<String, Value>, InferenceError> {
+    pub(super) async fn origins(&self) -> Result<Map<String, Value>, CapabilityError> {
         let mut changes = Map::new();
         let recorded = chrono::Utc::now();
         for (name, value) in &self.known {
@@ -130,7 +125,7 @@ impl Inputs {
                 continue;
             }
             let canonical =
-                crate::app::document::canonical_data(&value.to_string()).map_err(|_| INVALID)?;
+                crate::app::process::capabilities::canonical_data(&value.to_string()).await.map_err(|_| INVALID)?;
             let mut receipt = json!({
                 "kind":"conversation", "recorded_at":recorded,
                 "value_sha256":hex::encode(Sha256::digest(canonical))
@@ -151,7 +146,7 @@ impl Inputs {
         tx: &mut Tx<'_>,
         dossier: &mut Value,
         created: bool,
-    ) -> Result<(), InferenceError> {
+    ) -> Result<(), CapabilityError> {
         let cancel = dossier["status"] == "cancelled";
         let state = if cancel { "cancelled" } else { "waiting" };
         let names = self.plan.selected_inputs().collect::<Vec<_>>();
@@ -165,7 +160,7 @@ impl Inputs {
         if !self.assignments.is_empty() {
             snapshot["actor_assignments"] = json!(self.assignments);
         }
-        let changes = self.origins()?;
+        let changes = self.origins().await?;
         let (run, revision) = if created {
             let run = Uuid::new_v4();
             sqlx::query("INSERT INTO public.process_runs(id,process_id,launcher_agent_id,requester_user_id,engine_code,correlation_id,callback_token,launch_snapshot,input,data,idempotency_key,engine_metadata,input_provenance,status)
@@ -174,14 +169,8 @@ impl Inputs {
       .bind(format!("{}{}",Uuid::new_v4().simple(),Uuid::new_v4().simple())).bind(&snapshot).bind(json!(self.known))
       .bind(format!("conversation-preparation:{}:{}:1",self.origin,self.definition)).bind(metadata).bind(json!(changes))
       .execute(&mut **tx).await.map_err(storage)?;
-            crate::app::conversation::link_process(
-                tx,
-                self.origin,
-                run,
-                &format!("input-preparation:{}", self.definition),
-            )
-            .await
-            .map_err(storage)?;
+            LINK.emit((&mut **tx, self.origin, run, self.definition)).await
+                .map_err(unavailable).and_then(|result| result).map_err(storage)?;
             admission::event(
                 tx,
                 run,
@@ -255,14 +244,14 @@ impl Inputs {
         Ok(())
     }
 
-    fn revision(&self) -> Result<i32, InferenceError> {
+    fn revision(&self) -> Result<i32, CapabilityError> {
         serde_json::from_value(self.prior["synced_run_revision"].clone()).map_err(|_| DENIED)
     }
-    fn id(&self) -> Result<Uuid, InferenceError> {
+    fn id(&self) -> Result<Uuid, CapabilityError> {
         serde_json::from_value(self.prior["run_id"].clone()).map_err(|_| DENIED)
     }
 
-    pub(crate) async fn start(&self, tx: &mut Tx<'_>) -> Result<Value, InferenceError> {
+    pub async fn start(&self, tx: &mut Tx<'_>) -> Result<Value, CapabilityError> {
         if self.prior["status"] != "ready"
             || self.prior["input_binding"] != self.fingerprint
             || self.prior["single_launch"] != true
@@ -281,22 +270,24 @@ impl Inputs {
         .await
         .map_err(|error| {
             if error.status().is_server_error() {
-                InferenceError::Storage
+                CapabilityError::Storage
             } else {
                 DENIED
             }
         })?;
         let data = self.plan.input(&self.known).map_err(|_| INVALID)?;
         let run = self.id()?;
+        if !crate::app::process::capabilities::DOSSIER_LINK.emit((&mut **tx, run, self.origin, self.round))
+            .await.map_err(|_| CapabilityError::Storage)?.map_err(storage)? {
+            return Err(DENIED);
+        }
         let changed=sqlx::query("UPDATE public.process_runs SET status='queued',updated_at=clock_timestamp(),input=$2,data=$2,
-      launch_snapshot=jsonb_set(jsonb_set(launch_snapshot,'{input}',$2),'{participant_agents}',$11),engine_metadata=jsonb_set(jsonb_set(engine_metadata,'{input_preparation,status}',to_jsonb('completed'::text)),'{native,status}',to_jsonb('queued'::text))
+      launch_snapshot=jsonb_set(jsonb_set(launch_snapshot,'{input}',$2),'{participant_agents}',$10),engine_metadata=jsonb_set(jsonb_set(engine_metadata,'{input_preparation,status}',to_jsonb('completed'::text)),'{native,status}',to_jsonb('queued'::text))
       WHERE id=$1 AND status='waiting' AND deleted_at IS NULL AND process_id=$3 AND launcher_agent_id=$4 AND requester_user_id=$5
       AND input=$6 AND launch_snapshot->'native_dossier'=to_jsonb($7::uuid) AND data_revision=$8 AND engine_metadata#>>'{input_preparation,status}'='ready'
-      AND launch_snapshot#>'{definition,graph}'=$9
-      AND NOT EXISTS(SELECT FROM public.conversation_process_links WHERE round_id=$10 AND process_run_id<>$1)
-      AND EXISTS(SELECT FROM public.conversation_process_links WHERE round_id=$7 AND process_run_id=$1)")
+      AND launch_snapshot#>'{definition,graph}'=$9")
    .bind(run).bind(json!(data)).bind(self.definition).bind(self.agent).bind(self.user).bind(json!(self.known)).bind(self.origin).bind(self.revision()?)
-   .bind(&self.graph).bind(self.round).bind(json!(self.plan.participants(self.agent))).execute(&mut **tx).await.map_err(storage)?.rows_affected();
+   .bind(&self.graph).bind(json!(self.plan.participants(self.agent))).execute(&mut **tx).await.map_err(storage)?.rows_affected();
         if changed != 1 {
             return Err(DENIED);
         }

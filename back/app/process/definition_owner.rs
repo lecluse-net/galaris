@@ -161,8 +161,8 @@ impl Transfer {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/definition_owner/mod.rs"]
 mod tests;
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 pub(super) use tests::verify;

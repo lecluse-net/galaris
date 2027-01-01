@@ -7,7 +7,7 @@ use tokio::sync::Mutex;
 use super::{Corpus, SourceError, corpus::SavedSnapshot, load};
 
 #[derive(Clone)]
-pub(crate) struct Snapshots(Arc<Sources>);
+pub struct Snapshots(Arc<Sources>);
 
 struct Sources {
     root: Option<PathBuf>,
@@ -20,7 +20,7 @@ enum Policy {
 }
 
 impl Snapshots {
-    pub(crate) fn new(is_dev: bool) -> Self {
+    pub fn new(is_dev: bool) -> Self {
         Self::with_root(None, is_dev)
     }
 
@@ -34,11 +34,11 @@ impl Snapshots {
     }
 
     #[cfg(test)]
-    pub(crate) fn fixture(root: PathBuf, is_dev: bool) -> Self {
+    pub fn fixture(root: PathBuf, is_dev: bool) -> Self {
         Self::with_root(Some(root), is_dev)
     }
 
-    pub(crate) async fn current(&self) -> Result<Arc<Corpus>, SourceError> {
+    pub async fn current(&self) -> Result<Arc<Corpus>, SourceError> {
         let root = self.0.root.clone();
         match &self.0.policy {
             Policy::Packaged(snapshot) => {

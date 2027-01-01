@@ -16,14 +16,14 @@ const DESCRIPTION: &str = "<p>Help the user understand, configure and administer
 /// with the ordinary Agent's mandatory connections. Composition must supply its
 /// real owner, within this transaction, before enabling the reconciler.
 #[derive(Clone, Copy)]
-pub(crate) struct Effects {
-    pub(crate) administrative_services: Initializer,
-    pub(crate) initial_skills: DocumentAccess,
-    pub(crate) document: DocumentAccess,
+pub struct Effects {
+    pub administrative_services: Initializer,
+    pub initial_skills: DocumentAccess,
+    pub document: DocumentAccess,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Outcome {
+pub enum Outcome {
     AlreadyProposed,
     NoEligibleManager,
     NoTitle,
@@ -32,7 +32,7 @@ pub(crate) enum Outcome {
 
 /// Only a positive installation marker suppresses a lifecycle reconciliation.
 /// It does not identify an active agent or authorize any request.
-pub(crate) async fn already_proposed(pool: &PgPool) -> Result<bool, sqlx::Error> {
+pub async fn already_proposed(pool: &PgPool) -> Result<bool, sqlx::Error> {
     static PROPOSED: store::Store<(), ()> = store::Store::new(&["params"], 1, 1, |_, _| 1);
     let known = PROPOSED.get_optional(pool, (), || async {
         sqlx::query_scalar::<_, bool>(
@@ -49,7 +49,7 @@ pub(crate) async fn already_proposed(pool: &PgPool) -> Result<bool, sqlx::Error>
 /// User lifecycle and DbAdmin should use this same transition. The event that
 /// prompted a reconciliation is not authority to select a different manager.
 #[cfg(test)]
-pub(crate) async fn reconcile(pool: &PgPool, effects: Effects) -> Result<Outcome, DbAdminError> {
+pub async fn reconcile(pool: &PgPool, effects: Effects) -> Result<Outcome, DbAdminError> {
     let mut tx = pool.begin().await?;
     let result = reconcile_in(&mut tx, effects).await?;
     if matches!(result, Outcome::Proposed(_)) {
@@ -61,7 +61,7 @@ pub(crate) async fn reconcile(pool: &PgPool, effects: Effects) -> Result<Outcome
 }
 
 #[cfg(test)]
-pub(crate) async fn reconcile_in(
+pub async fn reconcile_in(
     db: &mut Transaction<'_, Postgres>,
     effects: Effects,
 ) -> Result<Outcome, DbAdminError> {
@@ -69,7 +69,7 @@ pub(crate) async fn reconcile_in(
 }
 
 /// Run inside the DbAdmin or account observer transaction.
-pub(crate) async fn reconcile_in_connection(
+pub async fn reconcile_in_connection(
     db: &mut PgConnection,
     effects: Effects,
 ) -> Result<Outcome, DbAdminError> {
@@ -140,7 +140,7 @@ pub(crate) async fn reconcile_in_connection(
     Ok(Outcome::Proposed(agent))
 }
 
-pub(crate) async fn marker(
+pub async fn marker(
     db: &mut PgConnection,
     lock: bool,
 ) -> Result<Option<String>, sqlx::Error> {
@@ -160,7 +160,7 @@ pub(crate) async fn marker(
 
 /// The immutable installation pointer may refer to an archived assistant.
 /// Only the exact, still-active identity can receive new work.
-pub(crate) async fn lock_assistant(db: &mut PgConnection) -> Result<Option<i32>, sqlx::Error> {
+pub async fn lock_assistant(db: &mut PgConnection) -> Result<Option<i32>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT a.id FROM public.params p JOIN public.agents a ON p.value=a.id::text
          WHERE p.name=$1 AND a.deleted_at IS NULL FOR SHARE OF p,a",

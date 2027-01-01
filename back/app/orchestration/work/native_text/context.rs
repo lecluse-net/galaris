@@ -263,7 +263,8 @@ pub(crate) async fn immediate(
     if enabled("process_pending") {
         parts.push(process::mcp::DISPATCH_RUNS);
     }
-    if enabled("process_prepare") {
+    let prepare = enabled("process_prepare");
+    if prepare {
         parts.push(process::mcp::DISPATCH_DEFINITIONS);
     }
     if enabled("project_list")
@@ -275,11 +276,12 @@ pub(crate) async fn immediate(
         return Ok(Hints::default());
     }
     let sql = format!("WITH src AS ({source}) ({})", parts.join(") UNION ALL ("));
-    let rows = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(agent)
-        .bind(user)
-        .bind(id)
-        .fetch_all(&mut **tx)
+    let mut query = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str())).bind(agent).bind(user).bind(id);
+    if prepare {
+        let engine = crate::app::process::capabilities::engines::lock_by_code(tx, "galaris").await?;
+        query = query.bind(engine);
+    }
+    let rows = query.fetch_all(&mut **tx)
         .await?;
     Ok(if rows.is_empty() {
         Hints::default()

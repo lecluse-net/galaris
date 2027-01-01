@@ -318,7 +318,7 @@ async fn cancel(
 
 /// Lab owns the campaign transaction. Only stop a run launched by its owner,
 /// then collect the evidence while the Process row is still locked.
-pub(crate) async fn cancel_lab_run(
+pub async fn cancel_lab_run(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
     id: Uuid,
@@ -406,7 +406,7 @@ async fn execute_cancel(
        JOIN public.process_node_attempts a ON a.node_run_id=n.id WHERE n.run_id=$1 AND n.status='waiting' AND a.status='accepted'
        AND a.work_id::text=n.context->>'native_work' FOR UPDATE OF n,a").bind(id).fetch_optional(&mut *tx).await?;
     let stopping = if let Some((node, attempt, work)) = activity {
-        let stop = crate::app::orchestration::work::scheduled_admission::stop_process(transaction, work, id, node)
+        let stop = super::capabilities::work::stop(transaction, work, id, node)
             .await
             .map_err(|_| invalid("This Process activity is busy"))?;
         sqlx::query("UPDATE public.process_node_attempts SET status='cancelled',finished_at=clock_timestamp() WHERE id=$1").bind(attempt).execute(&mut **transaction).await?;
@@ -427,9 +427,8 @@ async fn execute_cancel(
     .await?;
     let mut remote = if let Some((node, attempt, inference)) = pending {
         let running =
-            crate::app::inference::store::stop_process_decision(tx, id, node, attempt, inference)
-                .await
-                .map_err(|_| ApiError::internal())?;
+            super::capabilities::STOP_INFERENCE.emit((&mut *tx, id, node, attempt, inference))
+                .await.map_err(|_| ApiError::internal())??;
         sqlx::query("UPDATE public.process_node_attempts SET status='cancelled',finished_at=clock_timestamp() WHERE id=$1")
             .bind(attempt).execute(&mut *tx).await?;
         running

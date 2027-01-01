@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_process_people_follow_management_roles_and_direct_rooms() {
+    crate::subscribe_process_events();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

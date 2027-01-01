@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(galaris_server)]
 pub(in crate::app::process) mod http;
 
 fn approval(threshold: i32) -> Value {

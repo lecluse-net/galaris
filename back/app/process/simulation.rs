@@ -105,7 +105,7 @@ async fn compare(
 
 /// Lab cases created outside the editor carry typed envelopes. The editor
 /// stores ordinary JSON and replay must apply the selected revision's types.
-pub(crate) fn simulate(code: &str, definitions: &Definitions, case: &Value) -> Value {
+pub fn simulate(code: &str, definitions: &Definitions, case: &Value) -> Value {
     let context = &case["simulation_context"];
     let Some(graph) = definitions.get(code) else {
         return json!({"status":"error","error":"Process not found","steps":[],"output":null});

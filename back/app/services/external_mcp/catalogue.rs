@@ -11,6 +11,7 @@ type Stamp = [u8; 32];
 type Output = Arc<OnceLock<Option<(Stamp, Vec<Value>)>>>;
 
 struct Pending {
+    service: i32,
     pool: Weak<PgConnectOptions>,
     agent: i32,
     connection: i32,
@@ -77,6 +78,7 @@ pub(crate) fn start(state: &AppState, agent: i32, requests: &[Account]) -> Batch
         }
         let state = state.clone();
         let account = account.clone();
+        let service = account.service;
         let output = Output::default();
         let result = output.clone();
         let task = tokio::spawn(async move {
@@ -90,6 +92,7 @@ pub(crate) fn start(state: &AppState, agent: i32, requests: &[Account]) -> Batch
         });
         batch.push((connection, output.clone()));
         pending.push(Pending {
+            service,
             pool: pool.clone(), agent, connection, stamp: stamps[&connection],
             output, task: task.abort_handle(),
         });
@@ -118,3 +121,34 @@ impl Batch {
         (offers(ready.into_iter(), current), count)
     }
 }
+
+pub(crate) const TOOLS_CHANGED: &str = "service.tools_changed";
+pub(crate) struct ToolsChanged {
+    pub pool: sqlx::PgPool,
+    pub service: i32,
+}
+
+pub(crate) static CHANGES: std::sync::LazyLock<crate::core::events::Events<ToolsChanged>> =
+    std::sync::LazyLock::new(Default::default);
+
+pub(crate) fn tools_changed(pool: &sqlx::PgPool, service: i32) {
+    CHANGES.emit(TOOLS_CHANGED, &ToolsChanged { pool: pool.clone(), service });
+}
+
+// Stop sharing stale discoveries with subsequent lists. Do not interrupt a
+// discovery that received the notification while reading its own response.
+pub(crate) fn invalidate_service(change: &ToolsChanged) {
+    let pool = Arc::downgrade(&change.pool.connect_options());
+    PENDING.lock().unwrap().retain(|p| {
+        !pool.ptr_eq(&p.pool) || p.service != change.service || p.output.get().is_none()
+    });
+}
+
+pub(crate) fn invalidate_connection(pool: &sqlx::PgPool, connection: i32) {
+    let pool = Arc::downgrade(&pool.connect_options());
+    PENDING.lock().unwrap().retain(|p| !pool.ptr_eq(&p.pool) || p.connection != connection);
+}
+
+#[cfg(test)]
+#[path = "../tests/external_mcp/catalogue.rs"]
+mod tests;

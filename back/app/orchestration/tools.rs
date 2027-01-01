@@ -132,7 +132,7 @@ fn single_turn(context: &Context, call: &EffectCall, binding: &Binding) -> Optio
             Some(Single::ConversationStart)
         }
         "memory_summarize" => Some(Single::Summary),
-        "goal_ask_referrer" | "process_activity_question" => Some(Single::Input),
+        crate::app::messenger::questions::TOOL | "goal_ask_referrer" | "process_activity_question" => Some(Single::Input),
         _ if matches!(context, Context::Work { .. })
             && (name == "work_run" || native::is_peer(call)) =>
         {
@@ -143,6 +143,7 @@ fn single_turn(context: &Context, call: &EffectCall, binding: &Binding) -> Optio
 }
 
 pub(crate) struct PendingBatch {
+    human_reply: bool,
     turn: Turn,
     chain: Chain,
     batch: Batch,
@@ -170,6 +171,7 @@ pub(crate) enum Progress {
     Summary(Box<summary::Pending>),
     Children(Uuid),
     Input(Uuid),
+    Question(Uuid),
     Continue(Chain),
     Waiting(Uuid),
 }
@@ -192,6 +194,7 @@ pub(crate) mod mail;
 #[cfg(target_os = "linux")]
 pub(crate) mod media;
 mod memory_search;
+mod questions;
 pub(crate) mod probe;
 pub(crate) mod process;
 #[cfg(target_os = "linux")]
@@ -637,7 +640,7 @@ impl Turn {
                 waiting = true;
             }
         }
-        // Both waits release the provider slot and recheck the full turn before dispatch.
+        // Release the provider slot and recheck the full turn before dispatch.
         if waiting
             || batch
                 .queued
@@ -662,7 +665,7 @@ impl Turn {
                 definitions: Vec::new(),
                 chain: self.chain.clone(),
             };
-            let pending = Box::new(PendingBatch { turn, chain, batch });
+            let pending = Box::new(PendingBatch { turn, chain, batch, human_reply:false });
             if waiting {
                 pending
                     .checkpoint(
@@ -945,10 +948,25 @@ impl Turn {
                     .await?;
                 return Ok(Progress::Waiting(request));
             }
-            let question = (call.tool_name == "goal_ask_referrer"
-                && matches!(&outcome, Outcome::Completed(_)))
-                || call.tool_name == "process_activity_question"
-                    && matches!(&outcome,Outcome::Completed(value) if value["waiting_for_human"]==true);
+            let (outcome,question) = match outcome {
+                Outcome::WaitingForInput(native::InputWait::Reply) => {
+                    let question = call.operation_id;
+                    let proposal = call.turn_id;
+                    batch.queued.push_front((call,binding));
+                    let turn=Turn {history:self.history.clone(),allowance:self.allowance,
+                        context:self.context.clone(),definitions:Vec::new(),chain:self.chain.clone()};
+                    let pending = Box::new(PendingBatch { turn, chain, batch, human_reply:true });
+                    if matches!(&self.context, Context::Work {claim,..}
+                        if claim.driver == work::inference::WorkDriver::ClaudeEmbedded) {
+                        return Ok(Progress::Deferred(pending));
+                    }
+                    pending.checkpoint(tx, inference, proposal, key).await?;
+                    return Ok(Progress::Question(question));
+                }
+                Outcome::WaitingForInput(native::InputWait::Domain(receipt)) =>
+                    (Outcome::Completed(receipt),true),
+                other => (other,false),
+            };
             chain.record(call, binding, outcome, None)?;
             if question {
                 let Context::Work { claim, .. } = &self.context else {
@@ -1206,7 +1224,7 @@ impl Chain {
             Outcome::Completed(value) => (value, false, None),
             Outcome::Observed(value, references) => (value, false, Some(references)),
             Outcome::Rejected(value) => (value, true, None),
-            Outcome::ApprovalRequired(_) => return Err(InferenceError::Forbidden),
+            Outcome::WaitingForInput(_) | Outcome::ApprovalRequired(_) => return Err(InferenceError::Forbidden),
         };
         let bytes = serde_json::to_vec(&content).map_err(|_| InferenceError::Storage)?;
         self.bytes = self.bytes.saturating_add(bytes.len());
@@ -1498,6 +1516,7 @@ pub(crate) async fn resume(
         | Progress::Process(_)
         | Progress::Children(_)
         | Progress::Input(_)
+        | Progress::Question(_)
         | Progress::Summary(_) => return Err(InferenceError::Forbidden),
         Progress::Continue(chain) => {
             if claim.request.get("run_file").is_some() {
@@ -1582,6 +1601,13 @@ pub(crate) async fn commit_progress(
         Progress::Summary(pending) => Continuation::Summary(pending),
         Progress::Children(child) => {
             store.park_children_in(&mut tx, &claim.lease, child).await?;
+            Continuation::Settled
+        }
+        Progress::Question(id) => {
+            store.park_question_in(&mut tx, &claim.lease, id).await?;
+            if !crate::app::work::questions::park(&mut tx, claim.lease.inference_id, id).await? {
+                return Err(StoreError::LostLease);
+            }
             Continuation::Settled
         }
         Progress::Input(input) => {

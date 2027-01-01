@@ -24,7 +24,7 @@ impl WebDav {
         Ok(url)
     }
 
-    pub(crate) async fn put(
+    pub async fn put(
         &self,
         path: &str,
         content: Vec<u8>,
@@ -55,7 +55,7 @@ impl WebDav {
         }
     }
 
-    pub(crate) async fn mutate(
+    pub async fn mutate(
         &self,
         path: &str,
         directory: bool,

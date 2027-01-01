@@ -55,7 +55,7 @@ impl Scope {
 impl Scope {
     /// Append live provider voices after stored TTS models and paginate the
     /// combined catalogue, even if a page crosses the boundary.
-    pub(crate) fn append_voices(
+    pub fn append_voices(
         &self,
         page: &mut Value,
         voices: Vec<(i32, String, String)>,

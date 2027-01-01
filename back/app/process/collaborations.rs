@@ -386,7 +386,7 @@ fn correlation(root: Node<'_, '_>) -> Value {
     json!({"keys":keys,"properties":properties,"subscriptions":subscriptions})
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 pub(super) async fn verify(
     pool: &sqlx::PgPool,
     client: &reqwest::Client,

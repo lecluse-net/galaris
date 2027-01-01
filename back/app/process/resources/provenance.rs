@@ -2,24 +2,31 @@
 //! inspection of the launcher's input sources.
 use super::{Tx, attachments, runs, storage};
 use crate::app::{
-    document::canonical_data,
-    file_share,
-    inference::contracts::InferenceError,
-    services::native_capabilities::{FILE_INFO, file_delivery_access, require_enabled},
+    process::capabilities::canonical_data,
+    process::capabilities::files::CHECK,
+    process::capabilities::CapabilityError,
+    process::capabilities::files::delivery,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-pub(crate) async fn fetch(
+use crate::core::events::{Request, Reply};
+type Source<T> = Request<
+    for<'a, 't> fn((&'a mut Tx<'t>, i32, &'a str)) -> Reply<'a, Result<T, CapabilityError>>,
+>;
+pub static AUTHORIZE: Source<()> = Request::new("process.document_access_requested");
+pub static INFO: Source<Value> = Request::new("process.document_info_requested");
+
+pub async fn fetch(
     tx: &mut Tx<'_>,
     agent: i32,
     run: Uuid,
     name: &str,
     metadata_only: bool,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     if name.is_empty() || name.contains('\0') {
-        return Err(InferenceError::Forbidden);
+        return Err(CapabilityError::Forbidden);
     }
     runs::authorize(tx, agent, run).await?;
     // Only the first start node declares launch inputs. Keep the two JSON
@@ -42,13 +49,13 @@ pub(crate) async fn fetch(
     .fetch_optional(&mut **tx)
     .await
     .map_err(storage)?
-    .ok_or(InferenceError::Forbidden)?;
+    .ok_or(CapabilityError::Forbidden)?;
     if metadata_only {
         return Ok(json!({"name":name}));
     }
     let mut current = Value::Null;
     if let (Some(origin), Some(input)) = (origin, input)
-        && let Ok(canonical) = canonical_data(&input)
+        && let Ok(canonical) = canonical_data(&input).await
         && origin["value_sha256"] == hex::encode(Sha256::digest(canonical.as_bytes()))
         && matches!(
             origin["kind"].as_str(),
@@ -132,7 +139,7 @@ async fn reference(
     agent: i32,
     run: Uuid,
     part: &Value,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     let hidden = json!({"accessible":false});
     let Some(uri) = part["reference"]
         .as_str()
@@ -140,26 +147,21 @@ async fn reference(
     else {
         return Ok(hidden);
     };
-    match allowed(tx, agent, run, uri, part).await {
+    match allowed(tx, agent, run, uri, part, false).await {
         Ok(true) => Ok(json!({"accessible":true,"reference":uri})),
-        Err(InferenceError::Storage) => Err(InferenceError::Storage),
+        Err(CapabilityError::Storage) => Err(CapabilityError::Storage),
         _ => Ok(hidden),
     }
 }
 
-pub(crate) async fn authorize_sources(
+pub async fn authorize_sources(
     tx: &mut Tx<'_>, agent: i32, run: Uuid, sources: &[String],
-) -> Result<(), InferenceError> {
+) -> Result<(), CapabilityError> {
     for uri in sources {
-        if file_share::resource_directory::handles(uri) {
-            file_delivery_access(tx, agent).await?;
-            file_share::resource_directory::authorize_observation(tx, agent, &[uri], false).await?;
-        } else if uri.starts_with("document://") {
-            let (service, connection) = file_delivery_access(tx, agent).await?;
-            require_enabled(tx, service, connection, &FILE_INFO).await?;
-            crate::app::document::work_files::authorize_source(tx, agent, uri).await?;
-        } else if !Box::pin(allowed(tx, agent, run, uri, &Value::Null)).await? {
-            return Err(InferenceError::Forbidden);
+        if uri.starts_with("document://") {
+            AUTHORIZE.emit((&mut *tx, agent, uri.as_str())).await.map_err(|_| CapabilityError::Storage)??;
+        } else if !Box::pin(allowed(tx, agent, run, uri, &Value::Null, true)).await? {
+            return Err(CapabilityError::Forbidden);
         }
     }
     Ok(())
@@ -171,58 +173,31 @@ async fn allowed(
     run: Uuid,
     uri: &str,
     part: &Value,
-) -> Result<bool, InferenceError> {
-    let (service, connection) = file_delivery_access(tx, agent).await?;
+    observation: bool,
+) -> Result<bool, CapabilityError> {
     if uri.starts_with("document://") {
-        require_enabled(tx, service, connection, &FILE_INFO).await?;
-        let info = Box::pin(crate::app::document::work_files::source_info(
-            tx, agent, uri,
-        ))
-        .await?;
+        let info = INFO.emit((&mut *tx, agent, uri)).await.map_err(|_| CapabilityError::Storage)??;
         return Ok(info["uri"] == uri
             && ["checksum", "revision", "etag"]
                 .iter()
                 .all(|&key| part.get(key).is_none_or(|stamp| stamp == &info[key])));
     }
     let expected = part.get("checksum");
-    #[cfg(target_os = "linux")]
-    if let Some(id) = file_share::managed::file_id(uri) {
-        let digest = file_share::managed::owned_digest(tx, agent, id)
-            .await
-            .map_err(storage)?;
-        return Ok(digest.is_some_and(|actual| {
-            expected.is_none_or(|hash| hash.as_str() == Some(actual.as_str()))
-        }));
-    }
     if let Some(id) = uri
         .strip_prefix(&format!("galaris://processes/runs/{run}/attachments/"))
         .and_then(|id| Uuid::parse_str(id).ok())
     {
+        delivery(tx, agent).await?;
         let (info, _) = attachments::fetch(tx, agent, run, id, false).await?;
         return Ok(info["uri"] == uri && expected.is_none_or(|hash| hash == &info["checksum"]));
     }
-    if file_share::resource_directory::handles(uri) {
-        let args = serde_json::Map::from_iter([("uri".into(), json!(uri))]);
-        let info = Box::pin(file_share::resource_directory::read(
-            tx,
-            agent,
-            "file_info",
-            args,
-        ))
-        .await?;
-        return Ok(info["uri"] == uri
-            && info["capabilities"]
-                .as_array()
-                .is_some_and(|caps| caps.iter().any(|c| c == "read"))
-            && expected.is_none_or(|hash| hash == &info["checksum"]));
-    }
-    Ok(false)
+    CHECK.emit((tx, agent, uri, expected, observation)).await.map_err(|_| CapabilityError::Storage)?
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 include!("../tests/resources/provenance/cases.rs");
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, galaris_server, target_os = "linux"))]
 async fn verify_document(tx: &mut Tx<'_>, agent: i32, run: Uuid) -> Result<(), sqlx::Error> {
     let doc = Uuid::new_v4();
     let uri = format!("document://{doc}");

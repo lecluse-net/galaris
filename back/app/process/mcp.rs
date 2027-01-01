@@ -1,33 +1,86 @@
 //! Agent-facing Process projections never return executable XML, grants,
 //! provider configuration or hidden input values.
-pub(crate) mod change;
-pub(crate) mod activity;
-pub(crate) mod pending;
+pub mod change;
+pub mod activity;
+pub mod pending;
 mod observations;
-pub(crate) use observations::authorize_observation;
-pub(crate) mod preparation;
-pub(crate) mod reply;
+pub use observations::authorize_observation;
+pub mod preparation;
+pub mod reply;
 use super::run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
 use crate::app::{
-    agent::directory::active_team_agent_ids, inference::contracts::InferenceError,
-    services::native_capabilities::ProcessRead as Op,
+    agent::directory::active_team_agent_ids, process::capabilities::CapabilityError,
 };
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Transaction};
-use std::sync::LazyLock;
 type Tx<'a> = Transaction<'a, Postgres>;
-const INVALID: InferenceError = InferenceError::InvalidRequest("Invalid Process arguments");
-const DENIED: InferenceError = InferenceError::Forbidden;
-fn storage(_: sqlx::Error) -> InferenceError {
-    InferenceError::Storage
+const INVALID: CapabilityError = CapabilityError::InvalidRequest("Invalid Process arguments");
+const DENIED: CapabilityError = CapabilityError::Forbidden;
+fn storage(_: sqlx::Error) -> CapabilityError {
+    CapabilityError::Storage
 }
-pub(crate) fn schema(op: Op) -> Value {
-    static INPUTS: LazyLock<Value> = LazyLock::new(|| {
-        serde_json::from_str(include_str!("mcp_inputs.json")).expect("Process schemas")
-    });
-    INPUTS[op.tool().name].clone()
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Op {
+    Engines,
+    List,
+    Get,
+    History,
+    RunList,
+    RunGet,
+    Children,
+    Occurrence,
+    Metrics,
+    Validate,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Change {
+    Start,
+    AdminStart,
+    Control,
+    Cancel,
+    AdminCancel,
+    Signal,
+    Sync,
+    DeleteRun,
+    Retry,
+    AdminRetry,
+    Analyze,
+    AdminAnalyze,
+    Refresh,
+    New,
+    Save,
+    Restore,
+    Archive,
+    Share,
+    Create,
+    Edit,
+    Delete,
+}
+impl Change {
+    pub fn launch(self) -> bool {
+        matches!(self, Self::Start | Self::AdminStart)
+    }
+    pub fn run(self) -> bool {
+        matches!(self, Self::Control | Self::Cancel | Self::AdminCancel)
+    }
+    pub fn owner(self) -> bool {
+        matches!(
+            self,
+            Self::Start
+                | Self::Analyze
+                | Self::Retry
+                | Self::Control
+                | Self::Cancel
+                | Self::Signal
+                | Self::New
+                | Self::Save
+                | Self::Restore
+                | Self::Archive
+                | Self::Share
+        )
+    }
 }
 #[derive(sqlx::FromRow, Serialize)]
 struct Metadata {
@@ -43,54 +96,19 @@ struct Metadata {
     #[serde(serialize_with = "crate::core::http::optional_timestamp")]
     updated_at: Option<DateTime<Utc>>,
 }
-fn integer(value: &Value) -> Result<i32, InferenceError> {
+fn integer(value: &Value) -> Result<i32, CapabilityError> {
     value
         .as_i64()
         .and_then(|v| i32::try_from(v).ok())
         .filter(|v| *v > 0)
         .ok_or(INVALID)
 }
-pub(crate) async fn read(
-    tx: &mut Tx<'_>,
-    agent: i32,
-    op: Op,
-    args: &Map<String, Value>,
-    approved_connection: Option<i32>,
-) -> Result<Value, InferenceError> {
-    read_observed(tx, agent, op, args, approved_connection).await.map(|(value, _)| value)
-}
-
-async fn access(
-    tx: &mut Tx<'_>, agent: i32, op: Op, approved_connection: Option<i32>,
-) -> Result<(bool, Option<Vec<i32>>), InferenceError> {
-    let mut approval = crate::app::services::native_capabilities::ConversationApproval {
-        available: approved_connection.is_some(), required: false,
-    };
-    let (_, connection, level) = op.offer(tx, agent, &mut approval).await?;
-    if approval.required && approved_connection != Some(connection) { return Err(DENIED) }
-    let ids = match level.as_str() {
-        "all" => None,
-        "team" => Some(active_team_agent_ids(tx, agent).await.map_err(storage)?),
-        "personal" => Some(vec![agent]),
-        _ => Some(vec![]),
-    };
-    Ok((level == "personal", ids))
-}
-
-pub(crate) async fn read_observed(
-    tx: &mut Tx<'_>, agent: i32, op: Op, args: &Map<String, Value>, approved_connection: Option<i32>,
-) -> Result<(Value, Option<Vec<uuid::Uuid>>), InferenceError> {
-    let data = Value::Object(args.clone());
-    if !jsonschema::validator_for(&schema(op))
-        .map_err(|_| InferenceError::Storage)?
-        .is_valid(&data)
-    {
-        return Err(INVALID);
-    }
-    let (personal, ids) = access(tx, agent, op, approved_connection).await?;
+pub async fn read_observed(
+    tx: &mut Tx<'_>, agent: i32, op: Op, data: Value, personal: bool, ids: Option<Vec<i32>>,
+) -> Result<(Value, Option<Vec<uuid::Uuid>>), CapabilityError> {
     let mut observed = None;
     let value=match op{
-        Op::Engines => json!(crate::app::services::management_read::references_in(
+        Op::Engines => json!(crate::app::process::capabilities::engines::references_in(
             &mut **tx, super::engine_services::ENGINES,
         ).await.map_err(storage)?),
         Op::List|Op::Get=>{
@@ -99,13 +117,14 @@ pub(crate) async fn read_observed(
             let id=if op==Op::Get{Some(integer(&data["process_id"])?)}else{None};
             let limit=data["limit"].as_i64().unwrap_or(50);
             if limit < 1{return Err(INVALID)}
-            let mut rows:Vec<Metadata>=sqlx::query_as("SELECT d.id,d.agent_id,d.service_id,coalesce(s.code,'') AS service_code,
+            let engines = super::capabilities::engines::catalogue(tx, false).await.map_err(storage)?;
+            let mut rows:Vec<Metadata>=sqlx::query_as("SELECT d.id,d.agent_id,d.service_id,CASE WHEN $5::jsonb->d.service_id::text->>'code' IN ('galaris','fake','n8n')
+                THEN $5::jsonb->d.service_id::text->>'code' ELSE '' END AS service_code,
               d.engine_process_id,d.label,d.description,d.created_at,d.updated_at FROM public.process_definitions d
-              LEFT JOIN public.services s ON s.id=d.service_id AND s.code IN ('galaris','fake','n8n')
               WHERE d.deleted_at IS NULL AND ($1::integer[] IS NULL OR d.agent_id=ANY($1))
                 AND ($2::integer IS NULL OR d.agent_id=$2) AND ($3::integer IS NULL OR d.id=$3)
               ORDER BY d.label,d.id LIMIT $4 FOR SHARE OF d")
-              .bind(ids).bind(selected).bind(id).bind(limit).fetch_all(&mut **tx).await.map_err(storage)?;
+              .bind(ids).bind(selected).bind(id).bind(limit).bind(engines).fetch_all(&mut **tx).await.map_err(storage)?;
             if id.is_some(){json!(rows.pop().ok_or(DENIED)?)}else{json!(rows)}
         },
         Op::RunList|Op::RunGet=>{
@@ -130,7 +149,7 @@ async fn history(
     agent: i32,
     args: &Value,
     ids: Option<Vec<i32>>,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     let page = args["page"].as_i64().unwrap_or(1);
     let limit = args["page_size"].as_i64().unwrap_or(50);
     if page < 1 || limit < 1 {
@@ -165,7 +184,7 @@ async fn history(
     )
 }
 
-fn run_id(value: &Value) -> Result<uuid::Uuid, InferenceError> {
+fn run_id(value: &Value) -> Result<uuid::Uuid, CapabilityError> {
     let id = value.as_str().ok_or(INVALID)?.trim();
     uuid::Uuid::parse_str(id.strip_prefix("galaris://processes/runs/").unwrap_or(id))
         .map_err(|_| INVALID)
@@ -175,7 +194,7 @@ async fn children(
     agent: i32,
     args: &Value,
     delegated: Option<Vec<i32>>,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     let id = run_id(&args["run_id"])?;
     let page = args["page"].as_i64().unwrap_or(1);
     let limit = args["page_size"].as_i64().unwrap_or(50);
@@ -216,7 +235,7 @@ async fn occurrence(
     agent: i32,
     args: &Value,
     delegated: Option<Vec<i32>>,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     let id = run_id(&args["run_id"])?;
     let node = run_id(&args["occurrence_id"])?;
     // A receipt may attest an approval but must never convey its continuation.
@@ -272,7 +291,7 @@ async fn metrics(
     args: &Value,
     delegated: Option<Vec<i32>>,
     instant: DateTime<Utc>,
-) -> Result<(Value, Vec<uuid::Uuid>), InferenceError> {
+) -> Result<(Value, Vec<uuid::Uuid>), CapabilityError> {
     let id = run_id(&args["run_id"])?;
     let query = include_str!("mcp/metrics.sql")
         .replace(
@@ -299,7 +318,7 @@ async fn metrics(
 
 /// Prefer live runs over a new launch. The query never projects variables,
 /// input dossiers, answers or process bodies.
-pub(crate) const DISPATCH_RUNS: &str = "
+pub const DISPATCH_RUNS: &str = "
     SELECT 'run','galaris://processes/runs/'||r.id,d.label,r.status,false
     FROM src JOIN process_runs r ON r.launcher_agent_id=$1 AND r.requester_user_id=$2
     JOIN process_definitions d ON d.id=r.process_id AND d.deleted_at IS NULL AND d.code IS NOT NULL
@@ -310,11 +329,10 @@ pub(crate) const DISPATCH_RUNS: &str = "
          JOIN conversation_rounds b ON b.id=l.round_id WHERE l.process_run_id=r.id AND b.room_id=src.room AND b.requester_user_id=$2))
     ORDER BY (r.status='waiting') DESC,r.created_at DESC,r.id";
 
-pub(crate) const DISPATCH_DEFINITIONS: &str = "
+pub const DISPATCH_DEFINITIONS: &str = "
     SELECT 'workflow',d.engine_process_id,d.label,'',false
     FROM src JOIN process_definitions d ON d.agent_id=$1
-    JOIN services s ON s.id=d.service_id AND s.code='galaris'
-    WHERE d.deleted_at IS NULL AND NOT d.archived AND d.code IS NOT NULL
+    WHERE d.service_id=$4 AND d.deleted_at IS NULL AND NOT d.archived AND d.code IS NOT NULL
       AND d.engine_process_id <> ''
       AND NOT starts_with(d.engine_process_id,'agent_admin:')
       AND NOT starts_with(d.engine_process_id,'service_admin:')

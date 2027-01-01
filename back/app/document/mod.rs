@@ -63,6 +63,7 @@ mod safety;
 mod sharing_level;
 mod sharing_reads;
 mod source;
+pub(crate) mod process_requests;
 pub(crate) use source::diff::line_changes;
 mod summary;
 mod summary_http;
@@ -181,7 +182,7 @@ pub(crate) fn project_agent_team_access(
 }
 
 pub(crate) async fn invalidate_team_access(db: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
-    crate::core::websocket::notify(db, "document.invalidate", None, serde_json::json!({})).await
+    crate::core::websocket::notify(db, crate::app::document::events::INVALIDATED, None, serde_json::json!({})).await
 }
 
 pub(crate) const MODULE: Module = Module {
@@ -200,22 +201,8 @@ pub(crate) fn memory_projection_sources_sql() -> &'static str {
     include_str!("memory_projection.sql")
 }
 
-pub(crate) async fn after_document_updates(pool: &sqlx::PgPool, ids: &[uuid::Uuid], user: i32) {
-    // The Document is final. Observer failures must not make the
-    // client retry a successful write against an obsolete lock version.
-    let goals = crate::app::goal::tracking_documents_changed(pool, ids, user)
-        .await
-        .unwrap_or_else(|_| {
-            tracing::warn!(documents = ids.len(), "Goal Document observer failed");
-            Vec::new()
-        });
-    if crate::app::memory::enqueue_document_projections(pool, ids, &goals)
-        .await
-        .is_err()
-    {
-        tracing::warn!(documents = ids.len(), "Memory Document observer failed");
-    }
-}
+pub(crate) mod events;
+pub(crate) use events::after_document_updates;
 
 #[cfg(test)]
 #[path = "tests/team_tests.rs"]
@@ -248,3 +235,5 @@ pub(crate) fn subscribe_to_agents() {
         });
     });
 }
+
+pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");

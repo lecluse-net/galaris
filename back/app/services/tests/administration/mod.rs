@@ -47,6 +47,7 @@ fn token(role: i32, user: i32, email: &str, key: &str) -> String {
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_services_and_connections_http_preserves_settings_and_authority() {
+    crate::subscribe_scheduled_events();
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
@@ -1460,6 +1461,7 @@ async fn postgres_services_and_connections_http_preserves_settings_and_authority
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_services_calendar_starts_linked_process_once_and_checks_live_authority() {
+    crate::subscribe_scheduled_events();
     use crate::app::process::{scheduled_admission, scheduled_worker};
 
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();

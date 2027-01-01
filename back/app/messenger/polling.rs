@@ -325,7 +325,7 @@ impl wire::Receiver for Account {
     }
 
     async fn admit(&self, tx: &mut Tx<'_>, source: Uuid) -> Result<(),wire::Error> {
-        crate::app::conversation::external_text_admission::admit_observed_text(tx, self.scope(), source)
+        crate::app::messenger::response::request_external(tx, self.scope(), source)
             .await.map(|_| ()).map_err(ingress_error)
     }
 }

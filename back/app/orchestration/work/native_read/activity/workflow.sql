@@ -10,6 +10,11 @@ SELECT w.id,
            'phase', w.status, '_leased', w.lease_token IS NOT NULL, '_paused', w.paused,
            '_reasons', w.data->'pause_reasons', '_clarifications', w.data->'clarification_questions',
            '_own_wait', w.data->'awaiting_reply',
+           '_question', w.status='EXEC' AND NOT w.cancel_requested AND EXISTS (
+               SELECT FROM public.work_attempts a WHERE a.work_id=w.id AND a.attempt_number=w.attempt_count
+                 AND a.status='CLAIMED' AND (a.lease_token=w.lease_token OR w.data->'parked_question'=a.data->'pending_question')
+                 AND a.data ? 'pending_question' AND NOT a.data ? 'question_answer'
+           ),
            '_approval', w.status='EXEC' AND NOT w.cancel_requested AND EXISTS (
                SELECT FROM public.work_attempts a WHERE a.work_id=w.id AND a.attempt_number=w.attempt_count
                  AND a.status='CLAIMED' AND a.finished_at IS NULL AND a.lease_token=w.lease_token

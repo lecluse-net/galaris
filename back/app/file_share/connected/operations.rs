@@ -105,7 +105,7 @@ impl Transport {
         match self {
             #[cfg(webdav)]
             Self::WebDav(client) => client.mutate(&entry.path, entry.directory, entry.etag.as_deref(), name).await,
-            Self::Samba(client) => client.mutate(entry, name).await,
+            Self::Samba(client) => client.mutate(&entry.path, entry.directory, entry.etag.as_deref(), name).await,
             _ => Err(StatusCode::METHOD_NOT_ALLOWED),
         }
     }

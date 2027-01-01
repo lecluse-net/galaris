@@ -83,7 +83,7 @@ async fn list(
     })))
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn verify(
     pool: &sqlx::PgPool,

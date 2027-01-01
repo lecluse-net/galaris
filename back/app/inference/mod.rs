@@ -8,6 +8,8 @@ pub(crate) mod preparation;
 pub(crate) mod audio_transport;
 pub(crate) mod budget_router;
 mod call_read;
+mod call_realtime;
+pub(crate) use call_realtime::EVENTS as CALL_EVENTS;
 pub(crate) mod call_reconciliation;
 pub(crate) mod contracts;
 pub(crate) mod cost;
@@ -23,7 +25,7 @@ pub(crate) mod submission;
 pub(crate) mod transport;
 pub(crate) use call_read::{agent_data_usages, inspection};
 pub(crate) use call_read::{
-    CallRead, call_access, dream_receipt_calls, voice_turn_call_counts, voice_turn_calls,
+    CallRead, dream_receipt_calls, voice_turn_call_counts, voice_turn_calls,
 };
 pub(crate) mod call_router;
 pub(crate) mod chat_proxy;
@@ -74,3 +76,5 @@ mod provider_transport;
 #[cfg(test)]
 #[path = "tests/signed_provider.rs"]
 mod signed_provider;
+
+pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");

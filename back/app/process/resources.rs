@@ -3,8 +3,7 @@
 use super::run_access::{LOCKED_NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
 use crate::{
     app::{
-        inference::contracts::InferenceError,
-        services::native_capabilities::{ResourceScope, resource_scope},
+        process::capabilities::CapabilityError,
     },
     core::util::redact_secrets,
 };
@@ -12,30 +11,26 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use std::fmt::Write;
 
-pub(crate) mod attachments;
-pub(crate) mod provenance;
-pub(crate) mod runs;
+pub mod attachments;
+pub mod provenance;
+pub mod runs;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
-fn storage(_: sqlx::Error) -> InferenceError {
-    InferenceError::Storage
+fn storage(_: sqlx::Error) -> CapabilityError {
+    CapabilityError::Storage
 }
 
 /// Personal access is already handled by the ownership and sharing predicates.
 /// Keep the distinction between no delegation and a one-person team.
-async fn delegation(tx: &mut Tx<'_>, agent: i32) -> Result<Option<Vec<i32>>, InferenceError> {
-    Ok(match resource_scope(tx, agent, "process").await? {
-        ResourceScope::Personal => Some(Vec::new()),
-        ResourceScope::Team(ids) => Some(ids),
-        ResourceScope::All => None,
-    })
+async fn delegation(tx: &mut Tx<'_>, agent: i32) -> Result<Option<Vec<i32>>, CapabilityError> {
+    super::capabilities::engines::SCOPE.emit((tx, agent)).await.map_err(|_| CapabilityError::Storage)?
 }
 
 // Pin the matching share in the visibility predicate. A concurrent insert
 // outside the requested IDs must never invalidate a page already returned.
 fn definition_scope() -> String {
-    format!("FROM public.process_definitions d JOIN public.services s ON s.id=d.service_id {SHARE_CONFIG}
+    format!("FROM public.process_definitions d {SHARE_CONFIG}
         WHERE d.deleted_at IS NULL AND (NOT d.archived OR $6)
             AND NOT starts_with(d.engine_process_id,'agent_admin:')
             AND ((d.code IS NULL AND d.agent_id=$4) OR
@@ -43,42 +38,43 @@ fn definition_scope() -> String {
                  OR (($6 OR $1::text IS NULL) AND ($7::int[] IS NULL OR d.agent_id=ANY($7))))))")
 }
 
-pub(crate) async fn authorize_definitions(
+pub async fn authorize_definitions(
     tx: &mut Tx<'_>, agent: i32, keys: &[String], native: bool, listing: bool,
-) -> Result<(), InferenceError> {
+) -> Result<(), CapabilityError> {
     let delegated = delegation(tx, agent).await?;
+    let engines = super::capabilities::engines::catalogue(tx, true).await.map_err(storage)?;
     let scope = definition_scope();
     let sql = format!("{PRINCIPALS}
         SELECT CASE WHEN $9 THEN d.code ELSE d.engine_process_id END AS key
-        {scope} AND (CASE WHEN $9 THEN d.code ELSE d.engine_process_id END)=ANY($8)
-        ORDER BY d.id FOR SHARE OF d,s");
+        {scope} AND $10::jsonb ? d.service_id::text AND (CASE WHEN $9 THEN d.code ELSE d.engine_process_id END)=ANY($8)
+        ORDER BY d.id FOR SHARE OF d");
     let mut visible = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(keys.first().filter(|_| !listing)).bind(None::<i32>).bind(false)
         .bind(agent).bind(false).bind(native && !listing).bind(delegated)
-        .bind(keys).bind(native)
+        .bind(keys).bind(native).bind(engines)
         .fetch_all(&mut **tx).await.map_err(storage)?;
     let mut expected = keys.to_vec();
     visible.sort_unstable();
     expected.sort_unstable();
-    (visible == expected).then_some(()).ok_or(InferenceError::Forbidden)
+    (visible == expected).then_some(()).ok_or(CapabilityError::Forbidden)
 }
 
-pub(crate) async fn fetch(
+pub async fn fetch(
     tx: &mut Tx<'_>,
     agent: i32,
     key: &str,
     native: bool,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     let mut rows = definitions(tx, agent, Some(key), native, "", 0, 2).await?;
     if rows.len() != 1 {
-        return Err(InferenceError::Forbidden);
+        return Err(CapabilityError::Forbidden);
     }
-    let mut definition = rows.pop().ok_or(InferenceError::Forbidden)?;
+    let mut definition = rows.pop().ok_or(CapabilityError::Forbidden)?;
     if let Some(xml) = definition.xml.take() {
         let compiled =
             tokio::task::spawn_blocking(move || super::definition_detail::compiled(&xml))
                 .await
-                .map_err(|_| InferenceError::Storage)?;
+                .map_err(|_| CapabilityError::Storage)?;
         if let Some(detail) = compiled {
             launch_schema(&mut definition.metadata, &detail["graph"]);
         }
@@ -86,13 +82,13 @@ pub(crate) async fn fetch(
     Ok(definition.metadata)
 }
 
-pub(crate) async fn matching(
+pub async fn matching(
     tx: &mut Tx<'_>,
     agent: i32,
     query: &str,
     offset: i64,
     limit: i64,
-) -> Result<Vec<Value>, InferenceError> {
+) -> Result<Vec<Value>, CapabilityError> {
     let rows = definitions(
         tx,
         agent,
@@ -120,34 +116,36 @@ async fn definitions(
     query: &str,
     offset: i64,
     limit: i64,
-) -> Result<Vec<Definition>, InferenceError> {
+) -> Result<Vec<Definition>, CapabilityError> {
     let delegated = delegation(tx, agent).await?;
     // Resolving an engine ID always requires assignment or ordinary read
     // permission. Only a native code or catalogue can use administration.
+    let engines = super::capabilities::engines::catalogue(tx, true).await.map_err(storage)?;
     let scope = definition_scope();
     let sql=format!("{PRINCIPALS}
         SELECT CASE WHEN $1::text IS NOT NULL AND d.code IS NOT NULL THEN d.bpmn_xml END AS xml,
             jsonb_build_object('workflow_id',d.engine_process_id,'definition_id',d.id,'native_code',d.code,
                 'label',d.label,'description',d.description,'service_id',d.service_id,
-                'service_code',CASE WHEN s.code IN ('galaris','fake','n8n') THEN s.code ELSE '' END,
+                'service_code',CASE WHEN $11::jsonb->d.service_id::text->>'code' IN ('galaris','fake','n8n')
+                    THEN $11::jsonb->d.service_id::text->>'code' ELSE '' END,
                 'created_at',d.created_at,'updated_at',d.updated_at)
             || CASE WHEN d.code IS NOT NULL AND $1 IS NOT NULL THEN
                 jsonb_build_object('id',d.id,'code',d.code,'title',d.label,'revision',d.revision,'archived',d.archived)
                ELSE '{{}}'::jsonb END AS metadata
         {scope}
-            AND ($1 IS NULL OR CASE WHEN $6 THEN d.code ELSE d.engine_process_id END=$1)
+            AND $11::jsonb ? d.service_id::text AND ($1 IS NULL OR CASE WHEN $6 THEN d.code ELSE d.engine_process_id END=$1)
             AND ($8::text='' OR strpos(lower(d.engine_process_id),lower($8))>0
                 OR strpos(lower(d.label),lower($8))>0 OR strpos(lower(d.description),lower($8))>0)
-        ORDER BY d.label,d.engine_process_id,d.id OFFSET $9 LIMIT $10 FOR SHARE OF d,s");
+        ORDER BY d.label,d.engine_process_id,d.id OFFSET $9 LIMIT $10 FOR SHARE OF d");
     let mut rows = sqlx::query_as::<_, Definition>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(key).bind(None::<i32>).bind(false).bind(agent).bind(false)
-        .bind(native).bind(delegated).bind(query).bind(offset).bind(limit)
+        .bind(native).bind(delegated).bind(query).bind(offset).bind(limit).bind(engines)
         .fetch_all(&mut **tx).await.map_err(storage)?;
     for d in &mut rows {
         let code = d.metadata["native_code"].as_str();
         let name = code
             .or_else(|| d.metadata["workflow_id"].as_str())
-            .ok_or(InferenceError::Storage)?;
+            .ok_or(CapabilityError::Storage)?;
         d.metadata["resource_uri"] = json!(uri(name, code.is_some()));
         for field in ["title", "label", "description"] {
             if let Some(value) = d.metadata[field].as_str() {
@@ -257,6 +255,6 @@ fn launch_schema(metadata: &mut Value, graph: &Value) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/resources/mod.rs"]
 mod tests;

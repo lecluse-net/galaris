@@ -13,9 +13,8 @@
     FROM tree JOIN public.process_runs r ON r.id=tree.id
     LEFT JOIN public.process_definitions d ON d.id=r.process_id
     /* sharing */
-    CROSS JOIN LATERAL (/* delegation */) permission
     WHERE (d.deleted_at IS NULL AND d.code IS NOT NULL AND /* native acl */)
-       OR ($4 IS NOT NULL AND permission.unambiguous AND permission.delegated)
+       OR ($4 IS NOT NULL AND ($6::integer[] IS NULL OR r.launcher_agent_id=ANY($6)))
 ), nodes AS (
     SELECT id, node_key, extract(epoch FROM coalesce(finished_at,now())-started_at) AS elapsed
     FROM public.process_node_runs WHERE run_id=$1

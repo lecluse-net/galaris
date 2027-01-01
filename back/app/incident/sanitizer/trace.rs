@@ -7,9 +7,9 @@ use serde_json::{Map, Value, value::RawValue};
 
 use super::{clean_text, hash, secret_key};
 
-pub(crate) type Fields = BTreeMap<String, Box<RawValue>>;
+pub type Fields = BTreeMap<String, Box<RawValue>>;
 
-pub(in crate::app::incident) struct Trace {
+pub(in super::super) struct Trace {
     pub payload: Box<RawValue>,
     pub redacted: BTreeSet<String>,
     pub hash: String,
@@ -194,7 +194,7 @@ fn encode(
     Ok((output, redacted))
 }
 
-pub(in crate::app::incident) fn trace(
+pub(in super::super) fn trace(
     payload: Map<String, Value>,
     fields: Fields,
 ) -> Result<Trace, sqlx::Error> {

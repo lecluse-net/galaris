@@ -13,7 +13,7 @@ type Policy = (Capability<'static>, capabilities::Resolution<'static>);
 // Mail visibility depends on the operation, even when no rows are found.
 // Calendar selects the same rows and projects one flag per operation.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Candidates {
+pub(crate) enum Candidates {
     Calendar,
     Mail {
         shared: bool,
@@ -37,7 +37,7 @@ struct Reads {
 pub(crate) struct Catalogue {
     transaction: usize,
     agent: i32,
-    configured: Option<std::sync::Arc<Vec<crate::app::services::tools::ConfiguredTool>>>,
+    configured: Option<std::sync::Arc<Vec<crate::app::tools::ConfiguredTool>>>,
     reads: RefCell<Reads>,
 }
 
@@ -56,7 +56,7 @@ impl Catalogue {
     }
 
     pub(crate) async fn prepare(
-        mut self, tx: &mut Tx<'_>, tools: crate::app::services::tools::Tools<'_>,
+        mut self, tx: &mut Tx<'_>, tools: crate::app::tools::Tools<'_>,
     ) -> Result<Self, InferenceError> {
         self.configured = Some(tools.get_tools(tx).await.map_err(|_| InferenceError::Storage)?);
         Ok(self)
@@ -96,14 +96,14 @@ fn with<T>(tx: &Tx<'_>, f: impl FnOnce(i32, &mut Reads) -> T) -> Option<T> {
 }
 
 impl Candidates {
-    pub(super) fn empty(self, tx: &Tx<'_>, agent: i32) -> bool {
+    pub(crate) fn empty(self, tx: &Tx<'_>, agent: i32) -> bool {
         with(tx, |owner, reads| {
             owner == agent && reads.empty.contains(&self)
         })
         .unwrap_or(false)
     }
 
-    pub(super) fn remember_empty(self, tx: &Tx<'_>, agent: i32) {
+    pub(crate) fn remember_empty(self, tx: &Tx<'_>, agent: i32) {
         with(tx, |owner, reads| {
             if owner == agent {
                 reads.empty.insert(self);

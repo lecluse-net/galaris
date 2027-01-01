@@ -67,7 +67,7 @@ async fn replace_policy(
         .await?
         .ok_or_else(|| not_found(headers))?;
     let response = policy.state(&candidates, owner, true, version);
-    websocket::notify(tx, "document.invalidate", None, json!({})).await?;
+    websocket::notify(tx, crate::app::document::events::INVALIDATED, None, json!({})).await?;
     Ok(response)
 }
 

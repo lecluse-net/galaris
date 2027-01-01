@@ -8,7 +8,7 @@ use uuid::Uuid;
 /// Discovery can scan all configured receivers or the authorized room page.
 /// These identifiers confer no authority. Account::load and Account::current
 /// verify settings and credentials before and after each network operation.
-pub(crate) async fn scopes(
+pub async fn scopes(
     pool: &PgPool,
     connections: Option<&[i32]>,
 ) -> Result<Vec<(i32,i32,i32,String)>, sqlx::Error> {
@@ -27,7 +27,7 @@ pub(crate) async fn scopes(
     .await
 }
 
-pub(crate) async fn bound(
+pub async fn bound(
     db: &mut Tx<'_>,
     connection: i32,
     identity: &str,
@@ -42,7 +42,7 @@ pub(crate) async fn bound(
     .await
 }
 
-pub(crate) async fn checkpoint(pool: &PgPool, connection: i32) -> Result<Option<Value>, sqlx::Error> {
+pub async fn checkpoint(pool: &PgPool, connection: i32) -> Result<Option<Value>, sqlx::Error> {
     Ok(sqlx::query_scalar::<_, Option<Value>>(
         "SELECT protocol_cursors->'talk_live' FROM public.messenger_listener_state WHERE connection_id=$1",
     )
@@ -52,7 +52,7 @@ pub(crate) async fn checkpoint(pool: &PgPool, connection: i32) -> Result<Option<
     .flatten())
 }
 
-pub(crate) async fn reconcile_rooms(
+pub async fn reconcile_rooms(
     db: &mut Tx<'_>,
     connection: i32,
     previous: Option<&Value>,
@@ -73,7 +73,7 @@ pub(crate) async fn reconcile_rooms(
     Ok(updated.rows_affected() == 1)
 }
 
-pub(crate) async fn advance(
+pub async fn advance(
     db: &mut Tx<'_>,
     connection: i32,
     token: &str,
@@ -100,7 +100,7 @@ pub(crate) async fn advance(
 
 /// A concurrent passive import may have inserted the provider message.
 /// Mark only an identical receipt before admitting its text or attachments.
-pub(crate) async fn observe_import(
+pub async fn observe_import(
     db: &mut Tx<'_>,
     connection: i32,
     source: Uuid,

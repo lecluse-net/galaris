@@ -21,7 +21,6 @@ fn saved_calls_preserve_the_target_without_interpreting_a_mapping() {
     }});
     for config in [
         json!({"process_code":"child","direct_call":true}),
-        json!({"process_code":"child","input_mapping":{"$expr":"data"}}),
     ] {
         args["graph"]["nodes"][1]["config"] = config.clone();
         let xml = prepare("parent", &args).unwrap();
@@ -33,6 +32,7 @@ fn saved_calls_preserve_the_target_without_interpreting_a_mapping() {
         );
     }
     for config in [
+        json!({"process_code":"child","input_mapping":{"$expr":"data"}}),
         json!({"process_code":"child","input_mapping":{"$expr":"data.amount"}}),
         json!({"process_code":"child","direct_call":true,"input_mapping":{"$expr":"data"}}),
         json!({"process_code":"child","direct_call":true,"actor":"other_agent"}),
@@ -130,6 +130,8 @@ fn editor_tasks_preserve_routing_and_recheck_the_launcher_on_recovery() {
     args["graph"]["actors"] = json!([{"id":"writer","name":"Writer","kind":"human","user_id":9}]);
     args["graph"]["nodes"][1]["kind"] = json!("human_task");
     args["graph"]["nodes"][1]["config"]["prompt_media_type"] = json!("text/html");
+    assert!(prepare("review", &args).is_none());
+    args["graph"]["schema_version"] = json!("galaris.bpmn/v2");
     let xml = prepare("review", &args).unwrap();
     let (plan, _) = Plan::compile(&xml).unwrap();
     assert_eq!(plan.human_assignee("draft"), Some(9));

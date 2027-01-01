@@ -923,7 +923,7 @@ pub(super) async fn history(
         }
     }
     if let HistoryFormat::Attributed(audience) = format {
-        context::attributed(db, room_id, history, None, audience).await
+        context::attributed(db, room_id, history, None, audience, crate::app::inference::facade::strip_history_headers).await
     } else {
         Ok(history.into_iter().map(|(_, message)| message).collect())
     }

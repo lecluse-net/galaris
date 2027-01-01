@@ -92,6 +92,6 @@ pub(crate) async fn transfer_goal_tracking(
     .bind(checkpoint.lock_version)
     .execute(&mut *db)
     .await?;
-    crate::core::websocket::notify(db, "document.invalidate", None, serde_json::json!({})).await?;
+    crate::core::websocket::notify(db, crate::app::document::events::INVALIDATED, None, serde_json::json!({})).await?;
     Ok(())
 }

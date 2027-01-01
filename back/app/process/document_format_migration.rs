@@ -13,7 +13,7 @@ const WORKFLOW_NAMESPACE: &str = "https://galaris.ai/bpmn/v1";
 const LEGACY_KEY: &str = "document_type";
 const FORMAT_KEY: &str = "document_format";
 
-pub(super) const TRANSFER: ModuleAction = ModuleAction {
+pub const TRANSFER: ModuleAction = ModuleAction {
     key: "app.process.document_format_constraints",
     phase: Phase::AfterDataset,
     required: true,

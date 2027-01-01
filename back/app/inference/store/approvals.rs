@@ -232,7 +232,7 @@ pub(crate) async fn decision_in(
     wait: Uuid,
     context: &str,
 ) -> Result<(), StoreError> {
-    crate::core::websocket::notify(tx, "approval.wake", None, serde_json::Value::Null).await?;
+    crate::core::websocket::notify(tx, crate::app::signals::APPROVAL_WAKE, None, serde_json::Value::Null).await?;
     let Some((origin, source)) = context.split_once(':') else {
         return Ok(());
     };

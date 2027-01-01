@@ -177,5 +177,5 @@ pub(super) async fn erase(
     .await
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 include!("tests/run_delete/cases.rs");

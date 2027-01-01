@@ -15,7 +15,7 @@ use super::verification::{credential, reject};
 use crate::{
     app::{
         connection::messenger_account::{MessengerValues, messenger_values_many_in},
-        conversation::external_text_admission::{Admission, admit_observed_text},
+        messenger::response::{Admission, request_external},
         messenger::external_ingress::{self, Scope, push},
     },
     core::{http::{ApiError, AppState}, crypto::Encryption, params},
@@ -212,7 +212,7 @@ async fn process(db: &mut Tx<'_>, account: &Account, value: &Value) -> Result<()
         let Some(mut observation) = message::parse(raw, &account.allowed) else { continue };
         let (message, media) = observation.observed(&account.number, &contacts);
         let source = push::record_locked_media(db, scope, message, media, None).await.map_err(|_| ApiError::internal())?;
-        let admission = admit_observed_text(db, scope, source).await.map_err(|_| ApiError::internal())?;
+        let admission = request_external(db, scope, source).await.map_err(|_| ApiError::internal())?;
         if matches!(admission, Admission::Unavailable) {
             // Only archive-only or already admitted inputs may be acknowledged without a round.
             let input = external_ingress::input::lock_input(db, scope, source).await.map_err(|_| ApiError::internal())?;

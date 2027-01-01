@@ -10,12 +10,12 @@ use uuid::Uuid;
 
 mod route;
 use route::Route;
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/message_flows/mod.rs"]
 mod tests;
 type Tx<'a> = Transaction<'a, Postgres>;
 
-pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
+pub async fn serve(pool: PgPool, shutdown: CancellationToken) {
     let mut timer = crate::app::signals::DELIVERY.clock(Duration::from_secs(1));
     loop {
         tokio::select! {biased; _=shutdown.cancelled()=>return, _=timer.tick()=>{}}

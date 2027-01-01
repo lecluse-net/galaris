@@ -5,6 +5,7 @@ use sqlx::PgPool;
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_process_wait_replay_after_completion_links_one_child_to_its_agent() {
+    crate::subscribe_process_events();
     for internal in [false, true] {
         check_wait(internal).await;
     }

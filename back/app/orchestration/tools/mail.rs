@@ -1,7 +1,7 @@
 //! Work reads release provider capacity and the database transaction before
 //! IMAP/SMTP. A late reply cannot advance a cancelled or revoked Work.
 use super::*;
-use crate::{app::services::native_capabilities::mail::Read as Mail, bridge::mail::agent::Plan};
+use crate::{app::messenger::mail_tools::Read as Mail, bridge::mail::agent::Plan};
 
 const STORAGE: InferenceError = InferenceError::Storage;
 const DENIED: InferenceError = InferenceError::Forbidden;

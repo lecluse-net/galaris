@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::{external_callback, external_definitions::missing_agent, metrics};
 use crate::{
-    bridge::n8n,
+    app::process::capabilities::external as n8n,
     core::{
         http::{ApiError, AppState, localized},
         params,
@@ -24,7 +24,7 @@ mod external_inputs;
 #[cfg(target_os = "linux")]
 pub(super) mod external_resources;
 mod retry;
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/external_admission/mod.rs"]
 mod tests;
 pub(super) mod wait;
@@ -44,14 +44,15 @@ pub(super) async fn eligible(
     agent: i32,
     workflow: &str,
 ) -> Result<Option<(i32, String)>, sqlx::Error> {
+    let engine = crate::app::process::capabilities::engines::lock_by_code(db, "n8n").await?;
     sqlx::query_as(
         "SELECT d.id,d.label FROM public.process_definitions d
-         JOIN public.services s ON s.id=d.service_id AND s.code='n8n'
-         WHERE d.agent_id=$1 AND d.engine_process_id=$2 AND d.code IS NULL
-           AND NOT d.archived AND d.deleted_at IS NULL FOR SHARE OF d,s",
+
+         WHERE d.service_id=$3 AND d.agent_id=$1 AND d.engine_process_id=$2 AND d.code IS NULL
+           AND NOT d.archived AND d.deleted_at IS NULL FOR SHARE OF d",
     )
     .bind(agent)
-    .bind(workflow)
+    .bind(workflow).bind(engine)
     .fetch_optional(db)
     .await
 }
@@ -287,7 +288,7 @@ async fn admit(
             ));
         }
     };
-    let fingerprint = req.fingerprint(definition, &files)?;
+    let fingerprint = req.fingerprint(definition, &files).await?;
     if key.is_none()
         && let Some(receipt) = by_content(tx, agent, definition, &fingerprint).await?
     {
@@ -370,8 +371,8 @@ async fn lock_work(
     agent: i32,
     replay: bool,
 ) -> Result<(), ApiError> {
-    if !crate::app::work::lock_process_origin(tx, actor.user.id, actor.role_id, work, agent, replay)
-        .await?
+    if !super::capabilities::work::ORIGIN.emit((tx, actor.user.id, actor.role_id, work, agent, replay))
+        .await.map_err(super::capabilities::unavailable)??
     {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
@@ -382,8 +383,8 @@ async fn lock_work(
 }
 
 /// The caller has locked and authorized the Work. Check its current activity
-/// before admission, attachment of a new wait or dispatch to the provider.
-pub(super) async fn validate_origin(
+/// before admission or attachment of a new wait.
+async fn validate_origin(
     db: &mut PgConnection,
     work: Uuid,
     agent: i32,

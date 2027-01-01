@@ -524,6 +524,7 @@ async fn postgres_process_cancel_confirms_only_local_stops_under_live_control_ri
 }
 
 async fn disposable_database() -> PgPool {
+    crate::subscribe_process_events();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

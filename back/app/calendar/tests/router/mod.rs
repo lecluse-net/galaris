@@ -18,6 +18,7 @@ use crate::core::{
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::error::Error>> {
+    crate::subscribe_scheduled_events();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT current_database()")
@@ -70,7 +71,7 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
     .bind(key.encrypt("https://calendar.example.invalid/private?token=synthetic"))
     .fetch_one(&pool)
     .await?;
-    check_scheduled_engine(&pool, agent, feed).await?;
+    check_scheduled_engine(&pool, &key, agent, feed).await?;
     let state = AppState {
         pool: pool.clone(),
         encryption: Some(key.clone()),
@@ -300,14 +301,14 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
     let (_router, _io) = websocket::attach_with_wakeups(
         axum::Router::new(),
         AppState { pool: pool.clone(), encryption: Some(key.clone()), secure_cookies: false, shutdown: shutdown.clone() },
-        "https://example.invalid", &crate::app::realtime::POLICIES,
+        "https://example.invalid", &crate::WEBSOCKET_POLICIES,
         vec![signals::wakeup(), Wakeup::Notice("test.ready", ready.clone())],
     );
     tokio::time::timeout(Duration::from_secs(5), ready.notified()).await?;
     let mut synchronizations = signals::CALENDAR_SYNC.clock(Duration::from_secs(30));
     synchronizations.tick().await;
     let requested = write(Method::POST, &format!("/{feed}/test"), json!({}), StatusCode::OK).await?;
-    tokio::time::timeout(Duration::from_secs(3), synchronizations.tick()).await?;
+    tokio::time::timeout(Duration::from_secs(3), synchronizations.tick()).await.map_err(|_| "Calendar synchronization wakeup timed out")?;
     let mut alarms = signals::CALENDAR.clock(Duration::from_secs(15));
     alarms.tick().await;
     // A new alarm outside the former 30-second scan still changes the
@@ -319,7 +320,7 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
             "start":soon,"end":soon + chrono::TimeDelta::hours(1)}),
         StatusCode::CREATED,
     ).await?;
-    tokio::time::timeout(Duration::from_secs(3), alarms.tick()).await?;
+    tokio::time::timeout(Duration::from_secs(3), alarms.tick()).await.map_err(|_| "Upcoming Calendar alarm wakeup timed out")?;
     let upcoming_id: Uuid = serde_json::from_value(upcoming["event_id"].clone())?;
     let (_, _, alarm, _, delay) = dispatch::upcoming(&pool).await?.into_iter()
         .find(|row| row.1 == upcoming_id).expect("upcoming alarm in the restart scan");
@@ -335,7 +336,7 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
         StatusCode::CREATED,
     )
     .await?;
-    tokio::time::timeout(Duration::from_secs(3), alarms.tick()).await?;
+    tokio::time::timeout(Duration::from_secs(3), alarms.tick()).await.map_err(|_| "Relaunched Calendar action wakeup timed out")?;
     shutdown.cancel();
     assert_eq!(
         write(Method::POST, &relaunch, request, StatusCode::CREATED).await?,
@@ -443,10 +444,15 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
     // A stale event revision takes precedence over lateness. Neither
     // terminal decision may be repeated by a later poll.
     let past = Utc::now() - chrono::TimeDelta::hours(5);
-    for expected in ["skipped", "cancelled"] {
+    for (case, expected) in [
+        ("historical", "skipped"),
+        ("revision", "cancelled"),
+        ("missing", "cancelled"),
+        ("cancelled", "cancelled"),
+    ] {
         let body = json!({
             "summary": "Synthetic expired reminder", "timezone": "UTC",
-            "uid": format!("reminder-{expected}"),
+            "uid": format!("reminder-{case}"),
             "start": past.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             "end": (past + chrono::TimeDelta::hours(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         });
@@ -458,10 +464,23 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
         .bind(id)
         .fetch_one(&pool)
         .await?;
-        if expected == "cancelled" {
+        if case == "revision" {
             sqlx::query("UPDATE calendar_triggers SET event_revision=event_revision+1,
                 lease_token=$2,lease_expires_at=now()+interval '1 second' WHERE id=$1")
                 .bind(trigger).bind(Uuid::new_v4()).execute(&pool).await?;
+        } else if case == "missing" {
+            sqlx::query("UPDATE calendar_triggers SET recurrence_key='T:2000-01-01T00:00:00+00:00' WHERE id=$1")
+                .bind(trigger).execute(&pool).await?;
+        } else if case == "cancelled" {
+            // Keep the revision and occurrence identity unchanged so the worker
+            // must read the cancellation from the calendar document.
+            let content = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:reminder-cancelled\r\nDTSTART:{}\r\nDTEND:{}\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+                past.format("%Y%m%dT%H%M%SZ"),
+                (past + chrono::TimeDelta::hours(1)).format("%Y%m%dT%H%M%SZ"),
+            );
+            sqlx::query("UPDATE calendar_events SET content_encrypted=$2 WHERE id=$1")
+                .bind(id).bind(key.encrypt(&content)).execute(&pool).await?;
         }
         // On restart a leased, overdue reminder must be retried at lease expiry
         // without another notification or a full polling interval.
@@ -477,7 +496,7 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
         }).await;
         stop.cancel();
         worker.await?;
-        result??;
+        result.map_err(|_| format!("Calendar worker timed out for {case}"))??;
         dispatch::admit(&pool, &key, feed, id, trigger, user).await.unwrap();
         let outcome: String = sqlx::query_scalar(
             "SELECT status FROM calendar_triggers WHERE id=$1 AND work_id IS NULL AND process_run_id IS NULL",
@@ -757,10 +776,12 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
 
 async fn check_scheduled_engine(
     pool: &sqlx::PgPool,
+    key: &Encryption,
     agent: i32,
     feed: i32,
 ) -> Result<(), sqlx::Error> {
-    use crate::app::process::scheduled_admission::{admit_calendar, check_scheduled_delivery};
+    use crate::app::calendar::trigger_event::{Receipt, Target, Trigger};
+    use crate::app::process::scheduled_admission::check_scheduled_delivery;
     let mut tx = pool.begin().await?;
     let trigger = Uuid::new_v4();
     sqlx::query(
@@ -780,16 +801,17 @@ async fn check_scheduled_engine(
          SELECT $1,s.id,$2,'Synthetic Calendar external',share.id,'process'
          FROM services s CROSS JOIN share WHERE s.code='n8n' RETURNING id")
         .bind(agent).bind(trigger.simple().to_string()).fetch_one(&mut *tx).await?;
-    let run = admit_calendar(&mut tx, agent, definition, trigger, false)
-        .await
-        .unwrap();
-    assert_eq!(
-        admit_calendar(&mut tx, agent, definition, trigger, false)
-            .await
-            .unwrap(),
-        run
-    );
-    assert!(!check_scheduled_delivery(&mut tx, run).await.unwrap());
+    let due = || Trigger {
+        id: trigger,
+        agent,
+        target: Target::Process { definition, by_agent: false },
+        effect: Default::default(),
+    };
+    let Receipt::Submitted { process: Some(run), work: None } = due().emit(pool, &mut tx, key).await? else {
+        panic!("expected a scheduled Process");
+    };
+    assert!(matches!(due().emit(pool, &mut tx, key).await?,
+        Receipt::Submitted { process: Some(id), work: None } if id == run));
     sqlx::query(
         "WITH e AS (INSERT INTO calendar_events
              (id,calendar_id,uid,process_definition_id,content_encrypted,content_hash,start_at,end_at)
@@ -799,6 +821,9 @@ async fn check_scheduled_engine(
              fingerprint,event_uid,occurrence_at,process_run_id,status,dispatch_encrypted)
          SELECT $3,$1,e.id,'once','process',1,'synthetic','synthetic',now(),$4,'submitted','synthetic' FROM e")
         .bind(feed).bind(definition).bind(trigger).bind(run).execute(&mut *tx).await?;
+    assert!(check_scheduled_delivery(&mut tx, run).await.unwrap());
+    sqlx::query("UPDATE calendar_events SET deleted_at=now() WHERE id=(SELECT event_id FROM calendar_triggers WHERE id=$1)")
+        .bind(trigger).execute(&mut *tx).await?;
     assert!(check_scheduled_delivery(&mut tx, run).await.unwrap());
     sqlx::query("UPDATE process_definitions SET archived=true WHERE id=$1")
         .bind(definition)

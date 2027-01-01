@@ -105,7 +105,7 @@ pub(super) async fn source(
         Transport::Plugin(account) => account.browse(path, false).await,
         #[cfg(webdav)]
         Transport::WebDav(_) => transport.browse(path, false).await,
-        Transport::Samba(account) => account.browse(path, false).await,
+        Transport::Samba(_) => transport.browse(path, false).await,
     }
     .map_err(|_| unavailable())?
     .pop()

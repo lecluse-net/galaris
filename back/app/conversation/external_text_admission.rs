@@ -17,16 +17,7 @@ use crate::app::messenger::external_ingress::{
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Admission {
-    GoalReply,
-    Frozen { round: Uuid },
-    AwaitingConsent { round: Uuid, decision: Uuid },
-    Refused { round: Option<Uuid> },
-    AlreadyLinked { round: Uuid },
-    Deferred,
-    Unavailable,
-}
+pub(crate) use crate::app::messenger::response::Admission;
 
 #[derive(FromRow)]
 struct Round {

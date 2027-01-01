@@ -271,7 +271,7 @@ async fn postgres_harness_catalogue_keeps_disabled_selections_with_live_scope() 
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/harnesses", listener.local_addr().unwrap());
-    let app = routes().with_state(AppState {
+    let app = routes().merge(crate::app::orchestration::work::native_router::harness_control_routes()).with_state(AppState {
         pool: pool.clone(), encryption: None, secure_cookies: false, shutdown: CancellationToken::new(),
     });
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

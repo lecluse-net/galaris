@@ -76,9 +76,11 @@ async fn change_owners(
     let prepared = prepare_batch(&mut tx, &actor, updates).await?;
     if !prepared.is_empty() {
         apply_changes(&mut tx, actor.user.id, &prepared).await?;
+        let changed: Vec<_> = prepared.iter().map(|row| row.id).collect();
+        super::super::events::publish(&mut tx, super::super::events::UPDATED, &changed).await?;
         // A single invalidation also reaches former readers, without exposing
         // identities or writing thousands of notifications in the transaction.
-        websocket::notify(&mut tx, "document.invalidate", None, json!({})).await?;
+        websocket::notify(&mut tx, crate::app::document::events::INVALIDATED, None, json!({})).await?;
     }
     if !keywords.is_empty() {
         crate::app::memory::stage_document_structure(&mut tx, &keywords, &[]).await?;

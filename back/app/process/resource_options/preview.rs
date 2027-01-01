@@ -57,20 +57,20 @@ async fn read(
         ProcessReference::Definition(code) => {
             let (global, admin) = grants.acting_as(&mut tx, &actor, agent_id).await?;
             sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
-            let delegation = crate::app::services::process_administration_sql().replace("$1", "$4");
+            let access = crate::app::process::capabilities::visibility(&mut tx, agent_id).await?;
             let (data,xml):(Option<Value>,Option<String>)=sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "{PRINCIPALS}, permitted AS (
-                    SELECT d.id,({NATIVE_ACL} OR ($4 IS NOT NULL AND permission.unambiguous AND permission.delegated)) AS allowed
+                    SELECT d.id,({NATIVE_ACL} OR ($4 IS NOT NULL AND ($6::integer[] IS NULL OR r.launcher_agent_id=ANY($6)))) AS allowed
                     FROM public.process_definitions d {SHARE_CONFIG}
                     CROSS JOIN LATERAL (SELECT d.agent_id AS launcher_agent_id) r
-                    CROSS JOIN LATERAL ({delegation}) permission
+
                     WHERE d.code=$1 AND d.deleted_at IS NULL AND d.bpmn_xml IS NOT NULL
                  )
                  SELECT CASE WHEN p.allowed THEN jsonb_build_object('id',d.code,'title',d.label,
                        'description',d.description,'revision',d.revision) END,
                        CASE WHEN p.allowed THEN d.bpmn_xml END
                  FROM permitted p JOIN public.process_definitions d ON d.id=p.id"
-            ))).bind(code).bind(actor.user.id).bind(global).bind(agent_id).bind(admin)
+            ))).bind(code).bind(actor.user.id).bind(global).bind(agent_id).bind(admin).bind(access.launchers)
                 .fetch_optional(&mut *tx).await?.ok_or_else(||ApiError::new(StatusCode::NOT_FOUND,"Process not found"))?;
             let mut data = data.ok_or_else(|| {
                 ApiError::new(StatusCode::FORBIDDEN, "Process edit access denied")

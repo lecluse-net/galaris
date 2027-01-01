@@ -90,7 +90,7 @@ impl ToolReceipt {
                     let (_, Permit::Process(op @ caps::ProcessRead::Metrics, _)) =
                         admit(tx, context, &self.binding, &self.call).await?
                     else { return Err(InferenceError::Forbidden) };
-                    Box::pin(crate::app::process::mcp::authorize_observation(
+                    Box::pin(crate::app::services::process_commands::authorize_observation(
                         tx, self.binding.agent, op, &self.call.arguments, &self.content,
                         self.binding.connection.filter(|_| self.binding.ask), Some(ids),
                     )).await?;

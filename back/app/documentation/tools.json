@@ -1,0 +1,60 @@
+[
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {}
+    },
+    "effect": null,
+    "service": "galaris",
+    "name": "documentation_catalog",
+    "description": "Discover the official Galaris documentation shipped with this installation: version, languages, domains and entrypoints. This function also grants read-only file access below galaris://documentation/. Use documentation_search for questions and file_read to verify sources.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "domain": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "path_prefix": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ]
+    },
+    "effect": null,
+    "service": "galaris",
+    "name": "documentation_search",
+    "description": "Search official Galaris product knowledge to explain features, guide users and troubleshoot usage. Returns source URIs, sections, excerpts and character offsets for file_read. Hybrid retrieval falls back to text search without embeddings. Filters: language fr/en, domain user/admin/dev/architecture, kind documentation/decision/plan and source path prefix. Plans are prospective. Requires documentation_catalog too.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  }
+]

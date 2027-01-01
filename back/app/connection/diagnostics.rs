@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     app::services::{
-        external_mcp::{self, Inventory},
+        external_mcp::{self, Inventory, probe::{self, Check}},
         management_read::{CONNECTION_COLUMNS, configuration_from_row},
     },
     core::{
@@ -195,7 +195,7 @@ async fn test_saved(
     let mut status = "success";
     if account.mcp {
         let success = match &target {
-            Some(target) => target.list(&state.pool, false).await.is_some(),
+            Some(target) => probe::connection(&state.pool, target, Check::Reachable).await?.is_some(),
             None => false,
         };
         let verified = target.as_ref().filter(|_| success);
@@ -459,7 +459,7 @@ async fn preview(
     .await?;
     tx.commit().await?;
     let rows = match target {
-        Some(target) => target.public_list(&state.pool, false).await,
+        Some(target) => probe::connection(&state.pool, &target, Check::PublicTools).await?,
         None => None,
     };
     authorize::require_any(&state.pool, &actor, &headers, READ_PRIVILEGES).await?;

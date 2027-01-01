@@ -11,8 +11,8 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use crate::{
-    app::services::management_read::{self, ServiceReference},
-    bridge::n8n,
+    app::process::capabilities::engines::{self as engines, EngineReference},
+    app::process::capabilities::external as n8n,
     core::{
         authorize,
         http::{ApiError, AppState, localized, timestamp},
@@ -34,9 +34,9 @@ async fn services(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-) -> Result<Json<Vec<ServiceReference>>, ApiError> {
+) -> Result<Json<Vec<EngineReference>>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, READ).await?;
-    Ok(Json(management_read::references(&state.pool, ENGINES).await?))
+    Ok(Json(engines::references(&state.pool, ENGINES).await?))
 }
 
 #[derive(Serialize)]
@@ -108,7 +108,7 @@ async fn health(
 
 async fn probe(state: &AppState) -> Result<Result<usize, &'static str>, ApiError> {
     // Diagnostic credentials are independent of webhook and callback settings.
-    let values = stored_values_in(&state.pool, n8n::API_SETTINGS).await?;
+    let values = stored_values_in(&state.pool, n8n::keys().await?.api).await?;
     if values
         .get("PROCESS_N8N_BASE_URL")
         .and_then(Option::as_deref)
@@ -116,14 +116,11 @@ async fn probe(state: &AppState) -> Result<Result<usize, &'static str>, ApiError
     {
         return Ok(Err("missing_url"));
     }
-    let Some(engine) = state
-        .encryption
-        .as_deref()
-        .and_then(|key| n8n::prepare_discovery(key, &values))
+    let Some(engine) = n8n::open(state.encryption.as_deref(), &values).await
     else {
         return Ok(Err("invalid_configuration"));
     };
-    Ok(engine.health().await.map_err(|error| error.code))
+    Ok(engine.health.emit(()).await.map_err(|_| ApiError::internal())?.map_err(|error| error.code))
 }
 
 fn report(headers: &HeaderMap, result: Result<usize, &'static str>) -> Health {
@@ -193,7 +190,7 @@ fn report(headers: &HeaderMap, result: Result<usize, &'static str>) -> Health {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 pub(super) async fn verify(
     pool: &sqlx::PgPool,
     client: &reqwest::Client,

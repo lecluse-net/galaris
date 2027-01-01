@@ -1,0 +1,1081 @@
+[
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "output": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "output"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_activity_complete",
+    "description": "For your current native Process activity Work only: submit changes to its process variables as ordinary JSON (for example output={\"age\": 42}). Optionally provide a concise user-facing message. The engine validates and stores typed data; your final prose is not parsed as JSON. Stop after acceptance.",
+    "default": "enabled",
+    "conversation": false,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "question": {
+          "type": "string"
+        },
+        "question_key": {},
+        "variables": {}
+      },
+      "required": [
+        "question"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_activity_question",
+    "description": "For your current native Process activity Work only: ask its authenticated human requester a question and wait durably for the answer in messaging. Supply names from the process variable registry; omitted variables select the whole registry. Stop this turn after waiting_for_human. If answered=true, use the returned response and continue to process_activity_complete. Rephrasing a question for the same variables reuses its answer. Only to intentionally request a new answer, supply a new stable question_key (max 128 characters); reuse that key on retries and resumption. Never invent the answer or return the question as data.",
+    "default": "enabled",
+    "conversation": false,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_admin_analyze_run",
+    "description": "Analyze the result and errors of any agent's process run.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_admin_cancel_run",
+    "description": "Cancel any agent's active process run.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "integer"
+        },
+        "description": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "service_code": {
+          "type": "string"
+        },
+        "workflow_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent_id",
+        "workflow_id",
+        "label"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_admin_create",
+    "description": "Create and assign a process definition to the selected agent.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "process_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "process_id"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_admin_delete",
+    "description": "Soft-delete any agent's process definition while preserving run history.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_admin_delete_run",
+    "description": "Permanently delete any terminal process run.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {}
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_admin_engines",
+    "description": "List configured process engines. Requires global scope on the Process connection.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": true,
+    "media": false,
+    "available_when": "_can_list_process_engines"
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "process_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "process_id"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_admin_get",
+    "description": "Return any agent's process definition by its Galaris process ID.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "refresh_if_stale": {
+          "type": "boolean"
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_admin_get_run",
+    "description": "Read the persisted details of any agent's process run. The legacy refresh_if_stale flag only requests a freshness indication.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {},
+        "limit": {
+          "type": "integer"
+        }
+      }
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_admin_list",
+    "description": "List process definitions for every agent, optionally filtered by assigned agent.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {},
+        "limit": {
+          "type": "integer"
+        },
+        "status": {},
+        "workflow_id": {}
+      }
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_admin_list_runs",
+    "description": "List process runs for every agent, optionally filtered by agent or workflow.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_admin_refresh_run",
+    "description": "Refresh any agent's active process run from its engine.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_admin_retry_run",
+    "description": "Retry any agent's failed or cancelled process run.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "actor_assignments": {},
+        "agent_id": {
+          "type": "integer"
+        },
+        "files": {},
+        "idempotency_key": {},
+        "input": {},
+        "start_event_id": {},
+        "wait_for_completion": {
+          "type": "boolean"
+        },
+        "workflow_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent_id",
+        "workflow_id"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_admin_start",
+    "description": "Start a process assigned to the selected agent and return its tracking ID. Each files item uses {uri, description}; file_share resolves the canonical source URI.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "service_code": {
+          "type": "string"
+        }
+      }
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_admin_sync",
+    "description": "Read the workflows currently exposed by one process engine before creating or updating their Galaris assignments.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {},
+        "clear_description": {
+          "type": "boolean"
+        },
+        "description": {},
+        "label": {},
+        "process_id": {
+          "type": "integer"
+        },
+        "service_code": {},
+        "workflow_id": {}
+      },
+      "required": [
+        "process_id"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_admin_update",
+    "description": "Update the assignment, engine workflow, label, or description of any process definition. Omitted fields are preserved.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_analyze_run",
+    "description": "Explain the result and errors of a run allowed by its Process sharing policy or dedicated Process administration.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "process_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "process_code"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_archive",
+    "description": "Archive or reactivate a process you can edit. Existing runs retain their history.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "code": {},
+        "graph": {},
+        "process_ref": {},
+        "title": {
+          "type": "string"
+        },
+        "xml": {}
+      },
+      "required": [
+        "title"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_create",
+    "description": "Create a private internal process from a typed graph or process XML. The process code cannot change.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "integer"
+        },
+        "page_size": {
+          "type": "integer"
+        },
+        "process_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "process_code"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_history",
+    "description": "Review the saved revisions of a process definition. Launches use the current revision.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": false,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "integer"
+        }
+      }
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_pending",
+    "description": "Read complete pending process requests and expected output variables for the current conversation participant. Use before interpreting a reply or a file attachment, and page through multiple requests when necessary. Returns no other participant's work.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": false,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "actor_assignments": {},
+        "input": {},
+        "start_event_id": {},
+        "typed_values": {
+          "type": "boolean"
+        },
+        "workflow_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "workflow_id"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_prepare",
+    "description": "Collect the selected Start inputs of an internal process in this direct human conversation. Supply workflow_id and optional input. Reuse earlier answers. Find missing files with file_search or file_list and check file_info before asking the human. Provide exact accessible URIs from those results or human attachments. Ask only for unresolved fields or ambiguous choices. A nullable field still needs an answer. Call this tool alone, then prepare again after finding missing pieces. Preparing never launches an activity.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": false,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "output": {
+          "type": "object"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "typed_values": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "reference",
+        "output"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_respond",
+    "description": "Submit the human’s answer to a pending process activity using its exact reference and declared JSON values. For file outputs use only the exact URI of an upload from this human answer or an earlier incomplete answer to this activity. For historical activities use output={text: summary}. Use this tool alone. Never invent answers or choose between ambiguous requests. If completed is false, keep the activity open and ask for the missing information. Explicit button decisions require the human’s own selection.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "expected_revision": {
+          "type": "integer"
+        },
+        "process_code": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "process_code",
+        "revision",
+        "expected_revision"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_restore",
+    "description": "Restore a readable revision as the current definition if you can edit the process.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_run_cancel",
+    "description": "Request cancellation of your run and confirm actual termination of its admitted activities.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "integer"
+        },
+        "page_size": {
+          "type": "integer"
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_run_children",
+    "description": "Read one authorized page of a run's immediate child processes, without a depth limit.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "pause",
+            "resume",
+            "step",
+            "breakpoints"
+          ]
+        },
+        "command_key": {},
+        "expected_revision": {},
+        "nodes": {},
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "action"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_run_control",
+    "description": "Persist pause, resume, step or breakpoints for your run. Reuse command_key if the reply is lost; expected_revision detects concurrent debugger changes.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_run_metrics",
+    "description": "Read direct and inclusive recorded costs and tokens, with partial coverage and per-Work accounting.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "occurrence_id": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "occurrence_id"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_run_occurrence",
+    "description": "Read one authorized activity occurrence, including actual prompts, attempt receipts, WorkItems and child runs.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "idempotency_key": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "idempotency_key"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_run_retry",
+    "description": "Launch a terminal native run again using its inputs and canonical files with the latest saved process. Reuse the same idempotency key if the reply is lost.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "correlation": {
+          "type": "string"
+        },
+        "event_id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "event_id",
+        "name",
+        "correlation"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_run_signal",
+    "description": "Deliver an observed event to its exact waiting native run. Reuse event_id on repeated delivery. The event name and correlation must match an active wait.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "access": {
+          "type": "string",
+          "enum": [
+            "read",
+            "edit",
+            "none"
+          ]
+        },
+        "process_code": {
+          "type": "string"
+        },
+        "target_agent_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "process_code",
+        "target_agent_id",
+        "access"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_share",
+    "description": "As the Process definition owner, grant an agent read/edit access or remove its Process grant.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "actor_assignments": {},
+        "files": {},
+        "idempotency_key": {},
+        "input": {},
+        "start_event_id": {},
+        "typed_values": {
+          "type": "boolean"
+        },
+        "wait_for_completion": {
+          "type": "boolean"
+        },
+        "workflow_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "workflow_id"
+      ]
+    },
+    "effect": {
+      "schema_version": "galaris.effect/v1",
+      "capability": "process.start",
+      "kind": "process",
+      "target_arguments": [
+        "workflow_id"
+      ],
+      "target_prefix": "galaris://process/",
+      "reversible": false,
+      "visibility": "external",
+      "idempotence": "non_idempotent",
+      "receipt": "process",
+      "ordinary_creation_schemes": [],
+      "ordinary_creation_prefixes": [],
+      "creation_parent_patterns": [],
+      "domain_assigned_selection": true
+    },
+    "service": "process",
+    "name": "process_start",
+    "description": "Start a business process assigned to the current agent and return its tracking ID. Each files item uses {uri, description}; uri accepts any authorized canonical file_schemes resource and is transferred transparently when the process downloads it. input uses ordinary JSON values, including a canonical URI string for a File. Set typed_values=true only for explicit {type, value} envelopes. Read the process URI with file_read. When it lists multiple start_events, specify start_event_id and supply that event's inputs. Unassigned agent roles use the launching agent. In a Goal, human roles use its identified human supervisor. Pass actor_assignments for explicit overrides or human roles without a contextual assignee. Use an eligible ID for each override and human_actor_candidates to find contacts.",
+    "default": "ask",
+    "conversation": false,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": false,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "actor_assignments": {},
+        "input": {},
+        "occurrence": {
+          "type": "integer"
+        },
+        "start_event_id": {},
+        "typed_values": {
+          "type": "boolean"
+        },
+        "workflow_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "workflow_id"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_start_conversation",
+    "description": "Release the exact ready dossier assessed by process_prepare for a single explicitly requested launch. Use the same workflow_id, omit input and occurrence. An activity response does not authorize launch.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "expected_revision": {
+          "type": "integer"
+        },
+        "graph": {},
+        "process_code": {
+          "type": "string"
+        },
+        "process_ref": {},
+        "title": {},
+        "xml": {}
+      },
+      "required": [
+        "process_code",
+        "expected_revision"
+      ]
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_update",
+    "description": "Update a process you may edit with the read expected_revision. Future launches use this save; active runs keep their original graph.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "graph": {},
+        "process_ref": {},
+        "xml": {}
+      }
+    },
+    "effect": null,
+    "service": "process",
+    "name": "process_validate",
+    "description": "Validate process XML or a typed graph without saving or starting an execution.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  }
+]

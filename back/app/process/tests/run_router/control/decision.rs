@@ -4,7 +4,7 @@ use axum::{Json, routing::post};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 async fn verify_legacy_prompt(pool: &PgPool, store: &InferenceStore, id: Uuid) {
-    use crate::app::{inference::process::Decision, process::authorize_decision};
+    use crate::app::inference::process::{Decision, authorize_decision};
     use sha2::{Digest, Sha256};
 
     // Reproduce the original attempt representation in a rollback-only

@@ -14,7 +14,9 @@ use crate::{
 mod network;
 mod render;
 pub(crate) use render::{render_browser,settings};
+pub(crate) mod search;
 pub(crate) mod session;
+pub(crate) mod tools;
 mod privileges;
 #[cfg(test)]
 mod tests;
@@ -54,3 +56,5 @@ async fn status(
         enabled: connection::has_any_active_tool_connection(&state.pool, "browser").await?,
     }))
 }
+
+pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");

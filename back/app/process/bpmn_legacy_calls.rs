@@ -110,13 +110,12 @@ fn validate_global_binding(
     node: &Node,
     task: &GlobalTask,
     roles: &actors::Roles,
-    typed: bool,
 ) -> Option<()> {
     if task.kind != "globalUserTask" {
         return (node.config.is_empty() && node.human_performer.is_none()).then_some(());
     }
     let configured = node.config.get("actor").and_then(Value::as_str);
-    if !typed || configured.is_some_and(|actor| roles.get(actor) != Some(&actors::Kind::Human)) {
+    if configured.is_some_and(|actor| roles.get(actor) != Some(&actors::Kind::Human)) {
         return None;
     }
     let selected = node
@@ -138,7 +137,6 @@ fn code(value: &str) -> bool {
 pub(super) fn reference(
     element: &Element,
     config: &BTreeMap<String, Value>,
-    typed: bool,
 ) -> Option<Option<CalledElement>> {
     if let Some(raw) = element.attr("calledElement") {
         // Resolve the namespace at the element but do not assume that a bare
@@ -151,8 +149,7 @@ pub(super) fn reference(
                 .next()
                 .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
             || (!config.is_empty()
-                && !(typed
-                    && config.len() == 1
+                && !(config.len() == 1
                     && config.get("actor").is_some_and(Value::is_string)))
         {
             return None;
@@ -167,15 +164,7 @@ pub(super) fn reference(
     }
     match (config.len(), config.get("direct_call")) {
         (1, None) => Some(None),
-        (2, Some(Value::Bool(true))) if typed => Some(None),
-        // The previous editor persisted this literal identity mapping.
-        // Preserve it for editing only. Never interpret an expression.
-        (2, None)
-            if typed
-                && config.get("input_mapping") == Some(&serde_json::json!({"$expr":"data"})) =>
-        {
-            Some(None)
-        }
+        (2, Some(Value::Bool(true))) => Some(None),
         _ => None,
     }
 }
@@ -193,7 +182,6 @@ fn targets(
     inherited: Option<&actors::Roles>,
 ) -> Option<()> {
     let roles = actors::validated(&workflow.actors, inherited)?;
-    let typed = workflow.schema_version == "galaris.bpmn/v2";
     let named_entries: HashSet<_> = workflow
         .flows
         .iter()
@@ -223,7 +211,7 @@ fn targets(
                     {
                         return None;
                     }
-                    validate_global_binding(node, task, &roles, typed)?;
+                    validate_global_binding(node, task, &roles)?;
                     node.global_task = Some(task.clone());
                 } else {
                     if !node.config.is_empty() || node.human_performer.is_some() {

@@ -12,6 +12,9 @@ impl PendingBatch {
         request: &InferenceRequest,
         shutdown: &CancellationToken,
     ) -> Result<Box<Chain>, InferenceError> {
+        if self.human_reply {
+            return Box::pin(self.await_answer(store,pool,key,parent,request,shutdown)).await;
+        }
         let pending: Vec<_> = self
             .batch
             .queued
@@ -88,6 +91,7 @@ impl PendingBatch {
             .await
             .map_err(|_| InferenceError::Storage)?;
         let Self {
+            human_reply: _,
             turn,
             chain,
             mut batch,

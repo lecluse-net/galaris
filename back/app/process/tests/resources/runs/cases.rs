@@ -3,6 +3,7 @@
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_process_directory_runs_rechecks_sharing_and_pages_public_events()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
+    crate::subscribe_process_events();
     use crate::core::{database, settings::Settings};
     let settings = Settings::from_env()?;
     assert_eq!(settings.app_env, "test");
@@ -53,14 +54,14 @@ async fn postgres_process_directory_runs_rechecks_sharing_and_pages_public_event
     assert_eq!(second["events"][0]["type"], "step.51");
     assert!(second["next_event_cursor"].is_null());
     assert!(second["next_node_page"].is_null());
-    assert!(matches!(fetch(&mut tx, owner, run, i64::MAX, 0).await, Err(InferenceError::InvalidRequest(_))));
+    assert!(matches!(fetch(&mut tx, owner, run, i64::MAX, 0).await, Err(CapabilityError::InvalidRequest(_))));
     sqlx::query("DELETE FROM public.share_grants WHERE share_id=$1")
         .bind(share)
         .execute(&mut *tx)
         .await?;
     assert!(matching(&mut tx, viewer, &run.to_string(), 0, 1).await?.is_empty());
-    assert!(matches!(fetch(&mut tx, viewer, run, 1, 0).await, Err(InferenceError::Forbidden)));
-    assert!(matches!(data(&mut tx, viewer, run).await, Err(InferenceError::Forbidden)));
+    assert!(matches!(fetch(&mut tx, viewer, run, 1, 0).await, Err(CapabilityError::Forbidden)));
+    assert!(matches!(data(&mut tx, viewer, run).await, Err(CapabilityError::Forbidden)));
     assert_eq!(fetch(&mut tx, owner, run, 1, 0).await?, first);
 
     // The launcher rule for external engines is independent of native grants.
@@ -77,9 +78,9 @@ async fn postgres_process_directory_runs_rechecks_sharing_and_pages_public_event
     let observed = fetch(&mut tx, viewer, external, 1, 0).await?;
     assert_eq!(observed["engine_code"], "n8n");
     assert!(!observed.to_string().contains("private-synthetic"));
-    assert!(matches!(fetch(&mut tx, owner, external, 1, 0).await, Err(InferenceError::Forbidden)));
-    assert!(matches!(fetch(&mut tx, viewer, external, 2, 0).await, Err(InferenceError::InvalidRequest(_))));
-    assert!(matches!(data(&mut tx, viewer, external).await, Err(InferenceError::Forbidden)));
+    assert!(matches!(fetch(&mut tx, owner, external, 1, 0).await, Err(CapabilityError::Forbidden)));
+    assert!(matches!(fetch(&mut tx, viewer, external, 2, 0).await, Err(CapabilityError::InvalidRequest(_))));
+    assert!(matches!(data(&mut tx, viewer, external).await, Err(CapabilityError::Forbidden)));
     tx.rollback().await?;
     Ok(())
 }

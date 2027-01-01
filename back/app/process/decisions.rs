@@ -3,7 +3,7 @@ use super::{
     execution_plan::Plan,
     scheduled_admission::{PROFILE, visible_definition},
 };
-use crate::app::inference::process::Decision;
+use super::capabilities::{INFERENCE, MODEL_INPUT, ModelRequest, Occurrence, Selector, unavailable};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
@@ -32,7 +32,7 @@ pub(super) async fn restore_occurrence(
         }
         let attempt = serde_json::from_value(row["id"].clone()).map_err(|_| invalid())?;
         let (prompt, inputs) =
-            crate::app::inference::process::occurrence_input(db, run, node, attempt).await?;
+            MODEL_INPUT.emit((&mut *db, run, node, attempt)).await.map_err(unavailable)??;
         if row["input"] != input_marker(&prompt) {
             return Err(invalid());
         }
@@ -85,12 +85,7 @@ pub(super) async fn apply(
     Ok(())
 }
 
-pub(super) enum Outcome {
-    Waiting,
-    Deferred,
-    Failed,
-    Decided(Value),
-}
+pub(super) use super::capabilities::ModelReply as Outcome;
 
 async fn defer(db: &mut PgConnection, run: uuid::Uuid) -> Result<Outcome, sqlx::Error> {
     sqlx::query("UPDATE public.process_runs SET engine_metadata=jsonb_set(engine_metadata,
@@ -109,106 +104,70 @@ pub(super) async fn advance(
     context: &Value,
     started: bool,
 ) -> Result<Outcome, sqlx::Error> {
-    use crate::app::inference::process::ResultState;
-    let prompt = spec.prompt.as_str();
-    let Some((model, tier)) = spec.selector.resolve(tx).await? else {
-        return Ok(Outcome::Failed);
-    };
-    let Some(requester) = crate::app::agent::lock_active_manager(tx, agent).await? else {
-        return Ok(Outcome::Failed);
-    };
-    let backup = spec.selector.backup(tx, model).await?;
-    if !started {
-        let d = Decision {
-            run,
-            node,
-            attempt: uuid::Uuid::new_v4(),
-            agent,
-            requester,
-            model,
-            tier,
-            backup,
-            task: spec.task,
+    let (attempt, pending) = if started {
+        let Some(attempt) = sqlx::query_scalar(
+            "SELECT id FROM public.process_node_attempts
+             WHERE node_run_id=$1 AND number=1 AND status='llm_waiting'",
+        ).bind(node).fetch_optional(&mut **tx).await? else {
+            return Ok(Outcome::Failed);
         };
-        if !d.can_admit(tx).await? {
+        let Ok(id) = serde_json::from_value(context["llm_inference_id"].clone()) else {
             return Ok(Outcome::Failed);
-        }
-        if d.budget_blocked(tx).await? {
-            return defer(tx, run).await;
-        }
-        sqlx::query(
-            "INSERT INTO public.process_node_attempts(id,node_run_id,number,status,input)
-            VALUES($1,$2,1,'llm_waiting',$3)",
-        )
-        .bind(d.attempt)
-        .bind(node)
-        .bind(input_marker(prompt))
-        .execute(&mut **tx)
-        .await?;
-        sqlx::query(
-            "UPDATE public.process_node_runs SET started_at=clock_timestamp(),
-            context=context||jsonb_build_object('llm_inference_id',$2::uuid) WHERE id=$1",
-        )
-        .bind(node)
-        .bind(d.identity())
-        .execute(&mut **tx)
-        .await?;
-        if !authorize_decision(tx, &d, prompt).await?
-            || !d.enqueue(tx, pool, prompt, &spec.inputs).await?
-        {
-            // No private input was committed. Do not retain a dangling
-            // reference or permit the failed attempt to enter the queue.
+        };
+        (attempt, Some(id))
+    } else {
+        (Uuid::new_v4(), None)
+    };
+    let request = ModelRequest {
+        pool, run, node, agent, attempt, pending,
+        selector: &spec.selector, prompt: &spec.prompt, inputs: &spec.inputs, task: spec.task,
+    };
+    let reply = INFERENCE.emit((&mut *tx, request)).await.map_err(unavailable)??;
+    match reply {
+        Outcome::Deferred => defer(tx, run).await,
+        Outcome::Failed if !started => {
+            // Do not retain a digest for inputs that were never submitted.
             sqlx::query("UPDATE public.process_node_attempts SET input='{}' WHERE id=$1")
-                .bind(d.attempt)
-                .execute(&mut **tx)
-                .await?;
-            return Ok(Outcome::Failed);
+                .bind(attempt).execute(&mut **tx).await?;
+            Ok(Outcome::Failed)
         }
-        sqlx::query("UPDATE public.process_runs SET updated_at=clock_timestamp() WHERE id=$1")
-            .bind(run)
-            .execute(&mut **tx)
-            .await?;
-        return Ok(Outcome::Waiting);
-    }
-    let Some(attempt) = sqlx::query_scalar(
-        "SELECT id FROM public.process_node_attempts
-        WHERE node_run_id=$1 AND number=1 AND status='llm_waiting'",
-    )
-    .bind(node)
-    .fetch_optional(&mut **tx)
-    .await?
-    else {
-        return Ok(Outcome::Failed);
-    };
-    let d = Decision {
-        run,
-        node,
-        attempt,
-        agent,
-        requester,
-        model,
-        tier,
-        backup,
-        task: spec.task,
-    };
-    if context["llm_inference_id"] != serde_json::json!(d.identity()) {
-        return Ok(Outcome::Failed);
-    }
-    let result = d.observe(tx, pool).await?;
-    match result {
-        ResultState::Pending => defer(tx, run).await,
-        ResultState::Complete(value) if authorize_decision(tx, &d, prompt).await? => {
-            Ok(Outcome::Decided(value))
+        Outcome::Waiting => {
+            sqlx::query("UPDATE public.process_runs SET updated_at=clock_timestamp() WHERE id=$1")
+                .bind(run).execute(&mut **tx).await?;
+            Ok(Outcome::Waiting)
         }
-        _ => Ok(Outcome::Failed),
+        other => Ok(other),
     }
 }
 
-pub(crate) async fn authorize_decision(
+pub async fn record_attempt(
+    db: &mut PgConnection, node: Uuid, attempt: Uuid, identity: Uuid, prompt: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO public.process_node_attempts(id,node_run_id,number,status,input)
+        VALUES($1,$2,1,'llm_waiting',$3)",
+    )
+    .bind(attempt)
+    .bind(node)
+    .bind(input_marker(prompt))
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(
+        "UPDATE public.process_node_runs SET started_at=clock_timestamp(),
+        context=context||jsonb_build_object('llm_inference_id',$2::uuid) WHERE id=$1",
+    )
+    .bind(node)
+    .bind(identity)
+    .execute(&mut *db)
+    .await?;
+    Ok(())
+}
+
+pub async fn authorize_decision(
     db: &mut PgConnection,
-    d: &Decision,
+    d: &Occurrence,
     prompt: &str,
-) -> Result<bool, sqlx::Error> {
+) -> Result<Option<Selector>, sqlx::Error> {
     // Send only the bounded digest to PostgreSQL. Historical attempts
     // return their original text for the same exact comparison in Rust.
     let active: Option<(i32, Value, Value, String, Option<String>)> = sqlx::query_as(
@@ -235,37 +194,36 @@ pub(crate) async fn authorize_decision(
            AND (r.engine_metadata#>'{native,cancel_requested}') IS DISTINCT FROM 'true'::jsonb
          FOR SHARE OF r,n,a,g,u"
     ).bind(d.run).bind(d.node).bind(d.attempt).bind(d.agent).bind(d.requester).bind(input_marker(prompt))
-     .bind(d.identity().to_string()).bind(PROFILE)
+     .bind(d.identity.to_string()).bind(PROFILE)
      .fetch_optional(&mut *db).await?;
     let Some((definition, snapshot, data, node, legacy)) = active else {
-        return Ok(false);
+        return Ok(None);
     };
     if legacy.as_deref().is_some_and(|text| text != prompt) {
-        return Ok(false);
+        return Ok(None);
     }
     let interactive = super::native_launch::interactive(&snapshot);
     let Some(plan) = Plan::in_run(&snapshot, d.run, d.agent)
         .filter(|plan| plan.is_scheduled() || interactive && plan.is_interactive())
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some(spec) = plan.model_prompt(&node, &data) else {
-        return Ok(false);
+        return Ok(None);
     };
     if spec.task != d.task
         || spec.prompt != prompt
-        || spec.selector.resolve(db).await? != Some((d.model, d.tier.clone()))
-        || spec.selector.backup(db, d.model).await? != d.backup
     {
-        return Ok(false);
+        return Ok(None);
     }
     if interactive {
-        return super::native_launch::still_allowed(db, d.run, &snapshot, true).await;
+        return Ok(super::native_launch::still_allowed(db, d.run, &snapshot, true)
+            .await?.then_some(spec.selector));
     }
     let by_agent = snapshot["scheduled_by_agent"].as_bool().unwrap_or(false);
     Ok(visible_definition(db, d.agent, definition, by_agent)
         .await?
         .is_some_and(|current| {
             current.engine == "galaris" && snapshot["workflow_id"] == current.workflow
-        }))
+        }).then_some(spec.selector))
 }

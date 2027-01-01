@@ -13,7 +13,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::{
-    app::file_share,
+    app::process::capabilities::files::{FETCH, OPEN},
     core::{
         http::{
             ApiError, AppState,
@@ -79,13 +79,8 @@ async fn download(
         let actor =
             super::external_admission::external_resources::actor(&mut tx, run, agent).await?;
         tx.commit().await?;
-        let (_, response) = Box::pin(file_share::process_source(
-            &state,
-            Some(&actor),
-            agent,
-            &input.uri,
-        ))
-        .await?;
+        let (_, response) = FETCH.emit((&state, Some(&actor), agent, input.uri.as_str()))
+            .await.map_err(|_| ApiError::internal())??;
         // A provider may be slow. Recheck the token, expiry and scope
         // before any response bytes leave Galaris.
         let mut tx = state.pool.begin().await?;
@@ -102,14 +97,14 @@ async fn download(
         check_expiry()?;
         return Ok(response);
     }
-    let file = file_share::managed::file_id(&input.uri).ok_or_else(unavailable)?;
     let name = storage::display_name(&input.filename).ok_or_else(unavailable)?;
     // The launch capability never substitutes for live access to the source.
     crate::app::agent::lock_active_manager(&mut tx, agent)
         .await?
         .ok_or_else(unavailable)?;
-    let source =
-        file_share::open_managed_file(&mut tx, &root.ok_or_else(unavailable)?, agent, file).await?;
+    let root = root.ok_or_else(unavailable)?;
+    let source = OPEN.emit((&mut tx, root.as_path(), agent, input.uri.as_str()))
+        .await.map_err(|_| ApiError::internal())??.ok_or_else(unavailable)?;
     check_expiry()?;
     tx.commit().await?;
     file_response::serve(
@@ -183,6 +178,6 @@ impl Input {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/run_download/mod.rs"]
 mod tests;

@@ -59,6 +59,7 @@ async fn exercise(pool: &PgPool, id: Uuid, first: i64, second: i64) -> Uuid {
 }
 
 pub(crate) async fn planner(pool: &PgPool, prompt: Uuid) -> Uuid {
+    crate::subscribe_response_events();
     let id:Uuid=sqlx::query_scalar("SELECT id FROM public.messenger_interactions WHERE prompt_message_id=$1 AND kind='planner_clarification'")
         .bind(prompt.to_string()).fetch_one(pool).await.unwrap();
     exercise(pool, id, 4, 20).await

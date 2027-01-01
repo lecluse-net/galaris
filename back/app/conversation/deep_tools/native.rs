@@ -348,7 +348,7 @@ impl DeepTools {
                     (tx, value, false, None)
                 }
                 Outcome::Rejected(value) => (tx, value, true, None),
-                Outcome::ApprovalRequired(_) => return Err(DENIED),
+                Outcome::ApprovalRequired(_) | Outcome::WaitingForInput(_) => return Err(DENIED),
             }
         } else {
             let mut copy = None;

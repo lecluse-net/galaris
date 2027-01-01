@@ -46,12 +46,14 @@ Cible adoptée le 1er janvier 2027 pour dissocier le dialogue humain, la décisi
 et l’exécution. Les événements relient les modules dans les deux sens.
 
 1. Pour demander une précision, le modèle appelle un outil de questionnement
-   (nom envisagé `ask_question`). Cet outil publie la question et la forme
+   (`ask_question`). Cet outil publie la question et la forme
    de réponse attendue. Orchestration assure son exécution comme pour les
    autres outils. Le domaine qui requiert une autorisation publie directement
    sa demande dans le même circuit.
 2. Messenger reçoit la demande, formate et envoie le message, puis publie
-   la mise en attente. Work suspend l’exécution concernée.
+   la mise en attente. Work suspend l’exécution concernée. La question et le
+   tour à poursuivre sont persistés pour libérer le worker et reprendre après
+   un redémarrage sans réémettre la question.
 3. Messenger utilise le même mécanisme de questionnement et de rapprochement
    des réponses quel que soit le domaine demandeur. Il prend notamment en
    charge le texte libre, les choix fermés présentés sous forme de boutons
@@ -70,6 +72,11 @@ et l’exécution. Les événements relient les modules dans les deux sens.
    Un message indépendant suit le parcours conversationnel habituel.
    Pour une autorisation, le domaine responsable vérifie les droits et applique
    la décision humaine avant toute action. Le LLM ne confère aucun droit.
+6. Les clarifications du planificateur, Goal, Process et les autorisations
+   utilisent le même événement de demande. Messenger adapte la présentation au
+   canal. En conversation externe privée, une réponse citée doit provenir du
+   compte et du destinataire associés à la question. Un choix numéroté permet
+   de répondre sur les canaux textuels.
 
 ## Une crate par module Rust
 
@@ -272,6 +279,23 @@ Les deux modules génériques ne dépendent pas des services concrets. Cette sé
 
 `app.services` et `app.connection` restent séparés. Une fusion reste possible
 si un besoin concret la rend nécessaire.
+
+Le 1er janvier 2027, Goal, Skill, Lab et Calendar restent indépendants les uns
+des autres. Pour une rétrospective, Goal vérifie les sources et la période.
+MCP transmet les éléments validés à Skill qui vérifie les droits sur la
+compétence et conserve la gestion transactionnelle des fichiers. Lab consulte
+les codes des compétences partagées via le catalogue fourni par la composition.
+
+Les demandes d’approbation passent par l’événement de questionnement de
+Messenger. Le journal conserve la proposition scellée et le droit de décider.
+Messenger reçoit la présentation autorisée, choisit la destination privée
+admissible et compose les boutons. Le lien avec le message et le message
+lui-même sont validés dans la même transaction.
+
+Le diagnostic MCP d’un service ou d’une connexion utilise une demande avec
+un répondant unique dans le serveur. L’administration contrôle les droits
+avant et après le test. Le test ne modifie ni la disponibilité de la connexion
+ni le catalogue enregistré.
 
 ### Disponibilité d’une connexion
 

@@ -256,7 +256,7 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
             shutdown: shutdown.clone(),
         },
         "https://example.invalid",
-        &crate::app::realtime::POLICIES,
+        &crate::WEBSOCKET_POLICIES,
         vec![
             result_wakeup(),
             crate::core::websocket::Wakeup::Notice("test.ready", ready.clone()),

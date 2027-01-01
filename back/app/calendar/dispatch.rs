@@ -21,10 +21,8 @@ use super::{
 };
 use crate::{
     app::{
-        process::{scheduled_admission as process_admission, scheduled_status as process},
-        orchestration::work::{
-            scheduled_admission::{CalendarDraft, admit_calendar, calendar_receipts},
-        },
+        process::scheduled_status as process,
+        orchestration::work::scheduled_admission::calendar_receipts,
         work::scheduled_status as work,
     },
     core::{
@@ -119,30 +117,6 @@ pub(super) async fn wake(db: &mut PgConnection) -> Result<(), sqlx::Error> {
 // Look ahead to the clock's five-minute reconciliation. Keep the indexed
 // occurrence range, but order by eligibility so leased rows cannot fill a
 // page ahead of an alarm that is already due. PostgreSQL supplies the delay.
-/// Validate the exact submitted reminder before contacting the external
-/// workflow. A launch key without a live Calendar receipt confers no access.
-pub(crate) async fn owns_process(
-    db: &mut PgConnection,
-    agent: i32,
-    definition: i32,
-    trigger: Uuid,
-    run: Uuid,
-    by_agent: bool,
-) -> Result<bool, sqlx::Error> {
-    Ok(sqlx::query_scalar::<_, Uuid>(
-        "SELECT t.id FROM public.calendar_triggers t
-         JOIN public.calendar_events e ON e.id=t.event_id AND e.calendar_id=t.calendar_id
-         JOIN public.calendar_feeds f ON f.id=t.calendar_id
-         JOIN public.connections c ON c.id=f.connection_id AND c.active
-         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-         WHERE t.id=$3 AND t.process_run_id=$4 AND t.status='submitted' AND t.work_id IS NULL
-           AND e.deleted_at IS NULL AND e.process_definition_id=$2 AND e.process_scheduled_by_agent=$5
-           AND c.agent_id=$1 AND f.active AND f.actions_enabled AND f.deleted_at IS NULL
-         FOR SHARE OF t,e,f,c,a"
-    ).bind(agent).bind(definition).bind(trigger).bind(run).bind(by_agent)
-        .fetch_optional(db).await?.is_some())
-}
-
 pub(super) async fn upcoming(pool: &PgPool) -> Result<Vec<(i32, Uuid, Uuid, i32, i64)>, sqlx::Error> {
     sqlx::query_as(
         "SELECT f.id,t.event_id,t.id,a.user_id,
@@ -363,11 +337,13 @@ pub(super) async fn admit(
         ical::find_occurrence(&root, zone, &row.recurrence_key).map_err(invalid)?
     else {
         status(&mut tx, trigger, "cancelled", "stale_context").await?;
+        tx.commit().await?;
         return Ok(());
     };
     let observed = ical::occurrence(&component, zone).map_err(invalid)?;
     if observed.status.eq_ignore_ascii_case("CANCELLED") {
         status(&mut tx, trigger, "cancelled", "stale_context").await?;
+        tx.commit().await?;
         return Ok(());
     }
     let now = Utc::now();
@@ -380,6 +356,7 @@ pub(super) async fn admit(
         && row.created_at > observed.end
     {
         status(&mut tx, trigger, "skipped", "historical_event").await?;
+        tx.commit().await?;
         return Ok(());
     }
     let mut scheduled = row.occurrence_at;
@@ -420,74 +397,45 @@ pub(super) async fn admit(
     snapshot.payload["admitted_at"] = json!(now);
     let encrypted =
         key.encrypt(&serde_json::to_string(&snapshot).map_err(|_| ApiError::internal())?);
-    let mut attempt = tx.begin().await?;
-    if let Some(definition) = event.process_definition_id {
-        match process_admission::admit_calendar(
-            &mut attempt,
-            feed.agent_id
-                .ok_or_else(|| conflict("Agent required for dispatch"))?,
-            definition,
-            trigger,
-            event.process_scheduled_by_agent,
-        )
-        .await
-        {
-            Ok(run) => {
-                attempt.commit().await?;
-                sqlx::query("UPDATE public.calendar_triggers SET process_run_id=$2,occurrence_at=$3,dispatch_encrypted=$4,
-                     status='submitted',error_message=NULL,completed_at=$5,lease_token=NULL,lease_expires_at=NULL
-                     WHERE id=$1")
-                    .bind(trigger).bind(run).bind(scheduled).bind(encrypted).bind(now).execute(&mut *tx).await?;
-            }
-            Err(error) => {
-                attempt.rollback().await?;
-                match error {
-                    process_admission::Error::Storage(error) => {
-                        tracing::warn!(%trigger, %error, "Calendar Process admission could not be committed");
-                        status(&mut tx, trigger, "error", "process_admission_failed").await?;
-                    }
-                    process_admission::Error::Unsupported | process_admission::Error::Unavailable => {
-                        if matches!(error, process_admission::Error::Unsupported) {
-                            tracing::warn!(%trigger, definition, "Calendar Process is outside the Rust execution profile");
-                        }
-                        sqlx::query("UPDATE public.calendar_triggers SET status='error',
-                            error_message='process_unavailable',completed_at=$2,
-                            lease_token=NULL,lease_expires_at=NULL WHERE id=$1")
-                            .bind(trigger).bind(now).execute(&mut *tx).await?;
-                    }
-                }
-            }
-        }
-    } else {
-        match admit_calendar(
-            pool,
-            &mut attempt,
-            key,
-            CalendarDraft {
-                trigger,
-                agent: feed
-                    .agent_id
-                    .ok_or_else(|| conflict("Agent required for dispatch"))?,
-                label: &snapshot.label,
-                instructions: &snapshot.instructions,
-                context: &snapshot.payload,
+    use super::trigger_event::{Receipt, Target, Trigger as Due};
+    let due = Due {
+        id: trigger,
+        agent: feed.agent_id.ok_or_else(|| conflict("Agent required for dispatch"))?,
+        target: match event.process_definition_id {
+            Some(definition) => Target::Process {
+                definition,
+                by_agent: event.process_scheduled_by_agent,
             },
-        )
-        .await
-        {
-            Ok(work) => {
-                attempt.commit().await?;
-                sqlx::query("UPDATE public.calendar_triggers SET work_id=$2,occurrence_at=$3,dispatch_encrypted=$4,
-                   status='submitted',error_message=NULL,completed_at=$5,lease_token=NULL,lease_expires_at=NULL
-                   WHERE id=$1").bind(trigger).bind(work).bind(scheduled).bind(encrypted).bind(now).execute(&mut *tx).await?;
-            }
-            Err(error) => {
-                attempt.rollback().await?;
-                tracing::warn!(%trigger,kind=?std::mem::discriminant(&error), "Calendar Work was not admitted");
-                status(&mut tx, trigger, "error", "work_admission_failed").await?;
-            }
-        }
+            None => Target::Work {
+                label: snapshot.label,
+                instructions: snapshot.instructions,
+                context: snapshot.payload,
+            },
+        },
+        effect: Default::default(),
     };
+    let mut attempt = tx.begin().await?;
+    match due.emit(pool, &mut attempt, key).await? {
+        Receipt::Submitted { work, process } => {
+            attempt.commit().await?;
+            sqlx::query("UPDATE public.calendar_triggers SET work_id=$2,process_run_id=$3,
+                occurrence_at=$4,dispatch_encrypted=$5,status='submitted',error_message=NULL,
+                completed_at=$6,lease_token=NULL,lease_expires_at=NULL WHERE id=$1")
+                .bind(trigger).bind(work).bind(process).bind(scheduled).bind(encrypted).bind(now)
+                .execute(&mut *tx).await?;
+        }
+        Receipt::Unavailable => {
+            attempt.rollback().await?;
+            sqlx::query("UPDATE public.calendar_triggers SET status='error',
+                error_message='process_unavailable',completed_at=$2,
+                lease_token=NULL,lease_expires_at=NULL WHERE id=$1")
+                .bind(trigger).bind(now).execute(&mut *tx).await?;
+        }
+        Receipt::Failed(reason) => {
+            attempt.rollback().await?;
+            status(&mut tx, trigger, "error", reason).await?;
+        }
+    }
     // A retryable error remains eligible on subsequent polls. Emit the
     // transition once, and still report a later successful submission.
     tx.commit().await?;
@@ -527,6 +475,7 @@ pub(super) async fn relaunch(
     let (result, _) = schedule_relaunch(
         &mut tx, &feed, trigger, data, key, process_allowed,
     ).await?;
+    tx.commit().await?;
     Ok((StatusCode::CREATED, Json(result)))
 }
 

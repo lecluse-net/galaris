@@ -4,7 +4,7 @@ use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-pub(crate) async fn profile(
+pub async fn profile(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<(Option<Uuid>, bool, Value)>, sqlx::Error> {
@@ -24,7 +24,7 @@ pub(crate) async fn profile(
     .await
 }
 
-pub(crate) async fn attach(db: &mut PgConnection, id: i32, item: Option<Uuid>) -> Result<(), sqlx::Error> {
+pub async fn attach(db: &mut PgConnection, id: i32, item: Option<Uuid>) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE public.agents SET memory_item_id=$2 WHERE id=$1 AND memory_item_id IS DISTINCT FROM $2",
     )

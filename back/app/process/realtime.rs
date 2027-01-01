@@ -15,7 +15,7 @@ use super::run_access::visible_run_query;
 
 const ACCESS: &[&str] = &["PROCESS_READ", "PROCESS_ADMIN"];
 
-pub(crate) const EVENTS: EventPolicy = EventPolicy {
+pub const EVENTS: EventPolicy = EventPolicy {
     subject: "process_run",
     privileges: ACCESS,
     allow: event,

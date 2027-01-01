@@ -1,9 +1,7 @@
 //! Agent-facing lifecycle commands use the same Goal lock and outbox as HTTP.
 use super::{commands, manual_run, read, referrers};
 use crate::{
-    app::{
-        inference::contracts::InferenceError, services::native_capabilities::GoalChange as Change,
-    },
+    app::inference::contracts::InferenceError,
     core::authorize,
 };
 use serde_json::{Value, json};
@@ -15,6 +13,38 @@ mod delete;
 mod update;
 pub(crate) mod review;
 pub(crate) mod question;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum GoalChange { Create, Pause, Resume, RunNow, Complete, Update, Tracking, Delete }
+
+impl GoalChange {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Complete => "goal_complete",
+            Self::Update => "goal_update",
+            Self::Tracking => "goal_update_suivi",
+            Self::Delete => "goal_delete",
+            Self::Create => "goal_create",
+            Self::Pause => "goal_pause",
+            Self::Resume => "goal_resume",
+            Self::RunNow => "goal_run_now",
+        }
+    }
+    pub(crate) fn description(self) -> &'static str {
+        match self {
+            Self::Complete => "Mark a Goal completed and stop future cycles, using the revision read from galaris://goal/<uuid>.",
+            Self::Update => "Update a Goal using the revision read from galaris://goal/<uuid>. Any omitted field is preserved. description must be a rich-text HTML fragment; title stays plain text. The owner assignment can only change before the first cycle; a supplied referrer is always a human Galaris user. An enabled schedule can only further restrict the global Goal time window. Use the exact native process_code to select a process available to the owner agent, or clear_process=true to return to ordinary WorkItems. Omit both to preserve the current choice.",
+            Self::Tracking => "Replace the tracking HTML of one visible Goal using the revision returned by file_read on galaris://goal/<uuid>. By default only the current agent's Goals can be updated; an explicit goal scope permits the delegated agents' Goals.",
+            Self::Delete => "Soft-delete a Goal. A Goal with an unfinished execution cycle cannot be deleted; complete or wait for it first.",
+            Self::Create => "Create a Goal for a managed agent. Use service_code chat and an active human referrer. Supply the exact process_code for a process with automatic process_start enabled, or omit it for ordinary Work.",
+            Self::Pause => "Pause a Goal using the revision read from galaris://goal/<uuid>.",
+            Self::Resume => "Resume a paused or errored Goal, or restart a completed Goal while preserving its history, using the revision read from galaris://goal/<uuid>.",
+            Self::RunNow => "Schedule a Goal cycle immediately, using the revision read from galaris://goal/<uuid>. This also reactivates a paused or errored Goal when its referrer is available. By default only the current agent's Goals can be launched. Delegated scope controls any wider access.",
+        }
+    }
+}
+
+use GoalChange as Change;
+
 type Tx<'a> = Transaction<'a, Postgres>;
 const DENIED: InferenceError = InferenceError::Forbidden;
 const INVALID: InferenceError = InferenceError::InvalidRequest("Invalid Goal parameters");
@@ -38,10 +68,10 @@ pub(crate) fn schema(change: Change) -> Value {
     static INPUTS: LazyLock<Value> = LazyLock::new(|| {
         serde_json::from_str(include_str!("mcp_inputs.json")).expect("Goal inputs")
     });
-    INPUTS[change.tool().name].clone()
+    INPUTS[change.name()].clone()
 }
 pub(crate) fn preview(change: Change, args: &Value) -> String {
-    let mut fields = vec![change.tool().name.to_owned()];
+    let mut fields = vec![change.name().to_owned()];
     for key in [
         "agent_id",
         "goal_id",

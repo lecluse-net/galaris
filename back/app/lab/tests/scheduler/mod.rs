@@ -26,7 +26,7 @@ async fn postgres_lab_idle_scan_wakes_only_for_its_committed_queue()
         axum::Router::new(),
         state,
         "https://example.invalid",
-        &crate::app::realtime::POLICIES,
+        &crate::WEBSOCKET_POLICIES,
         wakeups,
     );
     // LISTEN acknowledges each queue before the first transaction.

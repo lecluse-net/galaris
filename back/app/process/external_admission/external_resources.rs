@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::external_inputs::Request;
 use crate::{
-    app::file_share,
+    app::process::capabilities::files::METADATA,
     core::{http::ApiError, params, storage},
 };
 
@@ -94,13 +94,7 @@ pub(super) async fn files(
     if req.files.is_empty() {
         return Ok(Vec::new());
     }
-    let ids = req
-        .files
-        .iter()
-        .filter_map(|request| {
-            file_share::managed::file_id(&request.uri.trim().to_ascii_lowercase())
-        })
-        .collect::<Vec<_>>();
+    let refs = req.files.iter().map(|file| file.uri.trim()).collect::<Vec<_>>();
     let settings = params::stored_values_in(&mut *db, &[TTL, BASE_URL]).await?;
     let setting = |name| settings.get(name).and_then(Option::as_deref);
     let ttl = params::normalized_runtime_value(TTL, setting(TTL))
@@ -110,7 +104,7 @@ pub(super) async fn files(
         .and_then(|duration| Utc::now().checked_add_signed(duration))
         .ok_or_else(ApiError::internal)?;
     let base = download_base(setting(BASE_URL));
-    let metadata = file_share::managed_metadata(db, req.agent_id, &ids).await?;
+    let metadata = METADATA.emit((db, req.agent_id, refs, true)).await.map_err(|_| ApiError::internal())??;
     let mut result = Vec::with_capacity(req.files.len());
     // Distinct slot bindings to the same file have independent opaque IDs.
     for input in &req.files {
@@ -123,24 +117,16 @@ pub(super) async fn files(
             "download_url":format!("{base}/api/processes/runs/{run}/files/{id}"),
             "expires_at":expiry
         });
-        if let Some(file) = file_share::managed::file_id(&uri.to_ascii_lowercase()) {
-            let (name, media_type, size) = metadata
-                .get(&file)
-                .ok_or_else(|| ApiError::new(StatusCode::FORBIDDEN, "Managed file unavailable"))?;
-            let filename = storage::display_name(name).ok_or_else(invalid)?;
-            reference["uri"] = json!(format!("file://{file}"));
-            reference["content_type"] = json!(content_type(&filename, media_type));
+        if let Some(file) = metadata.get(uri) {
+            let filename = storage::display_name(&file.name).ok_or_else(invalid)?;
+            reference["uri"] = json!(file.uri);
+            reference["content_type"] = json!(content_type(&filename, &file.media));
             reference["filename"] = json!(filename);
-            reference["size"] = json!(size);
+            reference["size"] = json!(file.size);
         } else {
             // Provider access may involve I/O. Resolve it in the dispatcher
             // outside the admission lock and again on an actual download.
-            if !uri.contains("://")
-                || uri.contains('\0')
-                || uri.to_ascii_lowercase().starts_with("file://")
-            {
-                return Err(invalid());
-            }
+
             reference["provider_resource"] = json!(true);
             reference["filename"] = json!("attachment");
             reference["content_type"] = json!("application/octet-stream");
@@ -151,5 +137,5 @@ pub(super) async fn files(
     Ok(result)
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 include!("../tests/external_admission/external_resources/cases.rs");

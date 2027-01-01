@@ -12,6 +12,7 @@ use crate::{
 };
 
 async fn account(db: &mut Tx<'_>) -> Result<Scope, sqlx::Error> {
+    crate::subscribe_response_events();
     let suffix = Uuid::new_v4().simple().to_string();
     let agent_id = sqlx::query_scalar(
         "WITH owner AS (

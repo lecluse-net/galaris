@@ -66,6 +66,7 @@ async fn store_attachment(pool: &PgPool, run: Uuid, file: Uuid) -> Store {
 #[ignore = "requires synchronized disposable PostgreSQL and a disposable file store"]
 async fn postgres_process_internal_files_apply_live_run_grants_and_preserve_bytes_after_completion()
 {
+    crate::subscribe_process_events();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

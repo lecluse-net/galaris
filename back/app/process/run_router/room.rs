@@ -4,7 +4,7 @@
 use super::*;
 use serde_json::json;
 
-pub(crate) async fn room_runs(
+pub async fn room_runs(
     db: &mut PgConnection,
     actor: &Actor,
     headers: &HeaderMap,
@@ -17,15 +17,18 @@ pub(crate) async fn room_runs(
     // Keep the room tree and Process ACL on the caller's transaction snapshot.
     sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
     // The Process access expression binds its principals in positions 2..5.
-    let tree = crate::app::work::room_tree_sql().replace("$2", "$6");
+    use crate::app::process::capabilities::{unavailable, work::ROOM_LINKS};
+    let links = ROOM_LINKS.emit((&mut *db, room, anchor)).await.map_err(unavailable)??;
+    let linked = crate::app::process::capabilities::LINKED_RUNS
+        .emit((&mut *db, links.rounds.as_slice())).await.map_err(unavailable)??;
     let runs = visible_run_projection(
         "r.id, r.created_at",
         "",
-        "r.id IN (SELECT l.process_run_id FROM public.conversation_process_links l JOIN rounds ON rounds.id=l.round_id)
-         OR r.work_id IN (SELECT id FROM tree) OR r.await_work_id IN (SELECT id FROM tree)",
+        "r.id = ANY($1::uuid[])
+         OR r.work_id = ANY($6::uuid[]) OR r.await_work_id = ANY($6::uuid[])",
     );
     let sql = format!(
-        "{tree}, visible AS ({runs}), selected AS (
+        "WITH visible AS ({runs}), selected AS (
             SELECT id FROM visible ORDER BY created_at DESC,id DESC OFFSET $7 LIMIT $8
          ), summaries AS (
             SELECT {RUN_FIELDS} FROM selected s JOIN public.process_runs r ON r.id=s.id
@@ -36,12 +39,12 @@ pub(crate) async fn room_runs(
          FROM summaries s"
     );
     let (total, mut items): (i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(room)
+        .bind(linked)
         .bind(actor.user.id)
         .bind(global)
         .bind(None::<i32>)
         .bind(admin)
-        .bind(anchor)
+        .bind(links.works)
         .bind((page - 1).saturating_mul(size))
         .bind(size)
         .fetch_one(db)

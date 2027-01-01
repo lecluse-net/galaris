@@ -1,7 +1,7 @@
 //! Approval seals a durable MIME. Only the transaction changing claimed to
 //! submitting can use it. A lost server reply never authorizes a second DATA.
 use super::*;
-use crate::app::services::native_capabilities::mail::Account;
+use crate::app::messenger::mail_tools::Account;
 use crate::bridge::mail::smtp::{self, Submission};
 use axum::body::Bytes;
 use serde_json::json;

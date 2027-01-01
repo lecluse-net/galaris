@@ -1,4 +1,4 @@
-pub(super) const DEFINITIONS: &[&str] = &[
+pub const DEFINITIONS: &[&str] = &[
     "PROCESS_ADMIN",
     "PROCESS_CONFIG_ACCESS",
     "PROCESS_CONFIG_EDIT",

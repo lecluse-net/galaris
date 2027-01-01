@@ -67,7 +67,13 @@ fn event<'a>(
                 _ => false,
             },
         };
-        Ok(allowed.then(|| data.clone()))
+        Ok(allowed.then(|| {
+            let mut public = data.clone();
+            if let Some(fields) = public.as_object_mut() {
+                fields.remove(super::events::LIFECYCLE);
+            }
+            public
+        }))
     })
 }
 
@@ -80,7 +86,7 @@ pub(super) async fn publish_public(db: &mut sqlx::PgConnection, row: &Value) -> 
         "revision":row["revision"], "lock_version":row["lock_version"], "media_type":row["media_type"],
         "content_profile":row["content_profile"], "content_profile_version":row["content_profile_version"]
     });
-    crate::core::websocket::notify(db, "document.update", None, notice).await
+    crate::core::websocket::notify(db, crate::app::document::events::UPDATED, None, notice).await
 }
 
 pub(super) async fn publish_update(db: &mut sqlx::PgConnection, id: Uuid) -> Result<(), sqlx::Error> {
@@ -92,5 +98,5 @@ pub(super) async fn publish_update(db: &mut sqlx::PgConnection, id: Uuid) -> Res
             'content_profile_version',content_profile_version)
          FROM public.documents WHERE id=$1 AND deleted_at IS NULL"
     ).bind(id).fetch_one(&mut *db).await?;
-    crate::core::websocket::notify(db, "document.update", None, notice).await
+    crate::core::websocket::notify(db, crate::app::document::events::UPDATED, None, notice).await
 }

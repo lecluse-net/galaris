@@ -5,7 +5,7 @@ use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 
 use crate::{
-    app::services::deferred::{self, Outcome},
+    app::process::capabilities::engines::RECONCILE,
     core::{http::ApiError, crypto::Encryption},
 };
 
@@ -37,25 +37,10 @@ pub(in crate::app::process) async fn reconcile(
     else {
         return Ok(());
     };
-    let outcome = if run.status == "success" {
-        Outcome::Completed
-    } else {
-        Outcome::Failed
-    };
-    deferred::reconcile_dispatch_in(
-        db,
-        encryption,
-        run.permit,
-        run.launcher_agent_id,
-        &json!({"process_run":run_id, "status":run.status, "remote_run":run.engine_run_id}),
-        outcome,
-    )
-    .await
-    .map_err(|error| match error {
-        deferred::Error::Storage(db) => db.into(),
-        deferred::Error::Closed | deferred::Error::InvalidSnapshot => ApiError::internal(),
-    })
+    let receipt = json!({"process_run":run_id, "status":run.status, "remote_run":run.engine_run_id});
+    RECONCILE.emit((db, encryption, run.permit, run.launcher_agent_id, receipt, run.status == "success"))
+        .await.map_err(|_| ApiError::internal())?
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 include!("../tests/external_callback/receipt/cases.rs");

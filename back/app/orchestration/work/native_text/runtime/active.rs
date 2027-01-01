@@ -10,6 +10,7 @@ const RECHECK: Duration = Duration::from_secs(10);
 
 #[derive(Default, FromRow)]
 pub(super) struct Waiting {
+    pub questions: Vec<Uuid>,
     pub deferred: Vec<Uuid>,
     pub children: Vec<Uuid>,
     pub remote: Vec<Uuid>,
@@ -26,6 +27,7 @@ impl Waiting {
         self.plans
             || self.retries
             || self.approvals
+            || !self.questions.is_empty()
             || !self.deferred.is_empty()
             || !self.children.is_empty()
             || !self.remote.is_empty()

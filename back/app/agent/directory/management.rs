@@ -7,14 +7,14 @@ const INVALID: DirectoryError =
 type Tx<'a> = Transaction<'a, Postgres>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Read {
+pub enum Read {
     Options,
     Memberships,
     Groups,
     Titles,
 }
 
-pub(crate) struct Scope {
+pub struct Scope {
     caller: i32,
     manager: i32,
     global_manager: bool,
@@ -22,11 +22,11 @@ pub(crate) struct Scope {
 }
 
 impl Scope {
-    pub(crate) fn scope(&self) -> (i32, bool, bool) {
+    pub fn scope(&self) -> (i32, bool, bool) {
         (self.manager, self.global_manager, self.global_delegation)
     }
 
-    pub(crate) async fn authorize(
+    pub async fn authorize(
         tx: &mut Tx<'_>,
         caller: i32,
         global_delegation: bool,
@@ -48,7 +48,7 @@ impl Scope {
         Ok(Self { caller, manager, global_manager, global_delegation })
     }
 
-    pub(crate) async fn target(&self, tx: &mut Tx<'_>, id: i32) -> Result<(), DirectoryError> {
+    pub async fn target(&self, tx: &mut Tx<'_>, id: i32) -> Result<(), DirectoryError> {
         self.target_status(tx, id, false).await
     }
     async fn target_status(
@@ -78,7 +78,7 @@ impl Scope {
         Ok(())
     }
 
-    pub(crate) async fn read(
+    pub async fn read(
         &self,
         tx: &mut Tx<'_>,
         query: Read,
@@ -134,7 +134,7 @@ impl Scope {
     }
 }
 
-pub(crate) async fn has_all(tx: &mut Tx<'_>, manager: i32, codes: &[&str]) -> Result<bool, DirectoryError> {
+pub async fn has_all(tx: &mut Tx<'_>, manager: i32, codes: &[&str]) -> Result<bool, DirectoryError> {
     let grants = authorize::lock_granted_codes_in(tx, manager, None, codes)
         .await
         .map_err(|_| DirectoryError::Storage)?;
@@ -159,9 +159,9 @@ mod options;
 mod portrait;
 mod profile_edit;
 mod references;
-pub(crate) use references::{Change, reference_target};
+pub use references::{Change, reference_target};
 
-pub(crate) async fn lock_shared_team(
+pub async fn lock_shared_team(
     tx: &mut Tx<'_>,
     caller: i32,
     id: i32,
@@ -171,7 +171,7 @@ pub(crate) async fn lock_shared_team(
 
 /// Pin one live common team per peer without loading the team's whole roster.
 /// The caller has already checked management of each target agent.
-pub(crate) async fn lock_shared_teams(
+pub async fn lock_shared_teams(
     tx: &mut Tx<'_>,
     caller: i32,
     ids: &[i32],

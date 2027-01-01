@@ -1,4 +1,5 @@
 use super::*;
+use super::super::capabilities::{DeliveryError, QUESTION, Question, QuestionKind, WITHDRAW, Withdrawal};
 
 #[derive(sqlx::FromRow)]
 pub(super) struct Entry {
@@ -112,16 +113,8 @@ impl Entry {
         {
             return Ok(false);
         }
-        let Ok(recipient) = Recipient::admit(tx, self.agent, user).await else {
-            return Ok(false);
-        };
-        let language = crate::core::user::lock_active_language(tx, user)
-            .await?
-            .ok_or(sqlx::Error::RowNotFound)?;
         let outputs = if spec.binary {
             json!([{"name":"decision","type":"bool","nullable":false}])
-        } else if graph["schema_version"] == "galaris.bpmn/v1" {
-            Value::Null
         } else {
             let Some(activity) = crate::app::process::execution_plan::iteration::activity(graph,&self.key)
             else {
@@ -139,24 +132,15 @@ impl Entry {
             }
             Value::Array(fields)
         };
-        let metadata = json!({"assigned_user_id":user,"attempt_id":self.attempt,"run_id":self.run,
-            "input":self.input,"outputs":outputs,"files":[],"decision":spec.binary,"partial":!spec.binary && !outputs.is_null(),
-            "native_human":true,"language":language,"question_id":null});
-        let body = if spec.binary {
-            spec.prompt.to_string()
-        } else {
-            let hint = match language.as_str() {
-                "fr" => "Répondez dans cette conversation.",
-                "zh" => "请在此对话中回复。",
-                _ => "Reply in this conversation.",
-            };
-            format!("{}\n\n{hint}", spec.prompt)
+        let question = Question {
+            agent: self.agent, user, run: self.run, attempt: self.attempt,
+            title: spec.title, prompt: spec.prompt, outputs,
+            kind: QuestionKind::Human { binary: spec.binary, input: &self.input },
         };
-        let Ok(room) = recipient
-            .send(tx, self.attempt, spec.title, &body, metadata)
-            .await
-        else {
-            return Ok(false);
+        let room = match QUESTION.emit((&mut *tx, question)).await {
+            Ok(Ok(room)) => room,
+            Ok(Err(DeliveryError::Language(error))) => return Err(error),
+            _ => return Ok(false),
         };
         sqlx::query(
             "UPDATE public.process_node_runs SET context=(context-'human_request_retry_at')||
@@ -184,15 +168,11 @@ impl Entry {
         };
         // A Chat submission may hold this row and be waiting for our run.
         // Keep the closure outstanding for a later retry in that case.
-        if !process_choices::withdraw_human(
-            tx,
-            id,
-            self.agent,
-            self.attempt,
-            self.run,
-            self.context["human_request_delivery"]["room_id"].as_str(),
-        )
-        .await?
+        let withdrawal = Withdrawal {
+            id, agent: self.agent, attempt: self.attempt, run: self.run,
+            room: self.context["human_request_delivery"]["room_id"].as_str(),
+        };
+        if !WITHDRAW.emit((&mut *tx, withdrawal)).await.unwrap_or(Ok(false))?
         {
             return Ok(false);
         }

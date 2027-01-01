@@ -64,7 +64,7 @@ async fn validate_files(
         )
         .await
         .map_err(|e| match e {
-            crate::app::inference::contracts::InferenceError::Storage => ApiError::internal(),
+            crate::app::process::capabilities::CapabilityError::Storage => ApiError::internal(),
             _ => unavailable(),
         })?
     } else {
@@ -192,7 +192,7 @@ impl Draft {
                 } else {
                     json!({"kind":"default","definition_revision":run.launch_snapshot["definition"]["revision"]})
                 };
-                let canonical = crate::app::document::canonical_data(&value.to_string())
+                let canonical = crate::app::process::capabilities::canonical_data(&value.to_string()).await
                     .map_err(|_| unsupported())?;
                 origin["value_sha256"] = json!(hex::encode(Sha256::digest(canonical)));
                 if matches!(value["type"].as_str(), Some("File" | "Document"))

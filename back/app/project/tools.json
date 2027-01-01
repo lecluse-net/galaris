@@ -1,0 +1,621 @@
+[
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "event_id": {},
+        "expected_lock_version": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "expected_lock_version",
+        "archived"
+      ]
+    },
+    "effect": null,
+    "service": "project",
+    "name": "project_archive",
+    "description": "Archive or restore a task and recalculate its ancestors.",
+    "default": "ask",
+    "conversation": false,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "event_id": {},
+        "expected_lock_version": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "integer"
+        },
+        "resource_uri": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "expected_lock_version",
+        "resource_uri"
+      ]
+    },
+    "effect": null,
+    "service": "project",
+    "name": "project_attach",
+    "description": "Attach a File Share URI to the task description. Source rights apply.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {}
+    },
+    "effect": null,
+    "service": "project",
+    "name": "project_catalog",
+    "description": "List task statuses, trackers, categories and available principals.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "event_id": {},
+        "expected_lock_version": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "integer"
+        },
+        "resource_uris": {}
+      },
+      "required": [
+        "id",
+        "expected_lock_version",
+        "content"
+      ]
+    },
+    "effect": null,
+    "service": "project",
+    "name": "project_comment",
+    "description": "Post an editorial HTML comment and optional File Share URIs.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "catalog": {
+          "type": "string",
+          "enum": [
+            "statuses",
+            "trackers",
+            "categories"
+          ]
+        },
+        "code": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "position": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "catalog",
+        "code",
+        "label",
+        "position"
+      ]
+    },
+    "effect": null,
+    "service": "project",
+    "name": "project_configure",
+    "description": "Create, rename, reorder or archive a shared catalogue value with configuration permission.",
+    "default": "ask",
+    "conversation": false,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "category_id": {},
+        "description": {
+          "type": "string"
+        },
+        "due_date": {},
+        "event_id": {},
+        "owner_agent_id": {},
+        "owner_user_id": {},
+        "parent_id": {},
+        "priority": {
+          "type": "string",
+          "enum": [
+            "LOW",
+            "NORMAL",
+            "HIGH"
+          ]
+        },
+        "project_id": {},
+        "start_date": {},
+        "title": {
+          "type": "string"
+        },
+        "tracker_id": {}
+      },
+      "required": [
+        "title"
+      ]
+    },
+    "effect": null,
+    "service": "project",
+    "name": "project_create",
+    "description": "Create a project task. Provide title and project_id. A subtask inherits its parent project if project_id is omitted. Omit the owner to assign yourself. Description is editorial HTML.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "event_id": {},
+        "expected_lock_version": {
+          "type": "integer"
+        },
+        "fields": {},
+        "id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "expected_lock_version",
+        "fields"
+      ]
+    },
+    "effect": null,
+    "service": "project",
+    "name": "project_edit",
+    "description": "Edit task fields at the current version. Description is editorial HTML. Use null to remove optional dates or category.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "effect": null,
+    "service": "project",
+    "name": "project_get",
+    "description": "Read a project task by number, including its current version, history, discussion, files and time.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "event_id": {},
+        "expected_lock_version": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "integer"
+        },
+        "relation_type": {
+          "type": "string",
+          "enum": [
+            "RELATED",
+            "DUPLICATES",
+            "DUPLICATED_BY",
+            "BLOCKS",
+            "BLOCKED_BY",
+            "PRECEDES",
+            "FOLLOWS",
+            "COPIED_TO",
+            "COPIED_FROM"
+          ]
+        },
+        "target_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "expected_lock_version",
+        "target_id"
+      ]
+    },
+    "effect": null,
+    "service": "project",
+    "name": "project_link",
+    "description": "Add one reciprocal relation to another authorized task.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "category_id": {},
+        "due_before": {},
+        "mine": {
+          "type": "boolean"
+        },
+        "open": {
+          "type": "boolean"
+        },
+        "owner_agent_id": {},
+        "owner_user_id": {},
+        "page": {
+          "type": "integer"
+        },
+        "page_size": {
+          "type": "integer"
+        },
+        "parent_id": {},
+        "priority": {},
+        "project_id": {},
+        "search": {},
+        "status": {},
+        "topic_id": {},
+        "tracker_id": {}
+      }
+    },
+    "effect": null,
+    "service": "project",
+    "name": "project_list",
+    "description": "Find authorized project tasks across branches, or use mine and open to see your pending tasks.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "event_id": {},
+        "expected_lock_version": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "integer"
+        },
+        "parent_id": {},
+        "preview_token": {}
+      },
+      "required": [
+        "id",
+        "expected_lock_version",
+        "parent_id"
+      ]
+    },
+    "effect": null,
+    "service": "project",
+    "name": "project_move",
+    "description": "Pass the preview_token from project_preview to guard against changed access. Use null for a root.",
+    "default": "ask",
+    "conversation": false,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "parent_id": {}
+      },
+      "required": [
+        "id",
+        "parent_id"
+      ]
+    },
+    "effect": null,
+    "service": "project",
+    "name": "project_preview",
+    "description": "Preview how moving a branch changes inherited access. Use null to preview a root.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "can_write": {
+          "type": "boolean"
+        },
+        "event_id": {},
+        "expected_lock_version": {
+          "type": "integer"
+        },
+        "grants": {
+          "type": "array"
+        },
+        "id": {
+          "type": "integer"
+        },
+        "level": {
+          "type": "string",
+          "enum": [
+            "private",
+            "groups",
+            "public"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "expected_lock_version",
+        "level",
+        "grants"
+      ]
+    },
+    "effect": null,
+    "service": "project",
+    "name": "project_share",
+    "description": "Replace direct grants and access level. Inherited access remains live.",
+    "default": "ask",
+    "conversation": false,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "comment": {},
+        "duration_minutes": {
+          "type": "integer"
+        },
+        "event_id": {},
+        "expected_lock_version": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "integer"
+        },
+        "spent_on": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "expected_lock_version",
+        "spent_on",
+        "duration_minutes"
+      ]
+    },
+    "effect": null,
+    "service": "project",
+    "name": "project_time",
+    "description": "Record time spent in minutes with the date and optional comment.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "event_id": {},
+        "expected_lock_version": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "integer"
+        },
+        "owner_agent_id": {},
+        "owner_user_id": {}
+      },
+      "required": [
+        "id",
+        "expected_lock_version"
+      ]
+    },
+    "effect": null,
+    "service": "project",
+    "name": "project_transfer",
+    "description": "Transfer ownership to one user or agent.",
+    "default": "ask",
+    "conversation": false,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "event_id": {},
+        "expected_lock_version": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "integer"
+        },
+        "progress": {},
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "expected_lock_version",
+        "status"
+      ]
+    },
+    "effect": null,
+    "service": "project",
+    "name": "project_transition",
+    "description": "Change a leaf status and progress. Only its owner can close a completed leaf.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "event_id": {},
+        "expected_lock_version": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "integer"
+        },
+        "relation_type": {
+          "type": "string",
+          "enum": [
+            "RELATED",
+            "DUPLICATES",
+            "DUPLICATED_BY",
+            "BLOCKS",
+            "BLOCKED_BY",
+            "PRECEDES",
+            "FOLLOWS",
+            "COPIED_TO",
+            "COPIED_FROM"
+          ]
+        },
+        "target_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "expected_lock_version",
+        "target_id",
+        "relation_type"
+      ]
+    },
+    "effect": null,
+    "service": "project",
+    "name": "project_unlink",
+    "description": "Remove a task relation using its current direction.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  }
+]

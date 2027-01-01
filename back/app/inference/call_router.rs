@@ -16,9 +16,7 @@ use crate::core::{
     user::Actor,
 };
 
-use super::call_read::{self, CallRead};
-
-pub(crate) use super::call_read::{ACCESS, archived_notice, visible_notice};
+use super::call_read::{self, ACCESS, CallRead};
 
 mod control;
 pub(crate) fn control_routes() -> Router<AppState> {

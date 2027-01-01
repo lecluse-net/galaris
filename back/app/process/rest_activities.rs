@@ -1,8 +1,8 @@
 //! Resume one durable REST intent at a time per occurrence. Services owns
 //! the network operation. Only a committed transition to started may send.
-use super::{legacy_graph, scheduled_admission};
+use super::scheduled_admission;
 use crate::{
-    app::services::rest,
+    app::process::capabilities::rest,
     core::{health::rollout, crypto::Encryption},
 };
 use serde_json::{Value, json};
@@ -15,10 +15,48 @@ mod dispatch;
 mod integration;
 pub(super) mod scheduled;
 pub(super) use scheduled::valid_config;
-pub(super) use integration::valid_path;
 mod request;
-pub(super) use request::intent;
-#[cfg(test)]
+pub(super) async fn preflight(
+    tx: &mut Tx<'_>,
+    key: Option<&Encryption>,
+    launcher: i32,
+    graph: &Value,
+    input: &serde_json::Map<String, Value>,
+    checkpoint: Option<&Value>,
+) -> Result<(), crate::core::http::ApiError> {
+    use crate::core::http::ApiError;
+    use axum::http::StatusCode;
+    let Some(path) = super::scheduled_run_router::retry::linear_path(graph) else {
+        return Ok(());
+    };
+    let task = match checkpoint {
+        Some(saved) => path.iter().copied().find(|node| node["id"] == saved["node_key"]),
+        None => path.get(1).copied(),
+    };
+    let Some(task) = task.filter(|node| node["kind"] == "rest"
+        && node["config"]["preprocess"].is_null()
+        && node["config"]["postprocess"].is_null()
+        && node["multi_instance"].is_null() && node["standard_loop"].is_null()
+        && (node["config"]["actor"].is_null() || node["config"]["actor"] == "_launching_agent")
+        && graph["execution_agent_id"].is_null() && graph["io_specification"].is_null()
+        && graph["actors"].as_array().is_none_or(Vec::is_empty)
+        && !graph["variables"].as_array().is_some_and(|vars| vars.iter().any(|v|
+            matches!(v["type"].as_str(), Some("File" | "Document"))))
+        && path[1..path.len()-1].iter().all(|n| matches!(n["kind"].as_str(), Some("rest" | "task"))))
+    else { return Ok(()); };
+    let invalid = || ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Unsupported Process REST activity");
+    let data = checkpoint.and_then(|saved| saved["data"].as_object()).unwrap_or(input);
+    let (_, request) = request::intent(task, data).ok_or_else(invalid)?;
+    let target = task["config"]["service_code"].as_str().ok_or_else(invalid)?;
+    // Validate without sending. The dispatcher obtains fresh authorization at execution.
+    let _prepared = rest::prepare(tx, key, launcher, target, &request).await.map_err(|error| match error {
+        rest::Error::Storage(error) => ApiError::from(error),
+        rest::Error::Denied => ApiError::new(StatusCode::FORBIDDEN, "Process REST access denied"),
+        rest::Error::Rejected | rest::Error::Unknown => invalid(),
+    })?;
+    Ok(())
+}
+#[cfg(all(test, galaris_server))]
 #[path = "tests/rest_activities/mod.rs"]
 mod tests;
 
@@ -28,7 +66,7 @@ pub(super) async fn wake(db: &mut PgConnection) -> Result<(), sqlx::Error> {
     crate::core::websocket::notify(db, "process.rest", None, Value::Null).await
 }
 
-pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken, key: Option<Arc<Encryption>>) {
+pub async fn serve(pool: PgPool, shutdown: CancellationToken, key: Option<Arc<Encryption>>) {
     let mut timer = crate::app::signals::PROCESS_REST.clock(Duration::from_secs(3));
     let mut tasks = tokio::task::JoinSet::<Result<(), sqlx::Error>>::new();
     let mut active = HashMap::new();
@@ -129,7 +167,7 @@ async fn discover(
     active: &[Uuid],
 ) -> Result<(Vec<Position>, Deadline), sqlx::Error> {
     let mut db = pool.acquire().await?;
-    let (_, deadline) = recover(&mut db, None).await?;
+    let deadline = recover(&mut db, None).await?;
     let ids = page(&mut db, cursor, slots, None, active).await?;
     Ok((ids, deadline))
 }
@@ -169,11 +207,6 @@ async fn page(
 
 const SCOPE: &str = include_str!("rest_activities/scope.sql");
 
-pub(super) async fn discoverable(db:&mut PgConnection, attempt:Uuid)->Result<bool,sqlx::Error>{
-    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT EXISTS (SELECT 1 {SCOPE} AND a.id=$1)")))
-        .bind(attempt).fetch_one(db).await
-}
-
 #[derive(FromRow)]
 struct Activity {
     attempt: Uuid,
@@ -188,7 +221,6 @@ struct Activity {
     data: Value,
     state: Value,
     agent: i32,
-    definition: i32,
     requester: Option<i32>,
     stopping: bool,
 }
@@ -218,17 +250,11 @@ async fn lock(tx: &mut Tx<'_>, id: Uuid) -> Result<Option<Activity>, sqlx::Error
         "SELECT a.id AS attempt,r.id AS run,n.id AS node,n.node_key,a.status,coalesce(a.receipt,'null'::jsonb) AS receipt,
           r.launch_snapshot AS snapshot,n.context,r.data,r.execution_state AS state,
           coalesce(a.input,'{{}}'::jsonb) AS input,
-          r.launcher_agent_id AS agent,r.process_id AS definition,r.requester_user_id AS requester,
+          r.launcher_agent_id AS agent,r.requester_user_id AS requester,
           (r.status='cancelling' OR n.status='cancelling' OR r.engine_metadata#>>'{{native,status}}'='cancelling'
             OR r.engine_metadata#>>'{{native,cancel_requested}}'='true') IS TRUE AS stopping
           {SCOPE} AND a.id=$1 FOR UPDATE OF r,n,a SKIP LOCKED")))
        .bind(id).fetch_optional(&mut **tx).await
-}
-
-pub(super) async fn accepts_start(tx:&mut Tx<'_>, id:Uuid) -> Result<bool,sqlx::Error> {
-    let Some(row) = lock(tx,id).await? else { return Ok(false); };
-    Ok(row.activity().is_some_and(|node| integration::supported(&row,node))
-        && legacy_graph::eligible(tx,row.run,id).await?)
 }
 
 async fn advance(
@@ -262,11 +288,10 @@ async fn advance(
 type Transition = Result<Result<Option<dispatch::SendOnce>, &'static str>, sqlx::Error>;
 
 async fn handle(tx: &mut Tx<'_>, row: &Activity, key: Option<&Encryption>) -> Transition {
-    use integration::ResultKind::*;
     let Some(node) = row.activity() else {
         return Ok(Err("unsupported_rest_node"));
     };
-    if scheduled::scheduled(row) && row.status == "started" {
+    if row.status == "started" {
         // An expired send must never be attempted again, even if a process
         // is resumed after its server was lost.
         sqlx::query("UPDATE public.process_node_runs SET context=context||'{\"rest_uncertain\":true}'::jsonb WHERE id=$1")
@@ -274,37 +299,14 @@ async fn handle(tx: &mut Tx<'_>, row: &Activity, key: Option<&Encryption>) -> Tr
         scheduled::notify(tx, row.run).await?;
         return Ok(Ok(None));
     }
-    let error = match row.status.as_str() {
-        "started" => Some("effect_outcome_unknown"),
-        _ if row.stopping => None,
-        "cancelled" => return Ok(Err("missing_cancellation")),
-        "failed" => Some("node_failed"),
-        "rest_ready" => return dispatch::prepare(tx, row, node, key).await,
-        "completed" | "returned" => match integration::project(row, node) {
-            Unsupported => return Ok(Err("unsupported_rest_mapping")),
-            Failed(code) => Some(code),
-            Apply(patch, hash) => {
-                integration::apply(tx, row, &patch, Some(&hash)).await?;
-                None
-            }
-            AlreadyApplied(patch) => {
-                integration::apply(tx, row, &patch, None).await?;
-                None
-            }
-        },
-        _ => return Ok(Err("unsupported_rest_status")),
-    };
-    if !legacy_graph::finish(tx, row.run, row.attempt, error).await? {
-        return Ok(Err("unsupported_rest_continuation"));
+    if row.stopping {
+        return Ok(Ok(None));
     }
-    Ok(Ok(None))
+    dispatch::prepare(tx, row, node, key).await
 }
 
-// One statement fences the Python settle_claim transition on the same run and
-// attempt. Clearing the old worker token also fences a late worker result.
-// A started attempt is an uncertainty barrier even beyond its deadline.
-async fn recover(db: &mut PgConnection, run: Option<Uuid>) -> Result<(i64, Deadline), sqlx::Error> {
-    sqlx::query_as(include_str!("rest_activities/recover.sql"))
+async fn recover(db: &mut PgConnection, run: Option<Uuid>) -> Result<Deadline, sqlx::Error> {
+    sqlx::query_scalar(include_str!("rest_activities/recover.sql"))
         .bind(run)
         .fetch_one(db)
         .await

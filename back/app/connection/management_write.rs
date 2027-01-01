@@ -288,8 +288,11 @@ impl Identity {
         .bind(self.agent_id)
         .bind(self.active)
         .bind(config.mail.is_null().then_some(0_i32))
-        .execute(db)
+        .execute(&mut *db)
         .await?;
+        if self.active != before.active {
+            super::availability::changed(db, self.id, self.active).await?;
+        }
         Ok(())
     }
 }
@@ -322,8 +325,9 @@ pub(super) async fn update_personal(
         sqlx::query("UPDATE public.connections SET active=$2 WHERE id=$1")
             .bind(id)
             .bind(active)
-            .execute(db)
+            .execute(&mut *db)
             .await?;
+        super::availability::changed(db, id, active).await?;
         return Ok(true);
     }
     Ok(changed)

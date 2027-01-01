@@ -1,5 +1,5 @@
 use crate::{
-    app::{process::external_callback, orchestration::work},
+    app::process::{external_callback, capabilities::work},
     core::{http::ApiError, params},
 };
 use axum::http::StatusCode;
@@ -40,8 +40,7 @@ pub(in crate::app::process) async fn ensure(
         } else {
             None
         };
-        let child = work::dispatch_process_wait(tx, parent, agent, run, label, timeout)
-            .await
+        let child = work::WAIT.emit((&mut *tx, parent, agent, run, label, timeout)).await.map_err(|_| ApiError::internal())?
             .map_err(|error| match error {
                 work::LaunchError::Storage(error) => ApiError::from(error),
                 work::LaunchError::NotFound => {
@@ -62,6 +61,6 @@ pub(in crate::app::process) async fn ensure(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "../tests/external_admission/wait/mod.rs"]
 mod tests;

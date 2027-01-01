@@ -128,7 +128,7 @@ async fn service(
     headers: &HeaderMap,
     creating: bool,
 ) -> Result<(), ApiError> {
-    let code: String = crate::app::services::management_read::lock_code(tx, id)
+    let code: String = crate::app::process::capabilities::engines::lock_code(tx, id)
         .await?
         .ok_or_else(|| {
             invalid(localized(
@@ -353,7 +353,7 @@ async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 pub(super) async fn verify(
     pool: &sqlx::PgPool,
     client: &reqwest::Client,

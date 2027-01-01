@@ -294,7 +294,7 @@ impl DisplaySocket {
             .merge(crate::app::chat::push_router::routes())
             .with_state(state.clone());
         let (router, io) =
-            websocket::attach(routes, state, &origin, &crate::app::realtime::POLICIES);
+            websocket::attach(routes, state, &origin, &crate::WEBSOCKET_POLICIES);
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let http = crate::app::llm::provider_resources::client().unwrap();
         let endpoint = format!("{origin}/socket.io/?EIO=4&transport=polling");

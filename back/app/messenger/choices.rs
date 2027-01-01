@@ -8,7 +8,7 @@ use crate::{
     app::{
         inference::contracts::InferenceError,
         services::{
-            authorization_read::{self, Scope},
+
             native_capabilities,
             team_directory::approval,
         },
@@ -280,21 +280,12 @@ impl Ticket {
         }
         let proof = json!({"option_id":option,"message_id":intent.message,"round":self.round});
         if dispatch && status == "PENDING" && decision == "pending" && !human {
-            let scope = Scope {
-                viewer: self.user,
-                manage_all: false,
-            };
-            if Box::pin(authorization_read::answer(
-                tx,
-                Some(key),
-                scope,
-                &actor,
-                intent.request,
-                intent.approved,
-                false,
-            ))
-            .await?
-                != Some(true)
+            #[cfg(test)]
+            crate::subscribe_response_events();
+            if super::questions::APPROVAL
+                .emit((tx, Some(key), &actor, intent.request, intent.approved, false))
+                .await
+                .map_err(|_| InferenceError::Storage)?? != Some(true)
             {
                 return Err(DENIED);
             }

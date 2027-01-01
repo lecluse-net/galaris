@@ -1,6 +1,6 @@
 use crate::core::dbadmin::model::{Column as C, Index as I, Model};
 
-pub(super) const MODELS: &[&Model] = &[&DOCUMENTATION_PASSAGES];
+pub const MODELS: &[&Model] = &[&DOCUMENTATION_PASSAGES];
 
 const DOCUMENTATION_PASSAGES: Model = Model {
     table: "documentation_passages",

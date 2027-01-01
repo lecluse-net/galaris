@@ -39,6 +39,28 @@ pub(super) async fn bind(
     Ok((definition, Permit::CreateServiceSkill(target.to_owned())))
 }
 
+pub(super) async fn review_result(
+    tx: &mut Tx<'_>,
+    review: &crate::app::goal::mcp::review::Review,
+    args: &serde_json::Map<String, Value>,
+    receipt: Option<&Value>,
+    with_files: bool,
+) -> Result<(Value, Option<Pending>), InferenceError> {
+    use crate::app::{goal::mcp::review::ReviewResult, skill::learning};
+    match Box::pin(review.call(tx, args, receipt)).await? {
+        ReviewResult::Complete(value) => Ok((value, None)),
+        ReviewResult::Replay { agent, prefix, operation, receipt } => {
+            learning::authorize_receipt(tx, agent, &prefix, &operation, &receipt).await?;
+            Ok((receipt, None))
+        }
+        ReviewResult::Learn { agent, prefix, evidence, operation } => {
+            Box::pin(learning::apply_judgement(
+                tx, agent, &prefix, &evidence, &operation, with_files,
+            )).await
+        }
+    }
+}
+
 pub(crate) async fn prepare(
     tx: &mut Tx<'_>,
     context: &Context,
@@ -51,7 +73,7 @@ pub(crate) async fn prepare(
     tool_effects::reserve(&mut effect, claim, *lease, call, binding).await?;
     let (outcome, pending) = match permit {
         Permit::Review(review) if direct(binding, call) => {
-            match Box::pin(review.learn(&mut effect, &call.arguments, true)).await {
+            match Box::pin(review_result(&mut effect, &review, &call.arguments, None, true)).await {
                 Ok((receipt, guard)) => (Outcome::Completed(receipt), guard),
                 Err(InferenceError::InvalidRequest(_)) => (
                     Outcome::Rejected(Value::String(INVALID_TOOL_ARGUMENTS.into())),
@@ -85,7 +107,7 @@ pub(crate) async fn prepare(
     };
     let result = match &outcome {
         Outcome::Completed(value) | Outcome::Rejected(value) => value,
-        Outcome::Observed(..) | Outcome::ApprovalRequired(_) => return Err(InferenceError::Forbidden),
+        Outcome::Observed(..) | Outcome::WaitingForInput(_) | Outcome::ApprovalRequired(_) => return Err(InferenceError::Forbidden),
     };
     tool_effects::finish(&mut effect, claim, call, binding, result).await?;
     effect.commit().await.map_err(|_| InferenceError::Storage)?;

@@ -55,7 +55,7 @@ fn repetitions(raw: &str, duration: u128) -> Option<u128> {
 }
 
 fn empty_graph() -> Value {
-    json!({"schema_version":"galaris.bpmn/v1","token_semantics":"bpmn","execution_agent_id":null,
+    json!({"schema_version":"galaris.bpmn/v2","token_semantics":"bpmn","execution_agent_id":null,
         "actors":[],"variables":[],"nodes":[],"flows":[]})
 }
 

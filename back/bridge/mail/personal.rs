@@ -1,6 +1,6 @@
 //! Explicit mailbox and message access, independent of automatic admission.
 use super::{browser::Account, imap::search};
-use crate::app::services::native_capabilities::mail::Change;
+use crate::app::messenger::mail_tools::Change;
 use axum::{
     http::header,
     response::{IntoResponse, Response},

@@ -1,5 +1,5 @@
 use super::*;
-use crate::{app::services::native_capabilities::mail::Read, bridge::mail::agent::Plan};
+use crate::{app::messenger::mail_tools::Read, bridge::mail::agent::Plan};
 
 pub(in crate::app::mcp) struct Pending {
     direct: Option<crate::bridge::mail::agent::Direct>,

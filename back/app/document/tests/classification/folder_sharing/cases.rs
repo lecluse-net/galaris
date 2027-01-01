@@ -70,7 +70,10 @@ async fn postgres_document_folder_sharing_http_invalidates_and_revokes_inherited
             .send()
     };
     let mut notices = PgListener::connect_with(&pool).await.unwrap();
+    use crate::app::document::events::{FOLDER_SHARING_CHANGED, SHARING_CHANGED};
     notices.listen(websocket::CHANNEL).await.unwrap();
+    notices.listen(FOLDER_SHARING_CHANGED).await.unwrap();
+    notices.listen(SHARING_CHANGED).await.unwrap();
     assert_eq!(get().await.unwrap().status(), StatusCode::NOT_FOUND);
     let response = put(
         &token,
@@ -113,9 +116,19 @@ async fn postgres_document_folder_sharing_http_invalidates_and_revokes_inherited
     // Invalidation notices must not disclose folder content.
     tokio::time::timeout(Duration::from_secs(5), async {
         let mut count = 0;
+        let mut folders = 0;
+        let mut children = 0;
         while count < 2 {
             let notice = notices.recv().await.unwrap();
             let event: Value = serde_json::from_str(notice.payload()).unwrap();
+            if notice.channel() == FOLDER_SHARING_CHANGED {
+                folders += usize::from(event == json!([tag]));
+                continue;
+            }
+            if notice.channel() == SHARING_CHANGED {
+                children += usize::from(event == json!([child]));
+                continue;
+            }
             if event["name"] == "document.invalidate" {
                 assert_eq!(
                     event,
@@ -124,6 +137,7 @@ async fn postgres_document_folder_sharing_http_invalidates_and_revokes_inherited
                 count += 1;
             }
         }
+        assert_eq!((folders, children), (2, 2));
     })
     .await
     .unwrap();

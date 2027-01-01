@@ -18,14 +18,14 @@ use crate::core::{
     user::Actor,
 };
 
-pub(crate) mod generation;
+pub mod generation;
 
 const EDIT: &[&str] = &["AGENT_EDIT"];
 const STORED_SIDE: u32 = 500;
 
 /// Directory profiles are readable by any live agent. Return only whether
 /// the current photo still attests the digest, never the image bytes.
-pub(crate) fn media_source_sql() -> &'static str {
+pub fn media_source_sql() -> &'static str {
     r#"SELECT FROM public.agents profile
        WHERE profile.id = CASE
            WHEN source.uri COLLATE "C" ~ '^galaris://agent/[0-9]+/avatar$'
@@ -36,7 +36,7 @@ pub(crate) fn media_source_sql() -> &'static str {
          AND EXISTS (SELECT FROM public.agents actor WHERE actor.id=$1 AND actor.deleted_at IS NULL)"#
 }
 
-pub(crate) fn routes() -> Router<AppState> {
+pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/agents/{id}/avatar", post(upload).delete(remove))
         .layer(DefaultBodyLimit::disable())
@@ -291,4 +291,4 @@ fn decode_gif(bytes: &[u8]) -> Option<DynamicImage> {
 
 #[cfg(test)]
 #[path = "tests/avatar/mod.rs"]
-pub(crate) mod tests;
+pub mod tests;

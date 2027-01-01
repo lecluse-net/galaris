@@ -145,27 +145,30 @@ static INBOX: Mutex<Option<Inbox>> = Mutex::new(None);
 static READY: Notify = Notify::const_new();
 
 pub(crate) fn document_wakeup() -> Wakeup {
-    Wakeup::Observer(
-        |pool, event| {
-            let Some(("document.create" | "document.update", data)) = event else {
-                return;
-            };
-            let Some(id) = data["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) else {
-                return;
-            };
-            let mut slot = INBOX.lock().unwrap();
-            let Some(inbox) = slot.as_mut().filter(|inbox| inbox.owns(pool)) else {
-                return;
-            };
-            // Only hints are buffered. Periodic repair reads canonical Documents
-            // after overflow, connection gaps or a failed batch.
-            if inbox.ids.len() < PENDING && !inbox.ids.contains(&id) {
-                inbox.ids.push_back(id);
-                if inbox.ids.len() == 1 {
-                    READY.notify_one();
+    use crate::app::document::events::{self, CHANGES, CREATED, UPDATED};
+    static SUBSCRIBED: std::sync::Once = std::sync::Once::new();
+    SUBSCRIBED.call_once(|| {
+        for name in [CREATED, UPDATED] {
+            let _ = CHANGES.on(name, |change| {
+                let pool = &change.pool;
+                let id = change.id;
+                let mut slot = INBOX.lock().unwrap();
+                let Some(inbox) = slot.as_mut().filter(|inbox| inbox.owns(pool)) else {
+                    return;
+                };
+                // Only hints are buffered. Periodic repair reads canonical Documents
+                // after overflow, connection gaps or a failed batch.
+                if inbox.ids.len() < PENDING && !inbox.ids.contains(&id) {
+                    inbox.ids.push_back(id);
+                    if inbox.ids.len() == 1 {
+                        READY.notify_one();
+                    }
                 }
-            }
-        },
+            });
+        }
+    });
+    Wakeup::Observer(
+        events::observe,
         |pool, online| {
             // Keep pending hints on reconnect. Repair has its own schedule.
             if online {

@@ -8,7 +8,22 @@ use super::{
     provider::{ProviderPolicy, RELEASE_FIELDS, StoredMetadata},
     registry::Error,
 };
-use crate::app::services;
+use crate::core::events::Reply;
+use std::sync::OnceLock;
+
+pub struct ServiceCatalogue {
+    pub parse: fn(&str) -> Result<Value, ()>,
+    pub preset: fn(Value, &[String]) -> Result<Value, ()>,
+    pub base_codes: fn() -> Reply<'static, Result<Vec<String>, ()>>,
+}
+
+pub static SERVICE_CATALOGUE: OnceLock<ServiceCatalogue> = OnceLock::new();
+
+fn catalogue() -> Option<&'static ServiceCatalogue> {
+    #[cfg(all(test, galaris_server))]
+    crate::bind_domain_adapters();
+    SERVICE_CATALOGUE.get()
+}
 
 pub(super) fn parse(
     data: &[u8],
@@ -17,7 +32,8 @@ pub(super) fn parse(
     version: &str,
     extra_protocols: &[String],
 ) -> Option<(Value, bool)> {
-    let mut definition = services::parse_catalogue_yaml(std::str::from_utf8(data).ok()?).ok()?;
+    let catalogue = catalogue()?;
+    let mut definition = (catalogue.parse)(std::str::from_utf8(data).ok()?).ok()?;
     if definition["code"] != code {
         return None;
     }
@@ -31,20 +47,20 @@ pub(super) fn parse(
         }
         metadata.insert(key.into(), Value::String(value.to_owned()));
     }
-    let mut entry = services::catalogue_preset(definition, extra_protocols).ok()?;
+    let mut entry = (catalogue.preset)(definition, extra_protocols).ok()?;
     Some((entry["definition"].take(), entry["compatible"].as_bool()?))
 }
 
 #[derive(Default)]
-pub(crate) struct ActiveContributions {
-    pub(crate) presets: Vec<Value>,
-    pub(crate) documents: Vec<super::DocumentFormat>,
-    pub(crate) previews: std::collections::BTreeMap<String, String>,
-    pub(crate) files: std::collections::BTreeMap<String, Vec<String>>,
-    pub(crate) file_protocols: Vec<(String, String)>,
+pub struct ActiveContributions {
+    pub presets: Vec<Value>,
+    pub documents: Vec<super::DocumentFormat>,
+    pub previews: std::collections::BTreeMap<String, String>,
+    pub files: std::collections::BTreeMap<String, Vec<String>>,
+    pub file_protocols: Vec<(String, String)>,
 }
 
-pub(crate) async fn active_contributions(
+pub async fn active_contributions(
     pool: &PgPool,
 ) -> Result<ActiveContributions, sqlx::Error> {
     let policy = ProviderPolicy::from_env().map_err(|error| sqlx::Error::Protocol(error.into()))?;
@@ -52,7 +68,7 @@ pub(crate) async fn active_contributions(
     selected(&mut db, policy, Selection::Services).await
 }
 
-pub(crate) async fn active_file_protocols(
+pub async fn active_file_protocols(
     pool: &PgPool,
 ) -> Result<Vec<(String, String)>, sqlx::Error> {
     let policy = ProviderPolicy::from_env().map_err(|error| sqlx::Error::Protocol(error.into()))?;
@@ -62,7 +78,7 @@ pub(crate) async fn active_file_protocols(
         .file_protocols)
 }
 
-pub(crate) async fn preview_matches(pool: &PgPool, name: &str) -> Result<bool, sqlx::Error> {
+pub async fn preview_matches(pool: &PgPool, name: &str) -> Result<bool, sqlx::Error> {
     let policy = ProviderPolicy::from_env().map_err(|error| sqlx::Error::Protocol(error.into()))?;
     let mut db = pool.acquire().await?;
     let rules = selected(&mut db, policy, Selection::Previews)
@@ -201,7 +217,8 @@ pub(super) async fn check_conflicts(
     if presets.is_empty() {
         return Ok(());
     }
-    let base = services::base_preset_codes()
+    let catalogue = catalogue().ok_or(Error::Conflict("catalog_unavailable"))?;
+    let base = (catalogue.base_codes)()
         .await
         .map_err(|_| Error::Conflict("catalog_unavailable"))?;
     let active = selected(db, policy, Selection::Services).await?.presets;
@@ -218,7 +235,7 @@ pub(super) async fn check_conflicts(
 }
 
 #[derive(Debug)]
-pub(crate) struct DocumentFormat {
+pub struct DocumentFormat {
     pub code: String,
     pub version: i32,
     pub editor: Option<Value>,
@@ -247,7 +264,7 @@ impl DocumentFormat {
     }
 }
 
-pub(crate) async fn document_formats(
+pub async fn document_formats(
     db: &mut PgConnection,
 ) -> Result<Vec<DocumentFormat>, sqlx::Error> {
     let policy = ProviderPolicy::from_env().map_err(|error| sqlx::Error::Protocol(error.into()))?;
@@ -267,7 +284,7 @@ pub(crate) async fn document_formats(
     Ok(formats)
 }
 
-pub(crate) async fn file_names(
+pub async fn file_names(
     db: &mut PgConnection,
     protocol: &str,
 ) -> Result<Option<Vec<String>>, sqlx::Error> {

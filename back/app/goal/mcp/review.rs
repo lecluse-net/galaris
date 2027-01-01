@@ -1,11 +1,64 @@
 //! A review can only inspect outcomes from its own preceding period.
 //! The run, scope and occurrence are derived from Work, never from tool input.
 use super::*;
-use crate::app::{document, services::native_capabilities::ReviewOperation};
+use crate::app::{document, tools::{State, Tool}};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::Map;
 mod evidence;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReviewOperation {
+    Evidence,
+    Learn,
+    Record,
+}
+impl ReviewOperation {
+    pub(crate) const ALL: [Self; 3] = [Self::Evidence, Self::Learn, Self::Record];
+    pub(crate) fn tool(self) -> &'static Tool {
+        match self {
+            Self::Evidence => &Tool {
+                name: "goal_retrospective_evidence",
+                description: "Inspect your previous calendar period of completed Work, then inspect one returned source_work_uri. Only structured Goal decisions support learning.",
+                default: State::Enabled,
+                conversation: false,
+            },
+            Self::Learn => &Tool {
+                name: "goal_retrospective_learn",
+                description: "Apply one judgement to your personal skills. Supply source_work_uri and an operation with action, evidence_refs from the corresponding learning_evidence_refs, rationale and confidence (0 to 1). CREATE requires a code using the returned skill_code_prefix and a complete SKILL.md in markdown. REINFORCE, WEAKEN and REVISE use target_skill_id. REVISE also needs expected_revision and the complete revised markdown. A zero changed count means no change was applied.",
+                default: State::Enabled,
+                conversation: false,
+            },
+            Self::Record => &Tool {
+                name: "goal_retrospective_record",
+                description: "Write a short HTML summary of your review. Cite Work URIs without private details. Supply goal_revision from the evidence tool as expected_revision.",
+                default: State::Enabled,
+                conversation: false,
+            },
+        }
+    }
+    pub(crate) fn schema(self) -> serde_json::Value {
+        match self {
+            Self::Evidence => {
+                serde_json::json!({"additionalProperties":false,"properties":{"source_work_uri":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null}},"type":"object"})
+            }
+            Self::Learn => {
+                serde_json::json!({"additionalProperties":false,"properties":{"source_work_uri":{"type":"string"},"operation":{"additionalProperties":true,"type":"object"}},"required":["source_work_uri","operation"],"type":"object"})
+            }
+            Self::Record => {
+                serde_json::json!({"additionalProperties":false,"properties":{"expected_revision":{"minimum":1,"type":"integer"},"tracking_content":{"minLength":1,"type":"string"}},"required":["expected_revision","tracking_content"],"type":"object"})
+            }
+        }
+    }
+}
+
+/// Goal verifies the occurrence and its evidence. Only the tool caller
+/// coordinates a skill change with its commit guard.
+pub(crate) enum ReviewResult {
+    Complete(Value),
+    Learn { agent: i32, prefix: String, evidence: Value, operation: Value },
+    Replay { agent: i32, prefix: String, operation: Value, receipt: Value },
+}
 
 pub(crate) struct Review {
     agent: i32,
@@ -86,9 +139,9 @@ impl Review {
         tx: &mut Tx<'_>,
         args: &Map<String, Value>,
         receipt: Option<&Value>,
-    ) -> Result<Value, InferenceError> {
+    ) -> Result<ReviewResult, InferenceError> {
         match self.operation {
-            ReviewOperation::Evidence => self.evidence(tx, args).await,
+            ReviewOperation::Evidence => self.evidence(tx, args).await.map(ReviewResult::Complete),
             ReviewOperation::Learn => {
                 if let Some(saved) = receipt {
                     let source = args.get("source_work_uri").ok_or(INVALID)?;
@@ -102,46 +155,25 @@ impl Review {
                     {
                         return Err(DENIED);
                     }
-                    crate::app::skill::learning::authorize_receipt(
-                        tx,
-                        self.agent,
-                        &self.skill_prefix(),
-                        args.get("operation").ok_or(INVALID)?,
-                        saved,
-                    )
-                    .await?;
-                    return Ok(saved.clone());
+                    return Ok(ReviewResult::Replay {
+                        agent: self.agent,
+                        prefix: self.skill_prefix(),
+                        operation: args.get("operation").ok_or(INVALID)?.clone(),
+                        receipt: saved.clone(),
+                    });
                 }
-                Box::pin(self.learn(tx, args, false)).await.map(|p| p.0)
+                let mut source = args.clone();
+                let operation = source.remove("operation").ok_or(INVALID)?;
+                if !source.get("source_work_uri").is_some_and(Value::is_string) {
+                    return Err(INVALID);
+                }
+                let evidence = self.evidence(tx, &source).await?;
+                Ok(ReviewResult::Learn {
+                    agent: self.agent, prefix: self.skill_prefix(), evidence, operation,
+                })
             }
-            ReviewOperation::Record => self.record(tx, args, receipt).await,
+            ReviewOperation::Record => self.record(tx, args, receipt).await.map(ReviewResult::Complete),
         }
-    }
-
-    pub(crate) async fn learn(
-        &self,
-        tx: &mut Tx<'_>,
-        args: &Map<String, Value>,
-        with_files: bool,
-    ) -> Result<(Value, Option<crate::app::skill::change::files::Pending>), InferenceError> {
-        if self.operation != ReviewOperation::Learn {
-            return Err(DENIED);
-        }
-        let mut source = args.clone();
-        let operation = source.remove("operation").ok_or(INVALID)?;
-        if !source.get("source_work_uri").is_some_and(Value::is_string) {
-            return Err(INVALID);
-        }
-        let evidence = self.evidence(tx, &source).await?;
-        Box::pin(crate::app::skill::learning::apply_judgement(
-            tx,
-            self.agent,
-            &self.skill_prefix(),
-            &evidence,
-            &operation,
-            with_files,
-        ))
-        .await
     }
 
     async fn record(

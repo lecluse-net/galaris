@@ -102,6 +102,7 @@ async fn list(
     }
 
     sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
+    let engines = crate::app::process::capabilities::engines::catalogue(&mut tx, false).await?;
     let sql = catalogue_sql(sort, direction);
     let (total, page, items): (i64, i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(filters.search.trim())
@@ -113,7 +114,7 @@ async fn list(
         .bind(archived)
         .bind(filters.agent_id)
         .bind(limit)
-        .bind(requested)
+        .bind(requested).bind(engines)
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -128,13 +129,13 @@ fn catalogue_sql(sort: &'static str, direction: &'static str) -> String {
     format!(
         "{PRINCIPALS}, candidates AS (
              SELECT d.id,d.code,d.label,d.description,d.archived,
-                    CASE WHEN d.code IS NOT NULL THEN 'Galaris' ELSE s.label END AS tool,
+                    CASE WHEN d.code IS NOT NULL THEN 'Galaris' ELSE $11::jsonb->d.service_id::text->>'label' END AS tool,
                     nullif(concat_ws(' ',a.first_name,a.last_name),'') AS agent
              FROM public.process_definitions d
              {SHARE_CONFIG}
-             JOIN public.services s ON s.id=d.service_id
+
              LEFT JOIN public.agents a ON a.id=d.agent_id AND a.deleted_at IS NULL
-             WHERE d.deleted_at IS NULL AND ($6::bool IS NULL OR (d.code IS NOT NULL)=$6)
+             WHERE $11::jsonb ? d.service_id::text AND d.deleted_at IS NULL AND ($6::bool IS NULL OR (d.code IS NOT NULL)=$6)
                AND ($7::bool IS NULL OR d.archived=$7)
                AND ((d.code IS NOT NULL AND d.bpmn_xml IS NOT NULL AND {NATIVE_ACL})
                  OR (d.code IS NULL AND ($3 OR d.agent_id IS NULL OR d.agent_id IN (SELECT id FROM principals))
@@ -181,7 +182,7 @@ fn catalogue_sql(sort: &'static str, direction: &'static str) -> String {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 pub(super) async fn verify(
     pool: &sqlx::PgPool,
     client: &reqwest::Client,

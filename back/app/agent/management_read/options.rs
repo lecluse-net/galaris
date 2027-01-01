@@ -11,13 +11,13 @@ use crate::{
 };
 
 #[derive(FromRow)]
-pub(in crate::app::agent) struct Entry {
-    pub(in crate::app::agent) id: i32,
-    pub(in crate::app::agent) label: String,
-    pub(in crate::app::agent) code: String,
-    pub(in crate::app::agent) manager_user_id: i32,
-    pub(in crate::app::agent) has_avatar: bool,
-    pub(in crate::app::agent) teams: Json<Vec<Team>>,
+pub(in super::super) struct Entry {
+    pub(in super::super) id: i32,
+    pub(in super::super) label: String,
+    pub(in super::super) code: String,
+    pub(in super::super) manager_user_id: i32,
+    pub(in super::super) has_avatar: bool,
+    pub(in super::super) teams: Json<Vec<Team>>,
     pub(super) updated_at: Option<DateTime<Utc>>,
     pub(super) driver: Option<String>,
 }
@@ -69,7 +69,7 @@ static DIRECTORY: Store<(), Vec<Entry>> = Store::new(
 /// A directory entry cannot establish membership, ownership, or a grant.
 /// Check the live Team grant after any wait on the shared load. A caller
 /// without Team access cannot start a full directory read on a cold pool.
-pub(in crate::app::agent) async fn teams(
+pub(in super::super) async fn teams(
     pool: &PgPool,
     actor: &Actor,
 ) -> Result<Option<Arc<Vec<Entry>>>, sqlx::Error> {

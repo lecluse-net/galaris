@@ -1,0 +1,30 @@
+[
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "account_email": {},
+        "request": {},
+        "service_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service_code",
+        "request"
+      ]
+    },
+    "effect": null,
+    "service": "rest",
+    "name": "rest_request",
+    "description": "Call the REST API using the service_code listed here or by services_list. For a multi-account Service, also supply account_email. Supply a path relative to the configured API base, method, optional query params and headers. Bodies: json_body, text_body, file_uri for raw bytes, or form and files. Each multipart file has field and uri, with optional filename and content_type. Use exact readable resource URIs. Authentication is supplied by the connection. Use the provider's documented routes. Inspect status_code, headers and body even for HTTP errors. Responses are JSON or text. A transport failure may have applied a write.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  }
+]

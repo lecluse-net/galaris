@@ -525,7 +525,7 @@ async fn publish_editor(
             revisions::stage(db, document, revision, Some(editor.user)).await?;
         }
     }
-    websocket::notify(db, "document.update", None, json!({
+    websocket::notify(db, crate::app::document::events::UPDATED, None, json!({
         "id":document,"node_kind":"document","owner_agent_id":head.owner_agent_id,
         "owner_user_id":head.owner_user_id,"revision":revision,"lock_version":lock_version,
         "media_type":snapshot.media_type,"content_profile":if snapshot.deletion_protected { "rich-text" } else { "document" },

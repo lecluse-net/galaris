@@ -1,0 +1,114 @@
+[
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "coordinates": {},
+        "display_name": {
+          "type": "string"
+        },
+        "email": {},
+        "owner_agent_id": {}
+      },
+      "required": [
+        "display_name"
+      ]
+    },
+    "effect": null,
+    "service": "contact",
+    "name": "contact_create",
+    "description": "Create a Contact in your address book by default, or specify owner_agent_id within your Contact scope. Supply a display_name and at least one email, phone or postal address. Search the target address book with contact_list first. Creates no user and sends no message. A saved email becomes a known contact for the address-book owner's default inbound Mail policy.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "contact_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "contact_id"
+      ]
+    },
+    "effect": null,
+    "service": "contact",
+    "name": "contact_get",
+    "description": "Read one Contact in your delegated scope by exact canonical UUID, including its owner, name, identities and coordinates.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "owner_agent_id": {},
+        "query": {
+          "type": "string"
+        }
+      }
+    },
+    "effect": null,
+    "service": "contact",
+    "name": "contact_list",
+    "description": "List or search Contacts by name or coordinates within your delegated Contact scope. Optionally filter by owner_agent_id. Returns the owning agent, canonical contact UUIDs, identities, phone numbers and postal addresses. Use contact_get before editing a contact.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "contact_id": {
+          "type": "string"
+        },
+        "coordinates": {},
+        "display_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "contact_id",
+        "display_name"
+      ]
+    },
+    "effect": null,
+    "service": "contact",
+    "name": "contact_update",
+    "description": "Update a Contact's display_name within your delegated Contact scope and optionally replace its phone numbers and postal addresses. Read contact_get first. Omit coordinates to preserve them; supply the complete desired lists to replace them, or empty lists to clear them. Email and messaging identities are preserved and cannot be edited here.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  }
+]

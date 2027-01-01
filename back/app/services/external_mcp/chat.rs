@@ -146,6 +146,7 @@ pub(crate) async fn prepare(
         return Err(denied());
     }
     let target = Inventory {
+        service: account.service,
         protected: Vec::new(),
         legacy_sse: false,
         grant: account.grant.clone(),

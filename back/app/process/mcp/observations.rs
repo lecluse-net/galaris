@@ -4,7 +4,7 @@ use super::super::run_access::LOCKED_NATIVE_ACL;
 use super::*;
 use uuid::Uuid;
 
-fn rows(value: &Value, list: bool) -> Result<&[Value], InferenceError> {
+fn rows(value: &Value, list: bool) -> Result<&[Value], CapabilityError> {
     if list {
         value.as_array().map(Vec::as_slice).ok_or(DENIED)
     } else {
@@ -12,16 +12,16 @@ fn rows(value: &Value, list: bool) -> Result<&[Value], InferenceError> {
     }
 }
 
-pub(crate) async fn authorize_observation(
+pub async fn authorize_observation(
     tx: &mut Tx<'_>,
     agent: i32,
     op: Op,
     args: &Map<String, Value>,
     result: &Value,
-    connection: Option<i32>,
+    scope: (bool, Option<Vec<i32>>),
     metric_runs: Option<&[Uuid]>,
-) -> Result<(), InferenceError> {
-    let (personal, members) = access(tx, agent, op, connection).await?;
+) -> Result<(), CapabilityError> {
+    let (personal, members) = scope;
     let selected = args
         .get("agent_id")
         .filter(|v| !v.is_null())

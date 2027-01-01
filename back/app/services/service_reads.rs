@@ -43,6 +43,9 @@ pub(crate) struct Permit {
     op: Read,
 }
 pub(crate) fn schema(op: Read) -> Value {
+    if matches!(op, Read::AccountFunctions | Read::Connection) {
+        return crate::app::connection::delegated_catalogue::tool_schema(op.tool().name);
+    }
     static INPUTS: LazyLock<Value> = LazyLock::new(|| {
         serde_json::from_str(include_str!("service_read_inputs.json"))
             .expect("Service read schemas")

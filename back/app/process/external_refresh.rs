@@ -17,7 +17,7 @@ use super::{
     run_router::{LAUNCHER, RUN_FIELDS, summary},
 };
 use crate::{
-    bridge::n8n,
+    app::process::capabilities::external as n8n,
     core::{
         http::{ApiError, AppState, localized},
         params,
@@ -58,8 +58,8 @@ impl Current {
         }
     }
 
-    pub(super) fn engine(&self, state: &AppState) -> Option<n8n::Engine> {
-        n8n::prepare_discovery(state.encryption.as_deref()?, &self.settings)
+    pub(super) async fn engine(&self, state: &AppState) -> Option<n8n::Engine> {
+        n8n::open(state.encryption.as_deref(), &self.settings).await
     }
 
     pub(super) fn waiting(&self) -> bool {
@@ -133,7 +133,7 @@ async fn load_locked(
     else {
         return Ok(None);
     };
-    let keys = [n8n::API_SETTINGS, &[MAX_FAILURES, STALENESS, TIMEOUT]].concat();
+    let keys = [n8n::keys().await?.api, &[MAX_FAILURES, STALENESS, TIMEOUT]].concat();
     run.settings = params::lock_stored_values(db, &keys).await?;
     Ok(Some(run))
 }
@@ -224,7 +224,7 @@ pub(super) async fn observe(
         .ok_or_else(ApiError::internal)?;
     let observed = if run.engine_run_id.as_deref().is_none_or(str::is_empty) {
         Ok(n8n::Snapshot::default())
-    } else if let Some(engine) = run.engine(state) {
+    } else if let Some(engine) = run.engine(state).await {
         match tokio::time::timeout(timeout, engine.get_run(&run.reference())).await {
             Ok(Ok(snapshot)) if !matches_workflow(&snapshot, &run.workflow_id) => {
                 Err(("invalid_response", false))
@@ -391,6 +391,6 @@ pub(super) async fn failed(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/external_refresh/mod.rs"]
 mod tests;

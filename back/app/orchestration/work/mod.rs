@@ -13,6 +13,7 @@ pub(crate) use service_deleted::{ProcessResult, resolve_process_await};
 #[path = "../tests/work/process_await_tests.rs"]
 mod process_await_tests;
 pub(crate) mod skill_admission;
+mod skill_generation;
 
 mod calls;
 mod collaboration;

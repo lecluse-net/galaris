@@ -5,15 +5,12 @@ use serde_json::json;
 use sqlx::{PgConnection, types::Json};
 use uuid::Uuid;
 
+use super::projections::{
+    ProjectionError, TopicProjection, move_topic_links, purge_topic_projection, sync_topic_projection,
+};
 use super::read::{Topic, detail};
 use crate::{
-    app::{
-        document::reassign_retired_topic,
-        memory::topic_projection::{
-            ProjectionError, TopicProjection, move_topic_links, purge_topic_projection,
-            sync_topic_projection,
-        },
-    },
+    app::document::reassign_retired_topic,
     core::util::{redact_secrets, safe_text},
 };
 

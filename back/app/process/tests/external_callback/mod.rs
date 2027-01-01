@@ -89,6 +89,7 @@ pub(in crate::app::process) async fn send(
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_process_callback_serializes_redelivery_and_preserves_terminal_projection() {
+    crate::subscribe_process_events();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();
@@ -231,6 +232,7 @@ pub(in crate::app::process) async fn leased_wait(
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_process_callback_retries_only_the_wait_after_work_lease_release()
 -> Result<(), Box<dyn std::error::Error>> {
+    crate::subscribe_process_events();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
     let run = seed(&pool).await;
     let app = serve(AppState {

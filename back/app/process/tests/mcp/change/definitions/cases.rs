@@ -3,6 +3,7 @@
 #[ignore = "requires disposable PostgreSQL"]
 async fn postgres_process_definition_accepts_shared_edits_and_rechecks_call_targets()
 -> Result<(), Box<dyn std::error::Error>> {
+    crate::subscribe_process_events();
     use crate::app::process::run_router::tests::operation_fixture;
     let pool =
         sqlx::PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
@@ -59,7 +60,7 @@ async fn postgres_process_definition_accepts_shared_edits_and_rechecks_call_targ
     }});
     assert!(matches!(
         snapshot(&mut tx, caller, "usage", Change::Save, &args).await,
-        Err(InferenceError::Forbidden)
+        Err(CapabilityError::Forbidden)
     ));
     sqlx::query(
         "UPDATE share_grants g SET can_write=true FROM process_definitions d

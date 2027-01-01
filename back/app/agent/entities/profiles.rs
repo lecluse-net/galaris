@@ -3,7 +3,7 @@
 use sqlx::{FromRow, PgConnection, PgExecutor};
 
 /// Reserve the agent for an effect, or share its current identity for a read.
-pub(crate) async fn lock_by_code(
+pub async fn lock_by_code(
     db: &mut PgConnection,
     code: &str,
     reserve: bool,
@@ -19,7 +19,7 @@ pub(crate) async fn lock_by_code(
 }
 
 
-pub(crate) async fn managed_driver(
+pub async fn managed_driver(
     db: &mut PgConnection,
     id: i32,
     user: i32,
@@ -36,7 +36,7 @@ pub(crate) async fn managed_driver(
     .await
 }
 
-pub(crate) async fn lock_driver(
+pub async fn lock_driver(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<String>, sqlx::Error> {
@@ -49,15 +49,15 @@ pub(crate) async fn lock_driver(
 }
 
 #[derive(FromRow)]
-pub(crate) struct Identity {
-    pub(crate) user_id: i32,
-    pub(crate) authorization_version: i32,
-    pub(crate) code: String,
-    pub(crate) agent_driver: String,
+pub struct Identity {
+    pub user_id: i32,
+    pub authorization_version: i32,
+    pub code: String,
+    pub agent_driver: String,
 }
 
 /// Bind an operation to one locked generation of the managed identity.
-pub(crate) async fn lock_managed_identity(
+pub async fn lock_managed_identity(
     db: &mut PgConnection,
     id: i32,
     user: i32,
@@ -74,7 +74,7 @@ pub(crate) async fn lock_managed_identity(
     .await
 }
 
-pub(crate) async fn lock_managed_driver(
+pub async fn lock_managed_driver(
     db: &mut PgConnection,
     id: i32,
     user: i32,
@@ -85,7 +85,7 @@ pub(crate) async fn lock_managed_driver(
         .map(|row| row.agent_driver))
 }
 
-pub(crate) async fn lock_initial_console_agent(
+pub async fn lock_initial_console_agent(
     db: &mut PgConnection,
     id: i32,
     code: &str,
@@ -101,7 +101,7 @@ pub(crate) async fn lock_initial_console_agent(
     .is_some())
 }
 
-pub(crate) async fn lock_external_instructions(
+pub async fn lock_external_instructions(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<String>, sqlx::Error> {
@@ -116,7 +116,7 @@ pub(crate) async fn lock_external_instructions(
 }
 
 /// The caller has already authorized the room and locked its participant.
-pub(crate) async fn voice_profile<'e>(
+pub async fn voice_profile<'e>(
     db: impl PgExecutor<'e>,
     id: i32,
 ) -> Result<(Option<String>, Option<i32>), sqlx::Error> {
@@ -127,7 +127,7 @@ pub(crate) async fn voice_profile<'e>(
 }
 
 /// A removed model cannot remain the agent's speech or realtime voice.
-pub(crate) async fn clear_model_voices(
+pub async fn clear_model_voices(
     db: &mut PgConnection,
     ids: &[i32],
 ) -> Result<(), sqlx::Error> {
@@ -144,14 +144,14 @@ pub(crate) async fn clear_model_voices(
     Ok(())
 }
 
-pub(crate) async fn profile_in(
+pub async fn profile_in(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<Option<i32>>, sqlx::Error> {
     Ok(profiles_in(db, id).await?.map(|(profile, _)| profile))
 }
 
-pub(crate) async fn profiles_in(
+pub async fn profiles_in(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<(Option<i32>, Option<i32>)>, sqlx::Error> {
@@ -165,7 +165,7 @@ pub(crate) async fn profiles_in(
 }
 
 /// A present agent with no personal profile follows the current profile.
-pub(crate) async fn lock_profile_in(
+pub async fn lock_profile_in(
     db: &mut PgConnection,
     id: i32,
     owner: Option<i32>,
@@ -181,17 +181,17 @@ pub(crate) async fn lock_profile_in(
 }
 
 #[derive(FromRow)]
-pub(crate) struct ConversationProfile {
-    pub(crate) profile_id: Option<i32>,
-    pub(crate) first_name: String,
-    pub(crate) last_name: String,
-    pub(crate) job_title: Option<String>,
-    pub(crate) personality: Option<String>,
-    pub(crate) job_description: Option<String>,
+pub struct ConversationProfile {
+    pub profile_id: Option<i32>,
+    pub first_name: String,
+    pub last_name: String,
+    pub job_title: Option<String>,
+    pub personality: Option<String>,
+    pub job_description: Option<String>,
 }
 
 /// Personal text is read only at admission, inside the owner's transaction.
-pub(crate) async fn lock_conversation_profile(
+pub async fn lock_conversation_profile(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<ConversationProfile>, sqlx::Error> {
@@ -200,7 +200,7 @@ pub(crate) async fn lock_conversation_profile(
 
 /// New Works use the agent profile even when an older installation assigned
 /// an external endpoint. Existing external attempts keep their sealed target.
-pub(crate) async fn lock_work_profile(
+pub async fn lock_work_profile(
     db: &mut PgConnection,
     id: i32,
     external: bool,

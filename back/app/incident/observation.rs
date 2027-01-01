@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 /// Run potentially blocking diagnostic writes below an already validated
 /// business transition. Lock or statement failures only roll back the scope.
-pub(crate) async fn observe(
+pub async fn observe(
     db: &mut PgConnection,
     correlation: Uuid,
     observation: impl for<'a> AsyncFnOnce(&'a mut PgConnection) -> Result<(), sqlx::Error>,

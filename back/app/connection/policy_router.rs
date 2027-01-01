@@ -16,7 +16,7 @@ use super::{
     management_read,
 };
 use crate::{
-    app::services::{management_read::policy_service, native_capabilities},
+    app::services::management_read::policy_service,
     core::{
         authorize,
         store::Invalidation,
@@ -150,8 +150,7 @@ async fn functions(
         Ok(item)
     };
     let mut items = Vec::new();
-    for tool in native_capabilities::for_configuration(&service.code, service.calendar)
-        .chain(native_capabilities::mail::configuration(service.mail))
+    for tool in crate::modules::configured_tools(&service.code, service.calendar, service.mail)
     {
         let mut item = project(tool.capability())?;
         item["key"] = json!(json!(["tool", tool.name, "native"]).to_string());
@@ -343,8 +342,7 @@ async fn save(
         .ok_or_else(|| missing(&headers))?;
     let native = (change.capability_kind == Kind::Tool)
         .then(|| {
-            native_capabilities::for_configuration(&service.code, service.calendar)
-                .chain(native_capabilities::mail::configuration(service.mail))
+            crate::modules::configured_tools(&service.code, service.calendar, service.mail)
                 .find(|tool| tool.name == name)
         })
         .flatten();

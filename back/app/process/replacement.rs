@@ -2,7 +2,7 @@
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-pub(crate) async fn blocked(
+pub async fn blocked(
     tx: &mut Transaction<'_, Postgres>,
     ids: &[Uuid],
     waiting: &[(Uuid, Uuid)],

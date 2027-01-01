@@ -16,6 +16,8 @@ fn json(path: impl AsRef<Path>) -> Value {
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     println!("cargo:rerun-if-changed=bridge");
+    println!("cargo:rustc-check-cfg=cfg(galaris_server)");
+    println!("cargo:rustc-cfg=galaris_server");
     println!("cargo:rustc-check-cfg=cfg(composed_parameters)");
     println!("cargo:rustc-check-cfg=cfg(room_polling)");
     println!("cargo:rustc-check-cfg=cfg(webdav)");
@@ -39,6 +41,12 @@ fn main() {
         if !manifest.is_file() { continue; }
         let spec = json(manifest);
         let name = path.file_name().unwrap().to_str().unwrap();
+        if path.join("Cargo.toml").is_file() {
+            installed.push_str(&format!(
+                "#[cfg(not(any(test, galaris_coverage)))] pub(crate) use galaris_bridge_{name} as {name};\n\
+                 #[cfg(any(test, galaris_coverage))]\n"
+            ));
+        }
         installed.push_str(&format!("#[path = {:?}] pub(crate) mod {name};\n",
             path.join("mod.rs").canonicalize().unwrap()));
         for capability in ["room_polling", "webdav"] {

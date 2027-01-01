@@ -268,6 +268,7 @@ pub(in crate::app::conversation) async fn snapshot(
     } else {
         let messages = context::attributed(
             db, scope.room, entries, None, context::Audience::Internal,
+            crate::app::inference::facade::strip_history_headers,
         ).await.map_err(|_| InferenceError::Storage)?;
         digest = hex::encode(hash(&("galaris.deep-canonical-history/v3", &digest, &messages))?);
         messages

@@ -65,6 +65,7 @@
     "calendar_update_event"
   ],
   "chat": [
+    "ask_question",
     "chat_choice_resolve",
     "chat_repository_show",
     "chat_round_get",

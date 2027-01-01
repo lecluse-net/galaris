@@ -1,0 +1,90 @@
+[
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "destination": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "page": {
+          "type": "integer",
+          "description": "Physical PDF page number, starting at 1."
+        }
+      },
+      "required": [
+        "file",
+        "destination"
+      ]
+    },
+    "effect": null,
+    "service": "multimedia",
+    "name": "image_from_pdf",
+    "description": "Convert one physical PDF page to a faithful PNG image, without an AI model or content changes. Use this when a user supplies a PDF but a Process File variable requires image/*. file is the exact readable canonical PDF URI; destination is a writable collection such as file:// or an unused .png URI. page is 1-based, default 1; inspect the source to choose the relevant page and clarify ambiguous multi-page selections. Returns the created image URI, dimensions and page count. Use that URI for the Process input or human reply, never relabel the PDF as an image. The original remains intact; existing destinations are never overwritten. An unchanged source, page and destination may reuse a verified earlier conversion. Rendering uses 144 dpi, reduced only if the page exceeds available raster memory or Poppler's image dimensions.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "attachments": {},
+        "destination": {},
+        "height": {},
+        "prompt": {
+          "type": "string"
+        },
+        "width": {}
+      },
+      "required": [
+        "prompt"
+      ]
+    },
+    "effect": null,
+    "service": "multimedia",
+    "name": "image_generate",
+    "description": "Generate or edit a private image with your configured model. Use destination file:// and optional readable file:// image attachments. For 4K UHD pass width=3840 and height=2160. Swap them for portrait or set both to 4096 for a square. Native sizes depend on the model. Report the returned URI and actual dimensions. Never present an upscaled image as native 4K. Supply width and height together as preferred pixel dimensions. Galaris selects a supported native size or uses the model default when sizes are unknown. Preserve the file as returned. Do not substitute SVG, code artwork or a cropped or resized version.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "prompt": {}
+      },
+      "required": [
+        "file"
+      ]
+    },
+    "effect": null,
+    "service": "multimedia",
+    "name": "image_read",
+    "description": "Describe or analyze an image from any canonical resource URI, including console://, HTTPS, Messenger attachments, Mail, or another connected file_schemes provider. Galaris transfers it to a bounded temporary file transparently. Successful analysis is saved in Memory and can also enrich the source attachment or file catalogue. An existing analysis of the same file contents, prompt and language is reused.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  }
+]

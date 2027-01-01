@@ -1,41 +1,10 @@
 use super::*;
-use crate::app::process::{native_launch, scheduled_admission::visible_definition};
 
 pub(super) struct SendOnce {
     run: Uuid,
     id: Uuid,
     token: String,
     request: rest::Prepared,
-}
-
-async fn allowed(tx: &mut Tx<'_>, row: &Activity) -> Result<bool, sqlx::Error> {
-    if row.snapshot["rest_then_work"] == true {
-        let Some(user) = row.requester else {
-            return Ok(false);
-        };
-        let Ok(role) = serde_json::from_value(row.snapshot["http_role_id"].clone()) else {
-            return Ok(false);
-        };
-        if row.snapshot["native_work_requester"] != user
-            || !native_launch::work_allowed(tx, row.agent, user, role).await?
-        {
-            return Ok(false);
-        }
-    }
-    if row.requester.is_some() && row.snapshot["mcp_rest"].is_null() {
-        return native_launch::still_allowed(tx, row.run, &row.snapshot, false).await;
-    }
-    let Some(def) = visible_definition(
-        tx,
-        row.agent,
-        row.definition,
-        row.snapshot["scheduled_by_agent"] == true,
-    )
-    .await?
-    else {
-        return Ok(false);
-    };
-    Ok(def.engine == "galaris" && def.xml.is_some() && row.snapshot["workflow_id"] == def.workflow)
 }
 
 pub(super) async fn prepare(
@@ -57,65 +26,24 @@ pub(super) async fn prepare(
         || !request::matches(row, node)
         || !integration::supported(row, node)
         || !row.context["values"]["results"].is_object()
-        || !scheduled::scheduled(row) && !legacy_graph::eligible(tx, row.run, row.attempt).await?
     {
         return Ok(Err("unsupported_rest_intent"));
     }
-    let executor=if scheduled::scheduled(row) {scheduled::executor(tx,row).await?}
-        else if allowed(tx,row).await? {
-            match legacy_graph::executor(row.graph(),node,row.agent) {
-                Some(agent) if agent==row.agent => Some(agent),
-                Some(agent) if row.snapshot["mcp_rest"].is_null() => {
-                    let owner=crate::app::agent::lock_active_manager(tx,row.agent).await?;
-                    if owner.is_some() && owner==crate::app::agent::lock_active_manager(tx,agent).await?
-                        && row.requester.is_none_or(|user|Some(user)==owner){Some(agent)}else{None}
-                }
-                _=>None,
-            }
-        } else {None};
+    let executor = scheduled::executor(tx, row).await?;
     let prepared = if executor.is_none() {
         Err(rest::Error::Denied)
-    } else if scheduled::scheduled(row) && row.snapshot["mcp_dispatch_runtime"]=="rust" {
-        let Some(key)=key else{return Ok(Err("rest_admission_unavailable"))};
-        let binding=&row.snapshot["mcp_rest_nodes"][&row.node_key];
-        let agent=executor.unwrap();
-        let authority=crate::app::process::rest_start::agent_grant(tx,row.agent,row.snapshot["mcp_retry_source"].is_string()).await;
-        match authority {
-            Ok(grant) if grant==row.snapshot["mcp_rest"] && binding["agent"]==agent
-                && binding["service"]==service => {
-                    match rest::versioned(tx,key,agent,service,&row.receipt["request"]).await {
-                        Ok((version,prepared)) if binding["account"]==version=>Ok(prepared),
-                        Ok(_)=>Err(rest::Error::Denied),
-                        Err(error)=>Err(error),
-                    }
-                }
-            Ok(_)=>Err(rest::Error::Denied),
-            Err(error)=>Err(error),
-        }
     } else if row.snapshot["mcp_dispatch_runtime"] == "rust" {
-        let Some(key) = key else {
-            return Ok(Err("rest_admission_unavailable"));
+        let Some(key) = key else { return Ok(Err("rest_admission_unavailable")); };
+        let request = rest::Dispatch {
+            launcher: row.agent, executor: executor.unwrap(), target: service,
+            input: &row.receipt["request"], snapshot: &row.snapshot,
+            node: &row.node_key,
         };
-        let mut expected = row.snapshot["mcp_rest"].clone();
-        if let Some(accounts) = row.snapshot.get("mcp_rest_accounts") {
-            if !expected.is_object() {
-                return Ok(Err("invalid_rest_intent"));
-            }
-            expected["account"] = accounts[service].clone();
-        }
-        match Box::pin(crate::app::process::rest_start::agent_request(
-            tx,
-            key,
-            row.agent,
-            service,
-            &row.receipt["request"],
-            row.snapshot["mcp_retry_source"].is_string(),
-        ))
-        .await
-        {
-            Ok((binding, prepared)) if binding == expected => Ok(prepared),
-            Ok(_) => Err(rest::Error::Denied),
-            Err(error) => Err(error),
+        match rest::DISPATCH.emit((&mut *tx, key, request)).await {
+            Ok(Ok(Some(prepared))) => Ok(prepared),
+            Ok(Ok(None)) => return Ok(Err("invalid_rest_intent")),
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(rest::Error::Unknown),
         }
     } else {
         rest::prepare(tx, key, executor.unwrap(), service, &row.receipt["request"]).await
@@ -140,13 +68,7 @@ pub(super) async fn prepare(
             })
             .execute(&mut **tx)
             .await?;
-            if scheduled::scheduled(row) {
-                scheduled::notify(tx,row.run).await?;
-                return Ok(Ok(None));
-            }
-            if !legacy_graph::finish(tx, row.run, row.attempt, Some("node_failed")).await? {
-                return Ok(Err("unsupported_rest_continuation"));
-            }
+            scheduled::notify(tx, row.run).await?;
             return Ok(Ok(None));
         }
     };
@@ -170,7 +92,7 @@ pub(super) async fn prepare(
 
 impl SendOnce {
     pub(super) async fn execute(self, pool: &PgPool) -> Result<(), sqlx::Error> {
-        let mut send = std::pin::pin!(self.request.send());
+        let mut send = std::pin::pin!(self.request);
         let result=loop {
             tokio::select! {
                 biased;

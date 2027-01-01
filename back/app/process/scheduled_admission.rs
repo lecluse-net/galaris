@@ -7,20 +7,16 @@ use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 
 use super::{execution_plan::Plan, scheduled_definition};
-use crate::app::{
-    connection::capabilities,
-    services::native_capabilities::PROCESS_START,
-};
 
 mod goal;
-pub(crate) use goal::admit_goal;
-#[cfg(test)]
-pub(crate) use super::external_dispatch::check_scheduled_delivery;
+pub use goal::admit_goal;
+#[cfg(all(test, galaris_server))]
+pub use super::external_dispatch::check_scheduled_delivery;
 
 pub(super) const PROFILE: &str = "deterministic-bpmn/v1";
 
 #[derive(Debug)]
-pub(crate) enum Error {
+pub enum Error {
     Unavailable,
     Unsupported,
     Storage(sqlx::Error),
@@ -67,7 +63,7 @@ pub(super) async fn scheduled_plan(
     Ok(plan)
 }
 
-pub(crate) async fn admit_calendar(
+pub async fn admit_calendar(
     db: &mut PgConnection,
     agent: i32,
     definition: i32,
@@ -266,19 +262,14 @@ pub(super) struct Definition {
     pub(super) revision: i32,
 }
 
-// No one-action approval is active in a scheduled job. The built-in
-// process_start declaration defaults to Ask, so only an Enabled policy permits it.
 async fn automatic_start(db: &mut PgConnection, agent: i32) -> Result<bool, sqlx::Error> {
-    match capabilities::lock_agent_enabled(db, agent, "process", PROCESS_START.capability()).await {
-        Ok(enabled) => Ok(enabled),
-        Err(capabilities::Error::Storage(error)) => Err(error),
-        Err(_) => Ok(false),
-    }
+    super::capabilities::engines::AUTOMATIC.emit((db, agent)).await
+        .map_err(super::capabilities::unavailable)?
 }
 
 /// Bind a public process code to the agent and revision before scheduling.
 /// A one-shot approval cannot authorize automatic future launches.
-pub(crate) async fn scheduled_target(
+pub async fn scheduled_target(
     db: &mut PgConnection,
     agent: i32,
     code: &str,
@@ -307,13 +298,14 @@ pub(super) async fn visible_definition(
     if scheduled_by_agent && !automatic_start(db, agent).await? {
         return Ok(None);
     }
+    let engines = crate::app::process::capabilities::engines::catalogue(db, false).await?;
     let row = sqlx::query_as(
-        "SELECT d.engine_process_id AS workflow,d.label,d.bpmn_xml AS xml,d.revision,s.code AS engine
-         FROM public.process_definitions d JOIN public.services s ON s.id=d.service_id
-         WHERE d.id=$1 AND d.deleted_at IS NULL AND NOT d.archived
+        "SELECT d.engine_process_id AS workflow,d.label,d.bpmn_xml AS xml,d.revision,$3::jsonb->d.service_id::text->>'code' AS engine
+         FROM public.process_definitions d
+         WHERE $3::jsonb ? d.service_id::text AND d.id=$1 AND d.deleted_at IS NULL AND NOT d.archived
            AND EXISTS (SELECT FROM public.agents a WHERE a.id=$2 AND a.deleted_at IS NULL)
          FOR SHARE OF d",
-    ).bind(definition).bind(agent).fetch_optional(&mut *db).await?;
+    ).bind(definition).bind(agent).bind(engines).fetch_optional(&mut *db).await?;
     if row.is_some()
         && scheduled_definition::options(db, agent, Some(definition))
             .await?

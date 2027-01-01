@@ -4,63 +4,21 @@ mod analysis;
 mod controls;
 mod definitions;
 mod delete;
-pub(crate) mod discovery;
+pub mod discovery;
 mod retry;
 mod sharing;
 mod signal;
 mod start;
 use super::*;
-use crate::app::services::native_capabilities::ProcessChange as Change;
 use uuid::Uuid;
 
-pub(crate) fn schema(op: Change) -> Value {
-    static INPUTS: LazyLock<Value> = LazyLock::new(|| {
-        serde_json::from_str(include_str!("change_inputs.json")).expect("Process command schemas")
-    });
-    INPUTS[op.tool().name].clone()
-}
-pub(crate) fn preview(op: Change, args: &Value) -> String {
-    let mut parts = vec![op.tool().name.to_owned()];
-    for key in [
-        "event_id", "name", "correlation",
-        "start_event_id",
-        "run_id",
-        "action",
-        "nodes",
-        "command_key",
-        "process_id",
-        "code",
-        "title",
-        "expected_revision",
-        "revision",
-        "archived",
-        "process_code",
-        "target_agent_id",
-        "access",
-        "agent_id",
-        "service_code",
-        "workflow_id",
-        "label",
-    ] {
-        if !args[key].is_null() {
-            parts.push(format!("{}={}", key, args[key]))
-        }
-    }
-    if matches!(op, Change::Create | Change::Sync) && args["service_code"].is_null() {
-        parts.push("service_code=n8n".into())
-    }
-    if args["clear_description"] == true {
-        parts.push("clear_description".into())
-    }
-    parts.join(" · ")
-}
-fn database(error: sqlx::Error) -> InferenceError {
+fn database(error: sqlx::Error) -> CapabilityError {
     match error.as_database_error().and_then(|e| e.code()).as_deref() {
         Some("55P03" | "23505") => DENIED,
-        _ => InferenceError::Storage,
+        _ => CapabilityError::Storage,
     }
 }
-pub(crate) async fn snapshot(
+pub async fn snapshot(
     tx: &mut Tx<'_>,
     agent: i32,
     level: &str,
@@ -68,7 +26,7 @@ pub(crate) async fn snapshot(
     args: &Value,
     operation: Uuid,
     encryption: Option<&crate::core::crypto::Encryption>,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     if op==Change::Signal{return Box::pin(signal::snapshot(tx,agent,args)).await;}
     if op == Change::Sync {
         return Err(DENIED);
@@ -137,10 +95,11 @@ pub(crate) async fn snapshot(
     };
     let mut current = Value::Null;
     if let Some(id) = id {
-        current=sqlx::query_scalar("SELECT jsonb_build_object('agent',d.agent_id,'service',s.code,'workflow',d.engine_process_id,
+        let engines = crate::app::process::capabilities::engines::catalogue(tx, false).await.map_err(database)?;
+        current=sqlx::query_scalar("SELECT jsonb_build_object('agent',d.agent_id,'service',$3::jsonb->d.service_id::text->>'code','workflow',d.engine_process_id,
           'native',d.code IS NOT NULL,'deleted',d.deleted_at IS NOT NULL,'stamp',encode(sha256(convert_to(to_jsonb(d)::text,'UTF8')),'hex'))
-          FROM public.process_definitions d JOIN public.services s ON s.id=d.service_id WHERE d.id=$1 AND ($2::int[] IS NULL OR d.agent_id=ANY($2)) FOR UPDATE OF d")
-          .bind(id).bind(&allowed).fetch_optional(&mut **tx).await.map_err(database)?.ok_or(DENIED)?;
+          FROM public.process_definitions d WHERE $3::jsonb ? d.service_id::text AND d.id=$1 AND ($2::int[] IS NULL OR d.agent_id=ANY($2)) FOR UPDATE OF d")
+          .bind(id).bind(&allowed).bind(engines).fetch_optional(&mut **tx).await.map_err(database)?.ok_or(DENIED)?;
         if current["native"] == true && op != Change::Delete {
             return Err(DENIED);
         }
@@ -183,7 +142,7 @@ pub(crate) async fn snapshot(
     {
         return Err(DENIED);
     }
-    let (service, stamp) = crate::app::services::management_read::lock_stamp(tx, code)
+    let (service, stamp) = crate::app::process::capabilities::engines::lock_stamp(tx, code)
         .await
         .map_err(storage)?
         .ok_or(DENIED)?;
@@ -199,7 +158,7 @@ pub(crate) async fn snapshot(
     )
 }
 
-pub(crate) async fn apply(
+pub async fn apply(
     tx: &mut Tx<'_>,
     manager: i32,
     op: Change,
@@ -208,7 +167,7 @@ pub(crate) async fn apply(
     work: Option<Uuid>,
     operation: Uuid,
     encryption: Option<&crate::core::crypto::Encryption>,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     if matches!(op, Change::Retry | Change::AdminRetry) {
         return retry::apply(tx, op, args, before, work, operation, encryption).await;
     }
@@ -262,7 +221,8 @@ pub(crate) async fn apply(
             return Ok(json!({"process_id":id,"deleted":true}))
         },
     };
-    let row:Metadata=sqlx::query_as("SELECT d.id,d.agent_id,d.service_id,s.code AS service_code,d.engine_process_id,d.label,d.description,d.created_at,d.updated_at
-        FROM public.process_definitions d JOIN public.services s ON s.id=d.service_id WHERE d.id=$1").bind(id).fetch_one(&mut **tx).await.map_err(storage)?;
+    let engines = crate::app::process::capabilities::engines::catalogue(tx, false).await.map_err(storage)?;
+    let row:Metadata=sqlx::query_as("SELECT d.id,d.agent_id,d.service_id,$2::jsonb->d.service_id::text->>'code' AS service_code,d.engine_process_id,d.label,d.description,d.created_at,d.updated_at
+        FROM public.process_definitions d WHERE d.id=$1").bind(id).bind(engines).fetch_one(&mut **tx).await.map_err(storage)?;
     Ok(json!(row))
 }

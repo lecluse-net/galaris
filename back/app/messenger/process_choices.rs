@@ -6,6 +6,8 @@ use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 mod mail;
+mod questions;
+pub(crate) use questions::subscribe;
 type Tx<'a> = Transaction<'a, Postgres>;
 const DENIED: InferenceError = InferenceError::Forbidden;
 fn db(_: sqlx::Error) -> InferenceError {
@@ -84,24 +86,7 @@ impl Participant {
     }
 }
 
-#[derive(sqlx::FromRow)]
-pub(crate) struct Choice {
-    pub(crate) reference: String,
-    pub(crate) title: String,
-    pub(crate) body: String,
-    pub(crate) metadata: Value,
-}
-
-#[derive(sqlx::FromRow)]
-pub(crate) struct Request {
-    id: Uuid,
-    pub(crate) metadata: Value,
-    pub(crate) status: String,
-    pub(crate) resolution: Option<Value>,
-    pub(crate) title: String,
-    pub(crate) body: String,
-    prompt_message_id: Option<String>,
-}
+use crate::app::process::capabilities::answers::{Choice, Request};
 impl Participant {
     /// Use the same input that established the participant and the current
     /// request. An unrelated prior message cannot complete this activity.
@@ -296,6 +281,7 @@ impl Participant {
 }
 
 enum Purpose {
+    Question(Value, Option<Uuid>),
     Process,
     Goal,
     Approval(Uuid, Value, Option<Uuid>),
@@ -533,6 +519,13 @@ impl Recipient {
             .await
     }
 
+    pub(super) async fn ask(
+        &self, tx: &mut Tx<'_>, id: Uuid, title: &str, body: &str,
+        metadata: Value, options: Value, room: Option<Uuid>,
+    ) -> Result<Uuid, InferenceError> {
+        self.send_inner(tx, id, title, body, metadata, Purpose::Question(options, room)).await
+    }
+
     async fn send_inner(
         &self,
         tx: &mut Tx<'_>,
@@ -555,6 +548,8 @@ impl Recipient {
                 "native_decision",
                 format!("authorization:{request}"),
             )
+        } else if matches!(purpose, Purpose::Question(..)) {
+            ("question", "native_question", format!("question:{id}"))
         } else if matches!(purpose, Purpose::Goal) {
             (
                 "goal_referrer_question",
@@ -570,7 +565,8 @@ impl Recipient {
         };
         let reference = id.simple().to_string()[..12].to_ascii_uppercase();
         let existing = match &purpose {
-            Purpose::Approval(_, _, preferred) => self.permission_room(tx, *preferred).await?,
+            Purpose::Approval(_, _, preferred) | Purpose::Question(_, preferred) =>
+                self.permission_room(tx, *preferred).await?,
             Purpose::Remembered(_) => self.permission_room(tx, None).await?,
             _ => None,
         };
@@ -594,9 +590,10 @@ impl Recipient {
                 reminders::schedule(&mut metadata, 24, 48);
             }
         }
-        let choice = decision || matches!(purpose, Purpose::Approval(..) | Purpose::Remembered(_));
+        let choice = decision || matches!(purpose, Purpose::Approval(..) | Purpose::Remembered(_))
+            || matches!(&purpose, Purpose::Question(options, _) if options != &json!([]));
         let options = match purpose {
-            Purpose::Remembered(options) | Purpose::Approval(_, options, _) => options,
+            Purpose::Question(options, _) | Purpose::Remembered(options) | Purpose::Approval(_, options, _) => options,
             Purpose::Process if decision => {
                 let (yes,no) = match metadata["language"].as_str(){
                     Some("fr")=>("Oui","Non"),Some("zh")=>("是","否"),_=>("Yes","No")

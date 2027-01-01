@@ -2,7 +2,7 @@ use sqlx::PgConnection;
 
 /// Whether one non-deleted Agent exists in the actor's management scope.
 /// A missing owner denotes a previously authorized global view.
-pub(crate) async fn has_configured_agents(
+pub async fn has_configured_agents(
     db: &mut PgConnection,
     owner: Option<i32>,
 ) -> Result<bool, sqlx::Error> {

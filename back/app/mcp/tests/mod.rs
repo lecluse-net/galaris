@@ -204,6 +204,11 @@ async fn mcp_origin_and_capability_rejection_precede_database_lookup() {
 #[ignore = "requires disposable PostgreSQL initialized by Rust DbAdmin"]
 async fn postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope()
 -> Result<(), Box<dyn std::error::Error>> {
+    crate::subscribe_process_events();
+    Box::pin(authorized_reads_journey()).await
+}
+
+async fn authorized_reads_journey() -> Result<(), Box<dyn std::error::Error>> {
     let pool = PgPoolOptions::new()
         .max_connections(6)
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?)
@@ -612,9 +617,9 @@ async fn postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope()
         .bind(team)
         .execute(&pool)
         .await?;
-    administration::exercise(
+    Box::pin(administration::exercise(
         &pool, &client, &url, &token, agent, agents[1], manager, team, connection,
-    )
+    ))
     .await?;
     let agent_args =
         json!({"limit":501, "team_id":team, "team_name":format!(" {} ",team_name.to_lowercase())});

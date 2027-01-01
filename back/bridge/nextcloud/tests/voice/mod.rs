@@ -1,15 +1,6 @@
 use super::*;
-use crate::modules::test_media as transport;
-use futures_util::{SinkExt, StreamExt};
+
 use serde_json::{Value, json};
-use tokio::net::{TcpListener, TcpStream};
-use tokio_tungstenite::{
-    WebSocketStream, accept_hdr_async,
-    tungstenite::{
-        Message,
-        handshake::server::{Request, Response},
-    },
-};
 
 #[test]
 fn talk_signaling_rejects_downgrade_and_tracks_the_authorized_participant() {
@@ -48,19 +39,31 @@ fn talk_signaling_rejects_downgrade_and_tracks_the_authorized_participant() {
     );
 }
 
-type Mock = WebSocketStream<TcpStream>;
-
-async fn read(ws: &mut Mock) -> Value {
-    let msg = ws.next().await.unwrap().unwrap();
-    serde_json::from_slice(&msg.into_data()).unwrap()
-}
-
-async fn send(ws: &mut Mock, v: Value) {
-    ws.send(Message::Text(v.to_string().into())).await.unwrap();
-}
-
+#[cfg(galaris_server)]
 #[tokio::test]
 async fn talk_hpb_negotiates_two_real_media_legs_and_honors_hangup() {
+    use crate::modules::test_media as transport;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_tungstenite::{
+        WebSocketStream, accept_hdr_async,
+        tungstenite::{
+            Message,
+            handshake::server::{Request, Response},
+        },
+    };
+
+    type Mock = WebSocketStream<TcpStream>;
+
+    async fn read(ws: &mut Mock) -> Value {
+        let msg = ws.next().await.unwrap().unwrap();
+        serde_json::from_slice(&msg.into_data()).unwrap()
+    }
+
+    async fn send(ws: &mut Mock, v: Value) {
+        ws.send(Message::Text(v.to_string().into())).await.unwrap();
+    }
+
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     let settings = json!({"server":url,"helloAuthParams":{"2.0":{"token":"synthetic"}}});

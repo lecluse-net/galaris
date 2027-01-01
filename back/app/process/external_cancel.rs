@@ -17,17 +17,17 @@ use super::{
     metrics,
 };
 use crate::{
-    bridge::n8n,
+    app::process::capabilities::external as n8n,
     core::{
         http::{ApiError, AppState},
         user::Actor,
     },
 };
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/external_cancel/mod.rs"]
 mod tests;
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 pub(super) use tests::{mock, verify, verify_lease, verify_permit};
 
 pub(super) fn routes() -> Router<AppState> {
@@ -87,11 +87,11 @@ impl Cancellation<'_> {
             .engine_run_id
             .as_deref()
             .is_some_and(|id| !id.is_empty());
-        let dispatch = if remote && let Some(engine) = run.engine(self.state) {
+        let dispatch = if remote && let Some(engine) = run.engine(self.state).await {
             let deadline = Instant::now()
-                .checked_add(engine.timeout())
+                .checked_add(engine.timeout)
                 .ok_or_else(|| unavailable("invalid_configuration"))?;
-            if !claim_stop(&mut tx, id, engine.timeout().as_secs_f64()).await? {
+            if !claim_stop(&mut tx, id, engine.timeout.as_secs_f64()).await? {
                 return self.finish(tx, Outcome::Unchanged).await;
             }
             Some((engine, deadline))

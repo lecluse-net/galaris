@@ -74,7 +74,7 @@ fn dispatch_fixture(agent_id: i32) -> (NativeRun, InferenceRequest) {
             max_output_tokens: Some(256),
             ..Default::default()
         },
-        output: choices.output().unwrap(),
+        output: crate::app::orchestration::dispatch_output::output(&choices).unwrap(),
         purpose: "agent.dispatch".into(),
         deadline_seconds: None,
     };

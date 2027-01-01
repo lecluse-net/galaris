@@ -7,8 +7,10 @@ Les nouvelles crates Dispatch, Plugin, Documentation, Affine et Samba ne
 dépendent directement d’aucun autre module App ou Bridge.
 
 Le relevé statique des références Rust de production entre App et Bridge,
-y compris au sein de chaque couche, passe de 88 à 85 paires réciproques.
-Il reste un groupe de 42 modules reliés par des cycles directs ou indirects.
+y compris au sein de chaque couche, passe de 88 à 85 paires réciproques
+après extraction. Un nouveau relevé pendant les travaux en parallèle en
+compte 84. Il reste un groupe de 42 modules reliés par des cycles directs
+ou indirects.
 Ce relevé exclut les répertoires de tests et ne mesure pas les échanges
 dynamiques entre les gestionnaires raccordés au démarrage.
 

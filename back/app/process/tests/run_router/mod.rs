@@ -28,6 +28,7 @@ fn summaries_use_the_requested_language() {
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_process_run_detail_applies_live_scope_and_never_exposes_execution_secrets() {
+    crate::subscribe_process_events();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

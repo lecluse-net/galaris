@@ -32,7 +32,7 @@ fn content_revision(corpus: &Corpus) -> String {
     hex::encode(digest.finalize())
 }
 
-pub(crate) fn check_corpus(
+pub fn check_corpus(
     corpus: &Corpus,
     expected_revision: Option<&str>,
 ) -> Result<String, SourceError> {
@@ -191,7 +191,7 @@ where
 
 /// Accepts arguments following `documentation`. Pass no pool for `check` and
 /// `revision` so those commands are safe before application settings are read.
-pub(crate) async fn command(
+pub async fn command(
     arguments: &[String],
     pool: Option<&PgPool>,
 ) -> Result<String, Box<dyn Error + Send + Sync>> {
@@ -235,6 +235,6 @@ pub(crate) async fn command(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/readiness/mod.rs"]
 mod tests;

@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::bridge::n8n;
+use crate::app::process::capabilities::external as n8n;
 
 fn default_kind() -> &'static str {
     "galaris_file_ref"
@@ -53,8 +53,8 @@ pub(super) async fn validate(
     #[cfg(target_os = "linux")]
     {
         use crate::{
-            app::{file_share, process::external_admission::external_resources},
-            core::{params, storage},
+            app::process::{capabilities::files::VERIFY, external_admission::external_resources},
+            core::params,
         };
         if crate::app::agent::lock_active_manager(tx, agent).await?.is_none() {
             return Ok(false);
@@ -78,31 +78,10 @@ pub(super) async fn validate(
                 return Ok(false);
             }
             deadline = deadline.min(file.expires_at);
-            if value["provider_resource"] == true {
-                if file.uri.is_empty() || file_share::managed::file_id(file.uri).is_some() {
-                    return Ok(false);
-                }
-            } else if let Some(id) = file_share::managed::file_id(file.uri) {
-                ids.push(id);
-            } else {
-                return Ok(false);
-            }
+            ids.push((file.uri, value["provider_resource"] == true));
         }
-        // Each slot has a separate capability. The authoritative source
-        // checks and descriptor open are shared only within this transaction.
-        if ids.is_empty() {
-            return Ok(deadline > Utc::now());
-        }
-        let Some(root) = storage::configured_file_root() else {
-            return Ok(false);
-        };
-        let sources = match file_share::verified_manifests(tx, &root, agent, &ids).await {
-            Ok(sources) => sources,
-            Err(error) if error.status().is_client_error() => return Ok(false),
-            Err(error) => return Err(error),
-        };
-        // The authorized identity is the managed file, not its mutable display label.
-        Ok(ids.iter().all(|id| sources.contains_key(id)) && deadline > Utc::now())
+        let verified = VERIFY.emit((tx, agent, ids)).await.map_err(|_| crate::core::http::ApiError::internal())??;
+        Ok(verified && deadline > Utc::now())
     }
 }
 
@@ -125,7 +104,7 @@ pub(super) async fn describe(
     }
     #[cfg(target_os = "linux")]
     {
-        use crate::app::{file_share, process::external_admission::external_resources};
+        use crate::app::process::{capabilities::files::DESCRIBE, external_admission::external_resources};
         use crate::core::storage;
         let mut tx = state.pool.begin().await?;
         let actor =
@@ -141,17 +120,12 @@ pub(super) async fn describe(
             let Some(uri) = file["uri"].as_str().map(str::to_owned) else {
                 return Ok(false);
             };
-            let mut query = Box::pin(file_share::process_descriptor(
-                state,
-                Some(&actor),
-                job.launcher_agent_id,
-                &uri,
-            ));
+            let mut query = Box::pin(DESCRIBE.emit((state, Some(&actor), job.launcher_agent_id, uri.as_str())));
             let info = loop {
                 tokio::select! {
                     result = &mut query => match result {
-                        Ok(info) => break info,
-                        Err(_) => return Ok(false),
+                        Ok(Ok(info)) => break info,
+                        Ok(Err(_)) | Err(_) => return Ok(false),
                     },
                     _ = beat.tick() => {
                         let stamp = sqlx::query_scalar(
@@ -172,7 +146,6 @@ pub(super) async fn describe(
                 .unwrap_or_else(|| "attachment".to_owned());
             let media = info["media_type"]
                 .as_str()
-                .and_then(file_share::managed::usable_media_type)
                 .unwrap_or_else(|| external_resources::content_type(&name, ""));
             file["content_type"] = Value::String(media.to_owned());
             file["filename"] = Value::String(name);

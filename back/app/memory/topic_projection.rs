@@ -7,24 +7,28 @@ use uuid::Uuid;
 
 use super::projection::{digest, fingerprint, snapshot_revision, stage_index, strip};
 
-#[derive(sqlx::FromRow, serde::Serialize)]
-pub(crate) struct LinkedMemory {
-    id: Uuid,
-    title: String,
-    excerpt: String,
-    owner_agent_id: Option<i32>,
-    visibility: String,
-    #[serde(skip)]
-    total: i64,
+use crate::app::topic::projections::{self, LinkedMemory, MemoriesError};
+pub(crate) use crate::app::topic::projections::TopicProjection;
+
+pub(crate) fn subscribe() {
+    projections::LINKED.subscribe(|(db, topic, item, user, global, docs, limit)| {
+        Box::pin(linked_memories(db, topic, item, user, global, docs, limit))
+    }).expect("Topic memory reads already bound");
+    projections::CHANGED.subscribe(|(db, projection)| Box::pin(async move {
+        sync_topic_projection(db, projection).await.map_err(projection_error)
+    })).expect("Topic updates already bound");
+    projections::MOVED.subscribe(|(db, source, target, selected)| Box::pin(async move {
+        move_topic_links(db, source, target, selected).await.map_err(projection_error)
+    })).expect("Topic moves already bound");
+    projections::RETIRED.subscribe(|(db, topic, item, cleanup)| Box::pin(async move {
+        purge_topic_projection(db, topic, item, cleanup).await.map_err(projection_error)
+    })).expect("Topic retirement already bound");
 }
 
-pub(crate) enum MemoriesError {
-    MissingProjection,
-    Storage(sqlx::Error),
-}
-impl From<sqlx::Error> for MemoriesError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Storage(error)
+fn projection_error(error: ProjectionError) -> projections::ProjectionError {
+    match error {
+        ProjectionError::Conflict => projections::ProjectionError::Conflict,
+        ProjectionError::Storage(error) => projections::ProjectionError::Storage(error),
     }
 }
 
@@ -111,17 +115,6 @@ impl From<sqlx::Error> for ProjectionError {
     fn from(error: sqlx::Error) -> Self {
         Self::Storage(error)
     }
-}
-
-pub(crate) struct TopicProjection<'a> {
-    pub(crate) author: i32,
-    pub(crate) topic: Uuid,
-    pub(crate) current: Option<Uuid>,
-    pub(crate) title: &'a str,
-    pub(crate) html: &'a str,
-    pub(crate) search_text: &'a str,
-    pub(crate) keywords: &'a [String],
-    pub(crate) language: &'a str,
 }
 
 #[derive(sqlx::FromRow)]

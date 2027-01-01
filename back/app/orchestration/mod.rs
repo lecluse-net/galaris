@@ -1,6 +1,8 @@
 use crate::app::inference::contracts;
 use crate::modules::Module;
 
+pub(crate) mod dispatch_output;
+
 pub(crate) mod claude {
     pub(crate) use crate::bridge::claude_agent::{
         ApprovalReceipt, PendingToolSession, SessionReceipt, SteeringSignal, TextSession,

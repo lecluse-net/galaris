@@ -1,9 +1,6 @@
 //! A Work, its Process assignment and its first inference are one admission.
 use super::*;
-use crate::app::orchestration::work::{
-    LaunchError,
-    scheduled_admission::{self, ProcessDraft},
-};
+use crate::app::process::capabilities::{unavailable, work::{self, LaunchError, ProcessDraft}};
 use sqlx::{Acquire, Postgres, Transaction};
 
 pub(super) enum Outcome {
@@ -49,10 +46,8 @@ pub(super) async fn advance(
         else {
             return Ok(Outcome::Failed);
         };
-        let status = crate::app::work::scheduled_status::lock_process_activity(
-            tx, run, node.id, work, agent, requester,
-        )
-        .await?;
+        let status = work::STATUS.emit((&mut *tx, run, node.id, work, agent, requester))
+            .await.map_err(unavailable)??;
         return match status.as_deref() {
             Some("SUCCESS") => {
                 let value = &node.context["activity_result"]["output"];
@@ -63,16 +58,9 @@ pub(super) async fn advance(
                     return poll(tx, run).await;
                 };
                 let mut admission = tx.begin().await?;
-                match Box::pin(crate::app::orchestration::work::native_text::input::resume(
-                    pool,
-                    &mut admission,
-                    key,
-                    work,
-                    agent,
-                    requester,
-                    &node.context["activity_question"],
-                ))
-                .await
+                match work::RESUME.emit((
+                    &mut admission, pool, key, work, agent, requester, &node.context["activity_question"],
+                )).await.map_err(unavailable)?
                 {
                     Ok(()) => admission.commit().await?,
                     Err(error) => {
@@ -81,7 +69,7 @@ pub(super) async fn advance(
                             LaunchError::Conflict => return poll(tx, run).await,
                             LaunchError::Storage(e) => return Err(e),
                             _ => {
-                                return match scheduled_admission::stop_process(
+                                return match work::stop(
                                     tx, work, run, node.id,
                                 )
                                 .await
@@ -114,12 +102,12 @@ pub(super) async fn advance(
     };
     let mut admission = tx.begin().await?;
     let staged:Result<Uuid,LaunchError>=async{
-    let work=scheduled_admission::stage_process(&mut admission,&draft).await?;
+    let work=work::STAGE.emit((&mut admission,&draft)).await??;
     sqlx::query("UPDATE public.process_node_runs SET status='waiting',started_at=clock_timestamp(),context=jsonb_set(context,'{native_work}',to_jsonb($2::uuid)) WHERE id=$1")
      .bind(node.id).bind(work).execute(&mut *admission).await?;
     sqlx::query("INSERT INTO public.process_node_attempts(id,node_run_id,number,status,work_id,input) VALUES($1,$2,1,'accepted',$3,$4)")
      .bind(Uuid::new_v4()).bind(node.id).bind(work).bind(spec.2).execute(&mut *admission).await?;
-    scheduled_admission::start_process(pool,&mut admission,key,&draft,work).await?;
+    work::START.emit((&mut admission,pool,key,&draft,work)).await??;
     Ok(work)
  }.await;
     match staged {
@@ -141,8 +129,9 @@ pub(super) async fn advance(
             match error {
                 LaunchError::Conflict => poll(tx, run).await,
                 LaunchError::Storage(e) => Err(e),
-                rejected => {
-                    tracing::warn!(reason = ?rejected, "Process activity admission rejected");
+                LaunchError::NotFound => Ok(Outcome::Failed),
+                LaunchError::Rejected(reason) => {
+                    tracing::warn!(%reason, "Process activity admission rejected");
                     Ok(Outcome::Failed)
                 }
             }

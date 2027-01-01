@@ -274,7 +274,7 @@ pub(super) async fn exercise(
     let agent = i32::try_from(managed["agent_id"].as_i64().unwrap()).unwrap();
     let managed_id = i32::try_from(managed["id"].as_i64().unwrap()).unwrap();
     let reply_scope = async |ambiguous| {
-        use crate::app::services::native_capabilities::mail::{Change, Read};
+        use crate::app::messenger::mail_tools::{Change, Read};
         let mut tx = pool.begin().await.unwrap();
         let (send, read) = Read::Change(Change::Reply)
             .admit_with_origin(&mut tx, agent)
@@ -498,7 +498,7 @@ pub(super) async fn exercise(
     let ready = Arc::new(tokio::sync::Notify::new());
     let (_router, _io) = websocket::attach_with_wakeups(
         axum::Router::new(), state.clone(), "https://example.invalid",
-        &crate::app::realtime::POLICIES,
+        &crate::WEBSOCKET_POLICIES,
         vec![signals::wakeup(), Wakeup::Notice("test.ready", ready.clone())],
     );
     timeout(Duration::from_secs(5), ready.notified()).await.unwrap();

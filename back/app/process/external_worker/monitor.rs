@@ -9,7 +9,7 @@ use uuid::Uuid;
 use super::SCOPE;
 use crate::{
     app::process::{external_callback as callback, external_refresh as refresh, metrics},
-    bridge::n8n,
+    app::process::capabilities::external as n8n,
     core::{
         http::{ApiError, AppState},
         params,
@@ -186,6 +186,6 @@ pub(super) async fn serve(state: &AppState) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "../tests/external_worker/monitor/mod.rs"]
 pub(in crate::app::process) mod tests;

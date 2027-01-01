@@ -297,3 +297,5 @@ async fn resource_tasks(
     }
     read::matching(db, &caller, query, offset, limit).await
 }
+
+pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");

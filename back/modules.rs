@@ -50,6 +50,49 @@ impl Module {
 pub(crate) const CONSOLE_PAYLOAD: &dyn app::console::ReleasePayload = &app::code_server::Payload;
 pub(crate) const CONSOLE_SESSIONS: &dyn app::console::ReleaseSessions = &app::code::EditorSessions;
 
+pub(crate) fn configured_tools(
+    code: &str, calendar: bool, mail: bool,
+) -> impl Iterator<Item = &'static app::tools::Tool> {
+    app::services::native_capabilities::for_configuration(code, calendar)
+        .chain(app::messenger::mail_tools::configuration(mail))
+}
+
+pub(crate) static TOOL_SOURCES: app::tools::Sources = app::tools::Sources {
+    settings: |db, agent| Box::pin(app::connection::capabilities::agent_tool_settings(db, agent)),
+    declarations: |code| app::services::native_capabilities::for_configuration(code, false).collect(),
+    active_shared_codes: |db, agent, documentation| {
+        Box::pin(app::skill::runtime::active_shared_codes(db, agent, documentation))
+    },
+    skills: |db, agent| Box::pin(app::skill::runtime::catalogue(db, agent, true, None)),
+};
+
+pub(crate) const TOOL_INVENTORIES: &[&str] = &[
+    app::agent::TOOL_INVENTORY,
+    app::browser::TOOL_INVENTORY,
+    app::calendar::TOOL_INVENTORY,
+    app::chat::TOOL_INVENTORY,
+    app::connection::TOOL_INVENTORY,
+    app::console::TOOL_INVENTORY,
+    app::contact::TOOL_INVENTORY,
+    app::document::TOOL_INVENTORY,
+    app::documentation::TOOL_INVENTORY,
+    app::file_share::TOOL_INVENTORY,
+    app::goal::TOOL_INVENTORY,
+    app::image::TOOL_INVENTORY,
+    app::incident::TOOL_INVENTORY,
+    app::inference::TOOL_INVENTORY,
+    app::lab::TOOL_INVENTORY,
+    app::memory::TOOL_INVENTORY,
+    app::messenger::TOOL_INVENTORY,
+    app::multimedia::TOOL_INVENTORY,
+    app::process::TOOL_INVENTORY,
+    app::project::TOOL_INVENTORY,
+    app::rest::TOOL_INVENTORY,
+    app::skill::TOOL_INVENTORY,
+    app::topic::TOOL_INVENTORY,
+    app::work::TOOL_INVENTORY,
+];
+
 /// Bind model management adapters at composition time.
 pub(crate) const MANAGED_LLM_PROVIDERS: &[&app::llm::provider_catalog::ManagedProvider] =
     &[&bridge::ollama::PROVIDER];
@@ -364,15 +407,39 @@ pub const ACTIVE: &[Module] = &[
         reconcilers: core::storage::RECONCILERS,
         ..Module::new("core.storage")
     },
-    app::incident::MODULE,
-    app::services::MODULE,
-    app::plugin::MODULE,
-    app::documentation::MODULE,
     Module {
-        reconcilers: &[&crate::installation_assistant::RECONCILER],
-        ..app::agent::MODULE
+        name: "app.incident",
+        models: app::incident::MODELS,
+        privileges: app::incident::PRIVILEGES,
+        ..Module::new("app.incident")
     },
-    app::share::MODULE,
+    app::services::MODULE,
+    Module {
+        name: "app.plugin",
+        models: app::plugin::MODELS,
+        privileges: app::plugin::PRIVILEGES,
+        ..Module::new("app.plugin")
+    },
+    Module {
+        name: "app.documentation",
+        models: app::documentation::MODELS,
+        ..Module::new("app.documentation")
+    },
+    Module {
+        name: "app.agent",
+        reconcilers: &[&crate::installation_assistant::RECONCILER],
+        models: app::agent::MODELS,
+        privileges: app::agent::PRIVILEGES,
+        actions: app::agent::ACTIONS,
+        ..Module::new("app.agent")
+    },
+    Module {
+        name: "app.share",
+        models: app::share::MODELS,
+        objects: app::share::OBJECTS,
+        reconcilers: app::share::RECONCILERS,
+        ..Module::new("app.share")
+    },
     app::orchestration::MODULE,
     app::inference::MODULE,
     app::harnesses::MODULE,
@@ -388,7 +455,11 @@ pub const ACTIVE: &[Module] = &[
     app::work::MODULE,
     app::goal::MODULE,
     app::project::MODULE,
-    app::dashboard::MODULE,
+    Module {
+        name: "app.dashboard",
+        privileges: app::dashboard::PRIVILEGES,
+        ..Module::new("app.dashboard")
+    },
     app::lab::MODULE,
     app::messenger::MODULE,
     app::chat::MODULE,
@@ -407,18 +478,24 @@ pub const ACTIVE: &[Module] = &[
     app::console::MODULE,
     app::code::MODULE,
     app::code_server::MODULE,
-    app::process::MODULE,
+    Module {
+        name: "app.process",
+        models: app::process::MODELS,
+        privileges: app::process::PRIVILEGES,
+        actions: &[&app::process::TRANSFER],
+        ..Module::new("app.process")
+    },
     app::multimedia::MODULE,
     app::mcp::MODULE,
-    bridge::n8n::MODULE,
+    Module::new(bridge::n8n::MODULE_NAME),
     bridge::vscode::MODULE,
     bridge::mail::MODULE,
     bridge::calendar::MODULE,
     bridge::one_bot::MODULE,
     bridge::matrix::MODULE,
     #[cfg(room_polling)]
-    bridge::room_polling::MODULE,
-    bridge::samba::MODULE,
+    Module::new(bridge::room_polling::MODULE_NAME),
+    Module::new(bridge::samba::MODULE_NAME),
     bridge::telegram::MODULE,
     bridge::whatsapp::MODULE,
     bridge::openrouter::MODULE,

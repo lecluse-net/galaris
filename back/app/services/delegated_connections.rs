@@ -31,18 +31,7 @@ pub(crate) async fn authorize(
     })
 }
 
-pub(crate) fn schema() -> Value {
-    json!({
-        "type":"object", "additionalProperties":false,
-        "properties":{
-            "service_code":{"type":["string","null"]},
-            "agent_id":{"type":["integer","null"],"minimum":1},
-            "active":{"type":["boolean","null"]},
-            "offset":{"type":"integer","minimum":0,"default":0},
-            "limit":{"type":"integer","minimum":1,"default":DEFAULT_LIMIT},
-        },
-    })
-}
+pub(crate) use catalogue::list_schema as schema;
 
 #[derive(Deserialize)]
 #[serde(default)]

@@ -25,16 +25,13 @@ const EDIT: &[&str] = &["SKILL_EDIT"];
 const MANAGE_ALL: &[&str] = &["AGENT_MANAGE_ALL"];
 
 mod generation;
-pub(crate) use generation::service_skill_target;
+pub(crate) use generation::{service_skill_target, skill_code};
 mod ownership;
 mod personal;
 mod policy;
 
 pub(crate) fn routes() -> Router<AppState> {
-    with_library(Library::default()).route(
-        "/api/services/{id}/generate-skill",
-        axum::routing::post(generation::request),
-    )
+    with_library(Library::default())
 }
 
 fn with_library(library: Library) -> Router<AppState> {

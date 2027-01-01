@@ -7,7 +7,24 @@ RUN mkdir -p "$TMPDIR" \
     && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock cargo-progress.sh ./
 COPY --parents */*/Cargo.toml ./
-RUN bash cargo-progress.sh fetch --locked
+# Cargo resolves even optional path dependencies before build.rs runs.
+# In a distribution without a discovered adapter, omit only that local
+# package and its root edge. Keep every registry version and checksum locked.
+RUN <<'SH'
+set -eu
+while read -r package path; do
+    if [ ! -f "$path/Cargo.toml" ]; then
+        sed -i "/^$package = /d" Cargo.toml
+        awk -v package="$package" 'BEGIN { RS=""; ORS="\n\n" }
+            $2 != "name" || $4 != "\"" package "\"" { print }
+        ' Cargo.lock | sed "/^ \"$package\",$/d" > Cargo.lock.installed
+        mv Cargo.lock.installed Cargo.lock
+    fi
+done <<EOF
+$(awk -F '"' '/^galaris-bridge-[a-z0-9_-]+ = .* # discovered$/ { split($1, fields, " "); print fields[1], $2 }' Cargo.toml)
+EOF
+bash cargo-progress.sh fetch --locked
+SH
 
 FROM rust-dependencies AS builder
 COPY cargo-jobs.sh cargo-sources.sh ./

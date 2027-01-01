@@ -92,24 +92,32 @@ pub(crate) async fn chat_identity(
 
 pub(crate) type ReferenceCounts = BTreeMap<&'static str, u64>;
 
-/// Local references follow both merging and forgetting. Historical Calendar
-/// references are updated separately, without rewriting encrypted iCalendar.
+type Effect = for<'a> fn(
+    &'a mut PgConnection, Uuid, Option<Uuid>, &'a mut ReferenceCounts,
+) -> crate::core::events::Reply<'a, Result<(), sqlx::Error>>;
+
+pub(crate) const REFERENCES_CHANGED: &str = "contact.references_changed";
+static CHANGES: std::sync::LazyLock<crate::core::events::Events<std::cell::RefCell<Vec<Effect>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+pub(crate) fn on_replacement(effect: Effect) {
+    let _ = CHANGES.on(REFERENCES_CHANGED, move |effects| effects.borrow_mut().push(effect));
+}
+
+/// Run ordered reactions in the merge or forget transaction. A failure must
+/// roll back all earlier reference changes and the contact mutation together.
 pub(super) async fn replace_links(
     db: &mut PgConnection,
     from: Uuid,
     to: Option<Uuid>,
 ) -> Result<ReferenceCounts, sqlx::Error> {
-    use crate::app::{calendar, conversation, messenger, work};
+    #[cfg(test)]
+    crate::bind_domain_adapters();
+    let effects = std::cell::RefCell::new(Vec::new());
+    CHANGES.emit(REFERENCES_CHANGED, &effects);
     let mut result = BTreeMap::new();
-    result.insert("messages", messenger::replace_contact_reference(db, from, to).await?);
-    result.insert("conversation_rounds", conversation::replace_contact_reference(db, from, to).await?);
-    result.insert("tasks", work::replace_contact_reference(db, from, to).await?);
-    let (events, revisions) = calendar::replace_contact_reference(db, from, to).await?;
-    if events != 0 {
-        result.insert("calendar_events", events);
-    }
-    if revisions != 0 {
-        result.insert("calendar_event_revisions", revisions);
+    for apply in effects.into_inner() {
+        apply(db, from, to, &mut result).await?;
     }
     Ok(result)
 }

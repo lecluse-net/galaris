@@ -5,7 +5,7 @@ use crate::{
     app::{
         connection::runtime,
         inference::contracts::InferenceError,
-        services::native_capabilities::mail::{Change, Permit, Read},
+        messenger::mail_tools::{Change, Permit, Read},
     },
     core::crypto::Encryption,
 };
@@ -269,7 +269,7 @@ impl Plan {
             .map(|_| &protocol["settings"])
             .unwrap_or(&params);
         let shared_body = if selected.shared && operation == Read::Get {
-            if !crate::app::services::native_capabilities::mail::processing(tx, selected)
+            if !crate::app::messenger::mail_tools::processing(tx, selected)
                 .await?
                 .allows(false)
             {

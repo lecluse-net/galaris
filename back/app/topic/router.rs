@@ -9,9 +9,9 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{catalogue, content, edit, read};
+use super::projections::{LinkedMemory, MemoriesError, linked_memories};
 use crate::app::{
     document::list_topic_resources,
-    memory::topic_projection::{LinkedMemory, MemoriesError, linked_memories},
 };
 use crate::core::{
     authorize,

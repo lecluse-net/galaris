@@ -7,7 +7,7 @@ pub(super) async fn snapshot(
     tx: &mut Tx<'_>,
     level: &str,
     args: &Value,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     if level != "all" {
         return Err(DENIED);
     }
@@ -33,7 +33,7 @@ pub(super) async fn apply(
     operator: i32,
     args: &Value,
     before: &Value,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     let run = run_id(&args["run_id"])?;
     let launcher = integer(&before["launcher"])?;
     if before["engine"] == "galaris" {
@@ -48,7 +48,7 @@ pub(super) async fn apply(
                 Some(operator),
             )
             .await
-            .map_err(|_| InferenceError::Storage)?;
+            .map_err(|_| CapabilityError::Storage)?;
         }
         #[cfg(not(target_os = "linux"))]
         return Err(DENIED);

@@ -13,7 +13,7 @@ async fn resolve(
     args: &Value,
     operation: Uuid,
     encryption: Option<&Encryption>,
-) -> Result<(Value, Value), InferenceError> {
+) -> Result<(Value, Value), CapabilityError> {
     let id = run_id(&args["run_id"])?;
     let admin = op == Change::AdminRetry;
     let (definition,launcher,workflow,status,input,frozen):(i32,i32,String,String,Value,Value)=sqlx::query_as(
@@ -81,7 +81,7 @@ pub(super) async fn snapshot(
     args: &Value,
     operation: Uuid,
     encryption: Option<&Encryption>,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     Ok(resolve(tx, agent, level, op, args, operation, encryption)
         .await?
         .1)
@@ -95,7 +95,7 @@ pub(super) async fn apply(
     work: Option<Uuid>,
     operation: Uuid,
     encryption: Option<&Encryption>,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     let (launch, current) = resolve(
         tx,
         integer(&before["agent"])?,

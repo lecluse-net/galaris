@@ -1,7 +1,7 @@
 //! Mechanism metadata follows the public Lab contracts (including rubric and example)
 //! exported from the ten registered evaluators. Model choices are read live.
 use super::catalogue::{self, REGISTRY};
-use crate::app::{inference::contracts::InferenceError, services::native_capabilities::LabRead};
+use crate::app::{inference::contracts::InferenceError, lab::tools::LabRead};
 use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Transaction};
 

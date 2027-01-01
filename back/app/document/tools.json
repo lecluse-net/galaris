@@ -1,0 +1,318 @@
+[
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id"
+      ]
+    },
+    "effect": null,
+    "service": "document",
+    "name": "document_analysis_cancel",
+    "description": "Cancel a document analysis in your delegated Document scope. Completed batches are retained and pending inference is stopped.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id"
+      ]
+    },
+    "effect": null,
+    "service": "document",
+    "name": "document_analysis_get",
+    "description": "Read a document analysis in your delegated Document scope after rechecking source access and version.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "idempotency_key": {
+          "type": "string"
+        },
+        "max_calls": {
+          "type": "integer"
+        },
+        "model_slot": {
+          "type": "string"
+        },
+        "question": {
+          "type": "string"
+        },
+        "revision": {},
+        "uri": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "uri",
+        "question"
+      ]
+    },
+    "effect": null,
+    "service": "document",
+    "name": "document_analyze",
+    "description": "Analyze an authorized document URI in resumable bounded batches, including large reports. Returns an analysis identifier; use document_analysis_get for coverage and results. model_slot document uses the profile's document reader, text uses its standard text model. Interrupted billable batches are never automatically replayed. For an exact document:// URI, set revision to analyze a saved historical version.",
+    "default": "ask",
+    "conversation": false,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "chart_type": {
+          "type": "string",
+          "enum": [
+            "bar",
+            "line",
+            "pie"
+          ]
+        },
+        "rows": {
+          "type": "array"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "chart_type",
+        "rows"
+      ]
+    },
+    "effect": null,
+    "service": "document",
+    "name": "document_chart",
+    "description": "Use this for charts in Text documents and mind map nodes. Pass chart_type (bar, line or pie), an optional title, and 1–20 rows with a label and numeric value. The returned html is a native editable chart rendered by Galaris with ECharts. Insert it verbatim via the existing document or mind map writing tool. This call does not save anything.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "after_revision": {
+          "type": "integer"
+        },
+        "before_revision": {
+          "type": "integer"
+        },
+        "document_id": {
+          "type": "string"
+        },
+        "region": {}
+      },
+      "required": [
+        "document_id",
+        "before_revision",
+        "after_revision"
+      ]
+    },
+    "effect": {
+      "schema_version": "galaris.effect/v1",
+      "capability": "file.read",
+      "kind": "read",
+      "target_arguments": [
+        "document_id"
+      ],
+      "target_prefix": "",
+      "reversible": false,
+      "visibility": "unknown",
+      "idempotence": "read_only",
+      "receipt": "resource",
+      "ordinary_creation_schemes": [],
+      "ordinary_creation_prefixes": [],
+      "creation_parent_patterns": [],
+      "domain_assigned_selection": false
+    },
+    "service": "document",
+    "name": "document_revision_compare",
+    "description": "Compare two saved document revisions. Supported drawing formats report pixel changes, optionally restricted to a rectangle in source pixels. A content_hash comparison only reports that bytes differ.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "document_id": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "document_id"
+      ]
+    },
+    "effect": {
+      "schema_version": "galaris.effect/v1",
+      "capability": "file.read",
+      "kind": "read",
+      "target_arguments": [
+        "document_id"
+      ],
+      "target_prefix": "",
+      "reversible": false,
+      "visibility": "unknown",
+      "idempotence": "read_only",
+      "receipt": "resource",
+      "ordinary_creation_schemes": [],
+      "ordinary_creation_prefixes": [],
+      "creation_parent_patterns": [],
+      "domain_assigned_selection": false
+    },
+    "service": "document",
+    "name": "document_revision_list",
+    "description": "List saved document content versions, newest first. Use their exact revision numbers with file_read or document_revision_compare.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "access": {},
+        "agent_id": {},
+        "document_id": {
+          "type": "string"
+        },
+        "expected_lock_version": {},
+        "recipient": {
+          "description": "Explicitly select the human requester of your current root work item. Combine with no recipient ID."
+        },
+        "team_id": {},
+        "user_id": {}
+      },
+      "required": [
+        "document_id"
+      ]
+    },
+    "effect": null,
+    "service": "document",
+    "name": "document_share",
+    "description": "Share a Document you own or can edit within your delegated Document scope. For delivery to the human requester of your current root work item, pass recipient=\"requester\" and access=\"read\". For other recipients, pass exactly one agent_id, user_id or team_id returned by document_sharing. Get expected_lock_version from document_sharing. Access defaults to read for the requester shortcut and edit for explicit IDs. Access \"none\" removes only the selected direct grant. Confirm the grant in the result before transmitting the URI.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "document_id": {
+          "type": "string"
+        },
+        "kind": {},
+        "limit": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "search": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_id"
+      ]
+    },
+    "effect": null,
+    "service": "document",
+    "name": "document_sharing",
+    "description": "Inspect a Document's grants, recipient options and lock_version. Requires ownership or write access and a delegated Document scope. Pass its document:// URI or UUID. Use the returned recipient IDs and lock_version with document_share. Paginate options with offset/limit (50 by default, maximum 500).",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": false,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "document": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "document"
+      ]
+    },
+    "effect": null,
+    "service": "document",
+    "name": "document_show",
+    "description": "Present a relevant existing document in the current internal Chat's document pane. Pass its document:// URI, UUID or Galaris document URL as document. Requires document read access; does not change sharing or content. Returns a display request receipt, not proof that the human viewed the document.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": "_can_show_document"
+  }
+]

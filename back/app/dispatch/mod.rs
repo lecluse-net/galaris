@@ -1,23 +1,18 @@
 //! Model-independent dispatch and plan validation.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
-use super::inference::{
-    contracts::{InferenceError, Output},
-    structured_output::{StructuredMode, StructuredOutputSpec},
-};
-
-pub(crate) mod plan;
+pub mod plan;
 
 const AI_EXCHANGE_MAX_DEPTH: usize = 5;
 const AI_EXCHANGE_GAP_SECONDS: i64 = 600;
 const AI_BURST_WINDOW_SECONDS: i64 = 60;
-pub(crate) const AI_BURST_MAX: usize = 20;
+pub const AI_BURST_MAX: usize = 20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Effort {
+pub enum Effort {
     #[default]
     Standard,
     High,
@@ -25,7 +20,7 @@ pub(crate) enum Effort {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
-pub(crate) enum Route {
+pub enum Route {
     Exec,
     Plan,
     End,
@@ -33,7 +28,7 @@ pub(crate) enum Route {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Organization {
+pub enum Organization {
     #[default]
     Direct,
     Tracked,
@@ -42,7 +37,7 @@ pub(crate) enum Organization {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Language {
+pub enum Language {
     #[default]
     En,
     Fr,
@@ -60,7 +55,7 @@ impl Language {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct DispatchChoice {
+pub struct DispatchChoice {
     pub route: Route,
     pub effort: Effort,
 }
@@ -83,7 +78,7 @@ impl DispatchChoice {
         effort: Effort::Standard,
     };
 
-    pub(crate) fn work_code(self) -> Option<&'static str> {
+    pub fn work_code(self) -> Option<&'static str> {
         match (self.route, self.effort) {
             (Route::Exec, Effort::Standard) => Some("EXEC:standard"),
             (Route::Exec, Effort::High) => Some("EXEC:high"),
@@ -92,7 +87,7 @@ impl DispatchChoice {
         }
     }
 
-    pub(crate) fn work_projection(self, model: bool) -> Option<Value> {
+    pub fn work_projection(self, model: bool) -> Option<Value> {
         self.work_code()?;
         Some(serde_json::json!({
             "route": if self.route == Route::Plan { "plan" } else { "exec" },
@@ -102,37 +97,11 @@ impl DispatchChoice {
     }
 }
 
-/// Project the validated choice of the existing dispatcher inference. The
-/// Work owner still verifies its lease, model targets and handoff separately.
-#[cfg(test)]
-pub(crate) fn work_model_route(frozen: &Value, output: &Value) -> Option<Value> {
-    if frozen["purpose"] != "agent.dispatch" {
-        return None;
-    }
-    let choices: Vec<DispatchChoice> =
-        serde_json::from_value(frozen["work_dispatch_choices"].clone()).ok()?;
-    let selected = match frozen["output"]["kind"].as_str()? {
-        "decision" => {
-            let questions = serde_json::from_value(frozen["output"]["questions"].clone()).ok()?;
-            let result: super::inference::decision::DecisionResult =
-                serde_json::from_value(output.clone()).ok()?;
-            result.validate(&questions).ok()?;
-            let code = result.answers.get("dispatch")?.choice.as_str();
-            *choices.iter().find(|choice| choice.work_code() == Some(code))?
-        }
-        "registered" if frozen["output"]["spec"]["contract"] == "galaris.dispatcher.active/v5" => {
-            serde_json::from_value(output.clone()).ok()?
-        }
-        _ => return None,
-    };
-    if !choices.contains(&selected) {
-        return None;
-    }
-    selected.work_projection(true)
-}
+#[cfg(all(test, galaris_server))]
+include!("tests/work_model_route.rs");
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct DispatchDecision {
+pub struct DispatchDecision {
     #[serde(flatten)]
     pub choice: DispatchChoice,
     #[serde(default)]
@@ -156,7 +125,7 @@ impl DispatchDecision {
 
 /// Inputs for routing a request, independent of the installed driver catalogue.
 #[derive(Clone, Copy)]
-pub(crate) struct RoutingCapabilities {
+pub struct RoutingCapabilities {
     pub use_planner: bool,
     pub supports_high_effort: bool,
     pub uses_llm_calls: bool,
@@ -174,7 +143,7 @@ fn driver_choices(policy: RoutingCapabilities) -> Vec<DispatchChoice> {
 }
 
 #[derive(Default)]
-pub(crate) struct WorkConstraints<'a> {
+pub struct WorkConstraints<'a> {
     pub forced_route: Option<&'a str>,
     pub forced_effort: Option<&'a str>,
     /// A planner or delegation child already has an assigned executor effort.
@@ -185,7 +154,7 @@ pub(crate) struct WorkConstraints<'a> {
 }
 
 #[derive(Default)]
-pub(crate) struct ConversationConstraints<'a> {
+pub struct ConversationConstraints<'a> {
     pub sender_is_ai: bool,
     pub peer_stop: Option<DispatchReason>,
     pub ai_gate_enabled: bool,
@@ -195,7 +164,7 @@ pub(crate) struct ConversationConstraints<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DispatchReason {
+pub enum DispatchReason {
     OnlyPermittedChoice,
     HumanSender,
     ExchangeDepthCap,
@@ -205,7 +174,7 @@ pub(crate) enum DispatchReason {
 }
 
 #[derive(Debug)]
-pub(crate) enum DispatchSelection {
+pub enum DispatchSelection {
     Deterministic {
         decision: DispatchDecision,
         reason: DispatchReason,
@@ -217,7 +186,7 @@ pub(crate) enum DispatchSelection {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DispatchError {
+pub enum DispatchError {
     InvalidForcedRoute,
     InvalidForcedEffort,
     IncompatibleConstraints,
@@ -237,7 +206,7 @@ impl std::fmt::Display for DispatchError {
 
 impl std::error::Error for DispatchError {}
 
-pub(crate) fn work_dispatch(
+pub fn work_dispatch(
     driver: impl Into<RoutingCapabilities>,
     constraints: WorkConstraints<'_>,
 ) -> Result<DispatchSelection, DispatchError> {
@@ -282,7 +251,7 @@ pub(crate) fn work_dispatch(
 
 /// Several consecutive messages from one peer are a single turn. Stop a
 /// reply loop only when this recipient has actually participated in it.
-pub(crate) fn peer_stop(
+pub fn peer_stop(
     recipient: i32,
     history: &[(Option<i32>, i64)],
 ) -> Option<DispatchReason> {
@@ -312,7 +281,7 @@ pub(crate) fn peer_stop(
     None
 }
 
-pub(crate) fn conversation_dispatch(constraints: ConversationConstraints<'_>) -> DispatchSelection {
+pub fn conversation_dispatch(constraints: ConversationConstraints<'_>) -> DispatchSelection {
     let language = Language::from_hint(constraints.language);
     if !constraints.sender_is_ai {
         return fixed(
@@ -362,13 +331,13 @@ fn fixed(
 }
 
 #[derive(Clone, Copy, Debug)]
-enum DispatchMode {
+pub enum DispatchMode {
     Work,
     PeerConversation,
 }
 
 #[derive(Debug)]
-pub(crate) struct DispatchChoices {
+pub struct DispatchChoices {
     mode: DispatchMode,
     choices: Vec<DispatchChoice>,
     language: Language,
@@ -398,16 +367,8 @@ impl DispatchChoices {
         &self.choices
     }
 
-    pub fn output(&self) -> Result<Output, InferenceError> {
-        let (contract, mode) = match self.mode {
-            DispatchMode::Work => ("galaris.dispatcher.active/v5", StructuredMode::Tool),
-            DispatchMode::PeerConversation => (
-                "galaris.dispatcher.conversation/v2",
-                StructuredMode::Prompted,
-            ),
-        };
-        let spec = StructuredOutputSpec::specification(contract, mode, Map::new())?;
-        Ok(Output::Registered { spec })
+    pub fn mode(&self) -> DispatchMode {
+        self.mode
     }
 
     /// Called only on provider failure or malformed output. An unavailable
@@ -535,7 +496,7 @@ impl HumanDirectives {
 /// A human can constrain either dimension in the objective. The form takes
 /// precedence independently per field. Save these choices only at launch so
 /// editing the text of an unstarted draft cannot leave stale constraints.
-pub(crate) fn human_work_controls<'a>(
+pub fn human_work_controls<'a>(
     policy: impl Into<RoutingCapabilities>,
     text: &str,
     route: Option<&'a str>,
@@ -558,7 +519,7 @@ pub(crate) fn human_work_controls<'a>(
 
 /// Return original byte offsets so command extraction and routing agree even
 /// when the message contains quoted examples or Markdown code.
-pub(crate) fn directives(text: &str) -> impl Iterator<Item = (usize, &str)> {
+pub fn directives(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let word = |character: char| character.is_alphanumeric() || character == '_';
     let mut closing = None;
     let mut code: Option<(char, usize)> = None;
@@ -636,7 +597,7 @@ pub(crate) fn directives(text: &str) -> impl Iterator<Item = (usize, &str)> {
 }
 
 /// Only inspect the human message, never a prepared objective or model context.
-pub(crate) fn requested_route(text: &str) -> Option<&'static str> {
+pub fn requested_route(text: &str) -> Option<&'static str> {
     let DispatchSelection::Deterministic {
         work_route_directive,
         ..

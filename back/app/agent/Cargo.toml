@@ -1,0 +1,43 @@
+[package]
+name = "galaris-app-agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+galaris-core-authorize = { path = "../../core/authorize" }
+galaris-core-buffers = { path = "../../core/buffers" }
+dbadmin = { path = "../../core/dbadmin" }
+galaris-core-events = { path = "../../core/events" }
+galaris-core-http = { path = "../../core/http" }
+galaris-core-params = { path = "../../core/params" }
+galaris-core-store = { path = "../../core/store" }
+galaris-core-user = { path = "../../core/user" }
+async-trait.workspace = true
+axum.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+gif.workspace = true
+hex.workspace = true
+image.workspace = true
+regex.workspace = true
+scraper.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+galaris-core-database = { path = "../../core/database" }
+galaris-core-settings = { path = "../../core/settings" }
+galaris-core-tls = { path = "../../core/tls" }
+reqwest = { workspace = true, features = ["json", "query"] }
+tokio-util.workspace = true

@@ -31,7 +31,7 @@ static PROFILES: LazyLock<String> =
 const MANAGE_ALL: &[&str] = &["AGENT_MANAGE_ALL"];
 const TEAM_ACCESS: &[&str] = &["TEAM_ACCESS"];
 
-pub(crate) fn routes() -> Router<AppState> {
+pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/agents", get(list))
         .route("/api/agents/selection", get(selection))
@@ -260,7 +260,7 @@ async fn avatar(
 
 /// Read only after authorizing this Agent in the same snapshot. The caller
 /// owns the cache policy and may require a stricter role than Agent reads.
-pub(crate) async fn avatar_content(
+pub async fn avatar_content(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<(&'static str,Vec<u8>)>, sqlx::Error> {

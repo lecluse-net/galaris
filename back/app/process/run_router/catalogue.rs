@@ -2,11 +2,11 @@
 //! administration grant and, for personal scope, native Process sharing.
 use super::super::run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
 use super::*;
-use crate::{app::inference::contracts::InferenceError, core::params};
+use crate::{app::process::capabilities::CapabilityError, core::params};
 use serde_json::json;
-const DENIED: InferenceError = InferenceError::Forbidden;
-fn storage(_: sqlx::Error) -> InferenceError {
-    InferenceError::Storage
+const DENIED: CapabilityError = CapabilityError::Forbidden;
+fn storage(_: sqlx::Error) -> CapabilityError {
+    CapabilityError::Storage
 }
 
 pub(in crate::app::process) async fn query(
@@ -17,7 +17,7 @@ pub(in crate::app::process) async fn query(
     target: Option<i32>,
     id: Option<Uuid>,
     args: &Value,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     if let Some(target) = target
         && ids.as_ref().is_some_and(|group| !group.contains(&target))
     {
@@ -25,7 +25,7 @@ pub(in crate::app::process) async fn query(
     }
     let limit = args["limit"].as_i64().unwrap_or(50);
     if limit < 1 {
-        return Err(InferenceError::InvalidRequest("Invalid Process limit"));
+        return Err(CapabilityError::InvalidRequest("Invalid Process limit"));
     }
     let sql=format!("{PRINCIPALS} SELECT {RUN_FIELDS} FROM public.process_runs r
           LEFT JOIN public.process_definitions d ON d.id=r.process_id {SHARE_CONFIG} {LAUNCHER}
@@ -73,7 +73,7 @@ pub(in crate::app::process) async fn query(
             .map_err(storage)?;
         let threshold = params::normalized_runtime_value(PARAM, value.as_deref())
             .and_then(|v| v.parse::<i64>().ok())
-            .ok_or(InferenceError::Storage)?;
+            .ok_or(CapabilityError::Storage)?;
         run.fresh &=
             (Utc::now() - run.updated_at.unwrap_or(run.created_at)).num_seconds() < threshold;
     }

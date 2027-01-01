@@ -6,14 +6,14 @@ use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 
 #[derive(FromRow)]
-pub(crate) struct Status {
-    pub(crate) id: Uuid,
-    pub(crate) engine: String,
+pub struct Status {
+    pub id: Uuid,
+    pub engine: String,
     state: String,
 }
 
 impl Status {
-    pub(crate) fn execution_state(&self) -> &'static str {
+    pub fn execution_state(&self) -> &'static str {
         match self.state.as_str() {
             "success" => "done",
             "cancelled" => "cancelled",
@@ -27,7 +27,7 @@ impl Status {
     }
 }
 
-pub(crate) async fn inspect(
+pub async fn inspect(
     db: &mut PgConnection,
     agent: i32,
     ids: &[Uuid],

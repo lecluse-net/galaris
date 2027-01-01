@@ -1,6 +1,6 @@
 //! A search receipt names a message but grants no access to its body.
 use super::*;
-use crate::app::services::native_capabilities::mail::{Account, processing};
+use crate::app::messenger::mail_tools::{Account, processing};
 use sqlx::FromRow;
 use uuid::Uuid;
 

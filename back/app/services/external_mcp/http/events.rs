@@ -100,13 +100,14 @@ impl Events {
         }
     }
 
-    pub(super) async fn receive(&mut self, id: u64) -> Option<Value> {
+    pub(super) async fn receive(&mut self, id: u64, pool: &sqlx::PgPool, service: Option<i32>) -> Option<Value> {
         loop {
             let (kind, data) = self.next().await?;
             if kind != "message" {
                 return None;
             }
             let frame: Value = serde_json::from_str(&data).ok()?;
+            observe_notification(pool, service, &frame);
             if frame.get("id").is_none()
                 && frame["method"]
                     .as_str()

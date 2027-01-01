@@ -1,6 +1,7 @@
 //! Rebuild inherited grants after changes to Agent ownership or placements.
 //! Intent is authoritative. The caller owns the transaction and sharing lock.
 
+use super::events;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use futures_util::future::BoxFuture;
@@ -240,7 +241,7 @@ pub(crate) fn project_agent_manager_transfer(
         rebuild(db, agent, previous, Some(next)).await?;
         // A manager gained/lost live access to the agent's resources even if
         // there was no inherited policy to rebuild. No content leaves this event.
-        websocket::notify(db, "document.invalidate", None, serde_json::json!({})).await
+        websocket::notify(db, crate::app::document::events::INVALIDATED, None, serde_json::json!({})).await
     })
 }
 
@@ -259,7 +260,7 @@ pub(crate) fn project_agent_archive(
         .fetch_one(&mut *db)
         .await?;
         rebuild(db, agent, previous, None).await?;
-        websocket::notify(db, "document.invalidate", None, serde_json::json!({})).await
+        websocket::notify(db, crate::app::document::events::INVALIDATED, None, serde_json::json!({})).await
     })
 }
 
@@ -299,7 +300,7 @@ async fn rebuild(
     .await?;
     let previous_edges = inheritance(&placements, &policies, Some((agent, previous)));
     let edges = inheritance(&placements, &policies, None);
-    apply_policies(db, policies, &previous_edges, &edges, &[]).await?;
+    apply_policies(db, policies, &previous_edges, &edges, &[], None).await?;
     Ok(())
 }
 
@@ -376,7 +377,7 @@ pub(super) async fn revoke_document(
         let before = inheritance(&placements, &policies, None);
         policies.remove(&root);
         let after = inheritance(&placements, &policies, None);
-        apply_policies(db, policies, &before, &after, &[]).await?;
+        apply_policies(db, policies, &before, &after, &[], None).await?;
     }
     sqlx::query("DELETE FROM public.share_effective_access WHERE share_id=$1")
         .bind(share)
@@ -431,7 +432,7 @@ impl PlacementSnapshot {
         let policies = load_policies(db, &nodes, &[], |row| row.owner(None) == Some(user)).await?;
         let previous_edges = inheritance(&previous, &policies, None);
         let edges = inheritance(&current, &policies, None);
-        apply_policies(db, policies, &previous_edges, &edges, &[]).await
+        apply_policies(db, policies, &previous_edges, &edges, &[], None).await
     }
 }
 
@@ -746,8 +747,8 @@ pub(super) async fn transfer_documents(
     let after = load_policies(db, &nodes, &documents, included).await?;
     let edges = inheritance(&placements, &after, None);
     let shares: Vec<_> = intents.iter().map(|intent| intent.share_id).collect();
-    apply_policies(db, after, &previous_edges, &edges, &shares).await?;
-    Ok(())
+    apply_policies(db, after, &previous_edges, &edges, &shares, None).await?;
+    events::publish(db, events::OWNER_CHANGED, &documents).await
 }
 
 /// Store direct intent and project the affected personal tree in the same
@@ -784,6 +785,10 @@ async fn edit_placement_intent(
     let change = make_intent(policy)?;
     let share = policy.share_id;
     let intent_changed = change.is_some();
+    let direct_change = change.as_ref().is_some_and(|next| {
+        next.global_access != policy.own_global || next.group_access != policy.own_group
+            || grant_map(&next.grants) != grant_map(&policy.recorded_grants.0)
+    });
     if let Some(change) = change {
         save_intents(db, std::slice::from_ref(&change)).await?;
         policy.has_intent = true;
@@ -797,6 +802,7 @@ async fn edit_placement_intent(
         &edges,
         &edges,
         (!root.tag).then_some(share).as_slice(),
+        direct_change.then_some(root),
     )
     .await?;
     Ok(SharingEffect {
@@ -890,6 +896,7 @@ async fn apply_policies(
     previous_edges: &Edges,
     edges: &Edges,
     refresh_documents: &[Uuid],
+    direct_change: Option<Node>,
 ) -> Result<bool, sqlx::Error> {
     let previous_receivers: HashSet<_> = previous_edges.values().flatten().copied().collect();
     let recorded: BTreeSet<_> = policies
@@ -979,6 +986,17 @@ async fn apply_policies(
             .execute(&mut *db)
             .await?;
     }
+    // A direct grant may be masked by inheritance. Report it once even if
+    // the same edit also changes effective rights on the root and its children.
+    for (tag, name) in [(false, events::SHARING_CHANGED), (true, events::FOLDER_SHARING_CHANGED)] {
+        let mut ids: Vec<_> = changes.iter().filter(|row| row.tag == tag).map(|row| row.id).collect();
+        if let Some(root) = direct_change.filter(|node| node.tag == tag)
+            && !ids.contains(&root.id)
+        {
+            ids.push(root.id);
+        }
+        events::publish(db, name, &ids).await?;
+    }
     // Policy changes are projected by the database. Explicit repairs can also
     // target an unchanged document.
     if !refresh_documents.is_empty() {
@@ -1034,7 +1052,7 @@ pub(crate) async fn reconcile_folder_placements(
 ) -> Result<(), sqlx::Error> {
     let before = PlacementSnapshot::load(db, user).await?;
     if before.reconcile_tree(db, user, &[], folders, &HashSet::new()).await? {
-        websocket::notify(db, "document.invalidate", None, serde_json::json!({})).await?;
+        websocket::notify(db, crate::app::document::events::INVALIDATED, None, serde_json::json!({})).await?;
     }
     Ok(())
 }

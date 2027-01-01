@@ -1,0 +1,239 @@
+[
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "question": { "type": "string" },
+        "type": { "type": "string", "enum": ["text", "choice", "attachment"] },
+        "options": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["question", "type"]
+    },
+    "effect": null,
+    "service": "chat",
+    "name": "ask_question",
+    "description": "Ask the Work requester for text, a choice or an attachment and wait for their reply.",
+    "default": "enabled",
+    "conversation": false,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": false,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "option_id": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reference",
+        "option_id"
+      ]
+    },
+    "effect": null,
+    "service": "chat",
+    "name": "chat_choice_resolve",
+    "description": "Resolve one pending interaction after interpreting the user's free-form reply. Use only a reference and option_id shown in Pending interactions. Never infer consent when the user's intent is ambiguous; ask a concise clarification instead. If the user redirects the work item that requested an approval, deny the obsolete approval before amending that same Work with work_run without agent_id.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "file": {},
+        "repository": {
+          "type": "string"
+        },
+        "view": {
+          "type": "string",
+          "enum": [
+            "changes",
+            "files"
+          ]
+        }
+      },
+      "required": [
+        "repository"
+      ]
+    },
+    "effect": null,
+    "service": "chat",
+    "name": "chat_repository_show",
+    "description": "Present the actual Console Git checkout in the current Chat code pane, before editing it through SSH. Pass a console:// directory or returned galaris://code/<uuid>. Human access still requires an explicit repository grant. Does not clone, save, commit or push. Available to live WorkItems explicitly linked to internal Chat.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": "can_show_repository"
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "round_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "round_id"
+      ]
+    },
+    "effect": null,
+    "service": "chat",
+    "name": "chat_round_get",
+    "description": "Return the complete persisted dataset for one text conversation round by exact UUID: round and room state, agent identity, canonical messages, attempts, WorkItems created or amended by the round, linked Processes, complete execution result, and every correlated LLM call.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": false,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ]
+    },
+    "effect": null,
+    "service": "chat",
+    "name": "chat_screenshot",
+    "description": "Ask the current participant to share one screenshot from the Galaris desktop client that sent this Chat turn. Explain why the screenshot is needed. Desktop uses the active shared source or asks the participant to select and approve a screenshot. Returns the saved file's canonical file:// URI, name and media type. Use the URI to attach the image.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": true,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": "_available"
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {}
+    },
+    "effect": null,
+    "service": "chat",
+    "name": "voice_call_list",
+    "description": "List active voice calls for this AI agent.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [
+      "voice_calling"
+    ],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "account_email": {},
+        "room_id": {
+          "type": "string"
+        },
+        "service_code": {}
+      },
+      "required": [
+        "room_id"
+      ]
+    },
+    "effect": null,
+    "service": "chat",
+    "name": "voice_call_start",
+    "description": "Start a voice call in the current room on its exact messaging connection.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [
+      "voice_calling"
+    ],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "call_id": {
+          "type": "string"
+        },
+        "room_id": {
+          "type": "string"
+        }
+      }
+    },
+    "effect": null,
+    "service": "chat",
+    "name": "voice_call_stop",
+    "description": "End the current live audio call for real. Call this when the caller asks to hang up, end, or disconnect; do not merely say that the call ended.",
+    "default": "enabled",
+    "conversation": true,
+    "enabled": true,
+    "requires": [
+      "voice_calling"
+    ],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  },
+  {
+    "work": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "turn_id"
+      ]
+    },
+    "effect": null,
+    "service": "chat",
+    "name": "voice_turn_get",
+    "description": "Return the complete persisted dataset for one voice conversation turn by exact UUID: turn and call-session state, agent identity, transcript, accumulated objective, assistant response, complete execution result, timing, lineage, and every correlated LLM call. Audio bytes are not persisted in the conversation-turn dataset.",
+    "default": "ask",
+    "conversation": true,
+    "enabled": false,
+    "requires": [],
+    "admin": false,
+    "media": false,
+    "available_when": null
+  }
+]

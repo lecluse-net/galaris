@@ -1,7 +1,7 @@
 //! A single, already approved command targets one UID in one UIDVALIDITY epoch.
 //! Never expunge a mailbox or retry an operation whose result was lost.
 use super::*;
-use crate::app::services::native_capabilities::mail::Change;
+use crate::app::messenger::mail_tools::Change;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(in crate::bridge::mail) struct Edit {

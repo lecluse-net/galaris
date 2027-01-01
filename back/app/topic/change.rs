@@ -1,11 +1,33 @@
 use super::edit;
-use crate::app::{
-    inference::contracts::InferenceError, services::native_capabilities::TopicChange as Op,
-};
+use crate::app::inference::contracts::InferenceError;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use std::sync::LazyLock;
 use uuid::Uuid;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TopicChange { Update, Merge, Move, Split }
+
+impl TopicChange {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Update => "topic_update",
+            Self::Merge => "topic_merge",
+            Self::Move => "topic_item_move",
+            Self::Split => "topic_split",
+        }
+    }
+    pub(crate) fn description(self) -> &'static str {
+        match self {
+            Self::Update => "Replace title, description and keywords at the expected Topic revision.",
+            Self::Merge => "Move all assignments and links into another Topic and retire the source.",
+            Self::Move => "Move one exact item between Topics after checking the current assignment.",
+            Self::Split => "Move selected items out of a source Topic into a new Topic.",
+        }
+    }
+}
+
+use TopicChange as Op;
+
 type Tx<'a> = Transaction<'a, Postgres>;
 const INVALID: InferenceError = InferenceError::InvalidRequest("Invalid Topic change.");
 fn storage(_: sqlx::Error) -> InferenceError {
@@ -317,7 +339,7 @@ async fn transfer(
         edit::materialize_projection(tx, &mut dest, user)
             .await
             .map_err(error)?;
-        crate::app::memory::topic_projection::move_topic_links(
+        super::projections::move_topic_links(
             tx,
             (source, from),
             (

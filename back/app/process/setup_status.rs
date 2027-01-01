@@ -2,7 +2,7 @@ use sqlx::PgConnection;
 
 /// Whether one non-deleted definition belongs to this management scope.
 /// Definitions without an assigned Agent are counted for every manager.
-pub(crate) async fn has_configured_processes(
+pub async fn has_configured_processes(
     db: &mut PgConnection,
     owner: Option<i32>,
 ) -> Result<bool, sqlx::Error> {

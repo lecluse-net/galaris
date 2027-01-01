@@ -123,6 +123,10 @@ async fn postgres_document_owner_folder_and_batch_keep_live_rights() {
     assert!(preserved);
     observe_update(&mut notices, id, version, true).await;
 
+    use crate::app::document::events::{OWNER_CHANGED, UPDATED};
+    let mut changes = PgListener::connect_with(&pool).await.unwrap();
+    changes.listen(OWNER_CHANGED).await.unwrap();
+    changes.listen(UPDATED).await.unwrap();
     let batch = |stamp: i64| {
         client.post(format!("{base}/library/owners")).bearer_auth(&token)
         .json(&json!({"documents":[
@@ -139,6 +143,12 @@ async fn postgres_document_owner_folder_and_batch_keep_live_rights() {
         batch(version).await.unwrap().status(),
         StatusCode::NO_CONTENT
     );
+    for name in [OWNER_CHANGED, UPDATED] {
+        let signal = tokio::time::timeout(Duration::from_secs(3), changes.recv()).await.unwrap().unwrap();
+        assert_eq!(signal.channel(), name);
+        let ids: Vec<Uuid> = serde_json::from_str(signal.payload()).unwrap();
+        assert!(ids.len() == 2 && ids.contains(&data) && ids.contains(&id));
+    }
     let result: (i32, i32, i32, i32, Value) = sqlx::query_as(
         "SELECT d.owner_user_id,d.revision,b.owner_agent_id,b.revision,d.keywords
          FROM public.documents d CROSS JOIN public.documents b WHERE d.id=$1 AND b.id=$2",

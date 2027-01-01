@@ -3,11 +3,7 @@
 use super::*;
 use crate::app::{
     agent::dialogue::lock_contact_role,
-    conversation::{
-        deep_text_admission as deep,
-        text_admission::{self, TextRejection, Turn},
-    },
-    inference::store::InferenceStore,
+    messenger::response::{self, ModelIssue, TextRejection},
 };
 use crate::core::crypto::Encryption;
 use sqlx::{Acquire, PgPool};
@@ -23,11 +19,10 @@ pub(crate) async fn reconcile_internal_admissions(
     )
     .fetch_all(pool)
     .await?;
-    let store = InferenceStore::new(pool.clone());
     let mut count = 0;
     for id in pending {
         let mut db = pool.begin().await?;
-        let recovered = recover(&mut db, &store, id, encryption).await?;
+        let recovered = recover(&mut db, pool, id, encryption).await?;
         db.commit().await?;
         count += usize::from(recovered);
     }
@@ -36,12 +31,12 @@ pub(crate) async fn reconcile_internal_admissions(
 
 async fn recover(
     db: &mut Tx<'_>,
-    store: &InferenceStore,
+    pool: &PgPool,
     id: Uuid,
     encryption: Option<&Encryption>,
 ) -> Result<bool, sqlx::Error> {
     let mut attempt = db.begin().await?;
-    match retry(&mut attempt, store, id, encryption).await {
+    match retry(&mut attempt, pool, id, encryption).await {
         Ok(recovered) => {
             attempt.commit().await?;
             Ok(recovered)
@@ -54,7 +49,7 @@ async fn recover(
                     "StorageError"
                 }
                 TextRejection::Busy => "ConversationBusy",
-                TextRejection::ModelUnavailable(text_admission::ModelIssue::Setting(setting)) => {
+                TextRejection::ModelUnavailable(ModelIssue::Setting(setting)) => {
                     setting.message("en")
                 }
                 TextRejection::ModelUnavailable(_) => "ModelUnavailable",
@@ -79,7 +74,7 @@ async fn recover(
 
 async fn retry(
     db: &mut Tx<'_>,
-    store: &InferenceStore,
+    pool: &PgPool,
     id: Uuid,
     encryption: Option<&Encryption>,
 ) -> Result<bool, TextRejection> {
@@ -183,94 +178,16 @@ async fn retry(
     {
         return Err(TextRejection::Unsupported);
     }
-    let expected = metadata["chat_expected_deep"].as_bool();
-    let mode = deep::mode(db, room, &text, expected, false).await?;
-    // Never reinterpret a previously normalized standard message, or move a
-    // pending input to a different runtime after an operator changed drivers.
-    // The internal assignment uses embedded Claude for Deep. A prior session
-    // with a different driver must not be migrated by a startup retry.
-    if !matches!(mode, deep::Mode::Standard) {
-        let internal: bool = sqlx::query_scalar(
-            "SELECT agent_driver='internal'
-                AND NOT EXISTS (
-                    SELECT FROM public.deep_sessions s WHERE s.room_id=$2 AND s.closed_at IS NULL
-                      AND (s.driver_code<>'claude_embedded' OR s.agent_id<>$1 OR s.requester_user_id<>$3
-                           OR s.workspace_bound OR s.workspace_id IS NOT NULL))
-                AND NOT EXISTS (
-                    SELECT FROM public.deep_submissions d
-                    JOIN public.messenger_messages newer ON newer.id=d.message_id
-                    JOIN public.messenger_messages source ON source.id=$4
-                    WHERE newer.messenger_room_id=$2 AND newer.journal_position>source.journal_position)
-             FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-        )
-        .bind(target.agent_id)
-        .bind(room)
-        .bind(requester)
-        .bind(id)
-        .fetch_one(&mut **db)
-        .await?;
-        if !internal || metadata["chat_composer_text_format"] == "standard" {
-            return Err(TextRejection::Unsupported);
-        }
-    }
-    let prompt = match mode {
-        deep::Mode::Standard => &text[..],
-        // A bare toggle has no safe direction without the composer's
-        // confirmed setting. mode() already checked it against the room.
-        deep::Mode::Toggle { enabled } if expected.is_some() && reply.is_none() => {
-            deep::toggle(db, &target, id, enabled, language, encryption).await?;
-            return Ok(true);
-        }
-        // A leading @deep explicitly names the route. Otherwise require
-        // the stored confirmation rather than relying on today's room mode.
-        deep::Mode::Deep { prompt } if expected == Some(true) || prompt != text.as_str() => prompt,
-        _ => return Err(TextRejection::Unsupported),
-    };
-    if crate::app::dispatch::directives(prompt).any(|(_, directive)| {
-        matches!(
-            directive.to_ascii_lowercase().as_str(),
-            "deep" | "work" | "exec" | "plan" | "standard" | "high" | "eff"
-                | "effort" | "approve" | "topic"
-        )
-    }) {
-        return Err(TextRejection::Unsupported);
-    }
-    let reply = if let Some(remote) = reply {
-        let anchor = sqlx::query_scalar::<_, Uuid>(
-            "SELECT id FROM public.messenger_messages WHERE messenger_room_id=$1
-             AND remote_message_id=$2 AND deleted_at IS NULL AND id<>$3 LIMIT 2",
-        )
-        .bind(room)
-        .bind(remote)
-        .bind(id)
-        .fetch_all(&mut **db)
-        .await?;
-        let [anchor] = anchor.as_slice() else {
-            return Err(TextRejection::Unsupported);
-        };
-        Some(
-            resolve_reply(db, &target, *anchor)
-                .await?
-                .filter(|a| !a.clarification)
-                .ok_or_else(denied)?,
-        )
-    } else {
-        None
-    };
-    let turn = Turn {
+    response::request_native(db, pool, encryption, response::Native {
+        target: &target,
         message_id: id,
-        text: prompt,
+        text: &text,
         language,
-        reply: reply.as_ref(),
+        reply: None,
         image_uri: None,
-    };
-    if matches!(mode, deep::Mode::Deep { .. }) {
-        deep::admit_for_requester_role(db, store, &target, turn, encryption, None, Some(role))
-            .await?;
-    } else {
-        let plan = text_admission::prepare(db, store, &target, language).await?;
-        text_admission::admit(db, store, &target, plan, turn).await?;
-    }
+        role: Some(role),
+        mode: response::Mode::Recovery { metadata: &metadata, reply },
+    }).await?;
     Ok(true)
 }
 

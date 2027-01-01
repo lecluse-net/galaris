@@ -11,7 +11,7 @@ pub(in crate::app::process) fn simulation_settings(graph: &Value) -> Option<()> 
         .collect();
     let settings = workflow_settings(&text("workflow", &Value::Object(fields)))?;
     actors::validated(&settings.actors, None)?;
-    settings.typed().then_some(())
+    Some(())
 }
 
 pub(in crate::app::process) fn simulation(xml: &str) -> Option<Value> {

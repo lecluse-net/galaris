@@ -3,31 +3,19 @@ use super::{calendar, commands::LockedGoal, cycles};
 use crate::app::{
     inference::model_admission::contact_budget_blocked,
     memory,
-    process::scheduled_admission::{Error, admit_goal},
 };
 use chrono::{DateTime, Utc};
-use sqlx::{Acquire, FromRow, PgConnection, PgPool, Postgres, Transaction};
+use sqlx::{FromRow, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 #[cfg(test)]
 #[path = "tests/process/mod.rs"]
 pub(super) mod tests;
 
-#[derive(Debug)]
-pub(super) enum Admission {
-    Started(Uuid, String),
-    Deferred,
-    Unavailable,
-}
-
-pub(super) async fn stage(
+pub(super) async fn budget_available(
     tx: &mut Transaction<'_, Postgres>,
     goal: &LockedGoal,
-    cycle: Uuid,
-) -> Result<Admission, sqlx::Error> {
-    let Some(definition) = goal.process_definition_id else {
-        return Ok(Admission::Unavailable);
-    };
+) -> Result<bool, sqlx::Error> {
     let user = goal.requester_user_id.or_else(|| {
         if goal.referrer_type.as_deref() == Some("AGENT") {
             goal.created_by
@@ -40,48 +28,9 @@ pub(super) async fn stage(
             .await
             .map_err(|error| sqlx::Error::Protocol(format!("Goal budget check failed: {error}")))?
     {
-        return Ok(Admission::Deferred);
+        return Ok(false);
     }
-    let mut nested = tx.begin().await?;
-    match admit_goal(
-        &mut nested,
-        goal.agent_id,
-        definition,
-        cycle,
-        goal.requester_user_id,
-    )
-    .await
-    {
-        Ok((id, engine)) => {
-            nested.commit().await?;
-            Ok(Admission::Started(id, engine))
-        }
-        Err(Error::Unavailable | Error::Unsupported) => {
-            nested.rollback().await?;
-            Ok(Admission::Unavailable)
-        }
-        Err(Error::Storage(error)) => Err(error),
-    }
-}
-
-/// Check the durable admission before n8n delivery, independently of HTTP user grants.
-pub(crate) async fn owns_run(
-    db: &mut PgConnection,
-    agent: i32,
-    run: Uuid,
-) -> Result<bool, sqlx::Error> {
-    Ok(sqlx::query_scalar::<_, Uuid>(
-        "SELECT c.id FROM public.goal_cycles c JOIN public.goals g ON g.id=c.goal_id
-         JOIN public.agents a ON a.id=g.agent_id AND a.deleted_at IS NULL
-         WHERE g.agent_id=$1 AND c.process_run_reference=$2 AND c.process_run_engine='n8n'
-           AND c.status='RUNNING' AND c.work_id IS NULL AND g.deleted_at IS NULL
-         FOR SHARE OF g,c,a",
-    )
-    .bind(agent)
-    .bind(run)
-    .fetch_optional(db)
-    .await?
-    .is_some())
+    Ok(true)
 }
 
 #[derive(FromRow)]

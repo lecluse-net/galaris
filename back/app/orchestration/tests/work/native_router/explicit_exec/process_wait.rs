@@ -3,7 +3,8 @@ use super::*;
 #[tokio::test]
 #[ignore = "requires a synchronized disposable Rust integration database"]
 async fn postgres_work_http_process_wait_yields_capacity_and_uses_the_same_turn() {
-    explicit_journey(Journey::ProcessWait).await
+    crate::subscribe_process_events();
+    Box::pin(explicit_journey(Journey::ProcessWait)).await
 }
 
 const FLOW: &str = "held_process";
@@ -58,7 +59,7 @@ pub(super) async fn serve(
     )
 }
 
-async fn start(
+pub(super) async fn start(
     pool: &PgPool,
     client: &reqwest::Client,
     base: &str,
@@ -88,7 +89,7 @@ async fn start(
     work
 }
 
-async fn finished(pool: &PgPool, id: Uuid) {
+pub(super) async fn finished(pool: &PgPool, id: Uuid) {
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let (status, error): (String, Option<String>) =

@@ -15,7 +15,7 @@ use crate::core::{
 };
 
 #[derive(Serialize)]
-pub(crate) struct Definition {
+pub struct Definition {
     pub engine_process_id: String,
     pub label: String,
     pub description: Option<String>,
@@ -23,12 +23,12 @@ pub(crate) struct Definition {
 }
 
 /// A bounded diagnostic code from the bridge, never a remote response body.
-pub(crate) struct DiscoveryError {
+pub struct DiscoveryError {
     pub code: &'static str,
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct DefinitionDiscovery {
+pub struct DefinitionDiscovery {
     pub service_code: &'static str,
     pub discover: for<'a> fn(
         &'a AppState,
@@ -42,7 +42,7 @@ struct Discoveries {
     providers: Vec<DefinitionDiscovery>,
 }
 
-pub(crate) fn routes(
+pub fn routes(
     providers: Vec<DefinitionDiscovery>,
     app_host: String,
 ) -> Router<AppState> {
@@ -164,6 +164,6 @@ fn error_detail(code: &str, headers: &HeaderMap) -> &'static str {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/external_discovery/mod.rs"]
 mod tests;

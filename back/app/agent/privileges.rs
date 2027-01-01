@@ -1,4 +1,4 @@
-pub(super) const DEFINITIONS: &[&str] = &[
+pub const DEFINITIONS: &[&str] = &[
     "AGENT_ACCESS",
     "AGENT_API_ACCESS",
     "AGENT_EDIT",

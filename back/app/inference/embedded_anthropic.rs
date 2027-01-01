@@ -869,17 +869,22 @@ impl EmbeddedOrigin {
                 return Err(InferenceError::Forbidden);
             }
         }
+        gateway::stage("provider_authorization");
         let authority = self.authorize(transaction, encryption).await?;
         if authority.requester_user_id != expected_requester {
             return Err(InferenceError::Forbidden);
         }
         if let Some(grant) = self.claims.work_tools {
+            gateway::stage("tool_grant");
             if !matches!(tools, Tools::Work { grant: observed, .. } if observed == grant) {
                 return Err(InferenceError::Forbidden);
             }
             let context = self.tool_context(expected_requester, encryption)?;
+            gateway::stage("tool_history_format");
+            let history = wire::console_history(body)?;
+            gateway::stage("tool_receipt_verification");
             Box::pin(grant.verify_history(
-                transaction, &context, encryption, &wire::console_history(body)?, body,
+                transaction, &context, encryption, &history, body,
                 self.claims.restored_tools,
             )).await?;
             return Ok(authority);

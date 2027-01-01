@@ -18,7 +18,7 @@ use crate::core::{
     user::Actor,
 };
 
-pub(crate) fn routes() -> Router<AppState> {
+pub fn routes() -> Router<AppState> {
     routes_for(calendar::configured_timezone())
 }
 

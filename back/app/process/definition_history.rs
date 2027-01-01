@@ -146,9 +146,10 @@ async fn detail(
     let definition = Definition::read(&mut tx, &code, &actor, scope).await?;
     let comparison = definition.comparison(&mut tx, revision).await?;
     tx.commit().await?;
-    tokio::task::spawn_blocking(move || Json(comparison.response()))
-        .await
-        .map_err(|_| ApiError::internal())
+    let changes = super::capabilities::CHANGES.emit((
+        normalized(&comparison.content), normalized(&comparison.current_xml),
+    )).await.map_err(|_| ApiError::internal())??;
+    Ok(Json(comparison.response(changes)))
 }
 
 impl Definition {
@@ -199,11 +200,7 @@ fn normalized(text: &str) -> String {
 }
 
 impl Comparison {
-    fn response(self) -> Value {
-        let (additions, deletions) = crate::app::document::line_changes(
-            &normalized(&self.content),
-            &normalized(&self.current_xml),
-        );
+    fn response(self, (additions, deletions): (usize, usize)) -> Value {
         let mut diff = json!({"revision": self.metadata.revision, "current_revision": self.current_revision,
             "additions": additions, "deletions": deletions});
         let mut detail = self.metadata.metadata();
@@ -229,6 +226,6 @@ impl Comparison {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/definition_history/mod.rs"]
 mod tests;

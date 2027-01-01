@@ -19,3 +19,17 @@ fn bundled_inventory_has_unambiguous_names_and_valid_parameters() {
         }
     }
 }
+
+#[test]
+fn service_signal_media_inventory_preserves_bindings_and_permissions() {
+    use crate::app::services::native_capabilities as caps;
+    let media: BTreeMap<_, _> = definitions().iter()
+        .filter(|tool| tool.service == "multimedia")
+        .map(|tool| (tool.name.as_str(), tool.default))
+        .collect();
+    for native in caps::for_configuration("multimedia", false) {
+        assert_eq!(media.get(native.name), Some(&native.capability().default), "{}", native.name);
+    }
+    assert!(media.contains_key("image_generate"));
+    assert!(media.contains_key("music_generate"));
+}

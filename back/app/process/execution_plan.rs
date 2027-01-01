@@ -294,7 +294,7 @@ struct Bindings {
     conversation: bool,
 }
 
-pub(crate) struct Plan {
+pub struct Plan {
     variables: BTreeMap<String, Variable>,
     nodes: BTreeMap<String, Node>,
     exits: BTreeMap<String, Vec<Flow>>,
@@ -303,11 +303,11 @@ pub(crate) struct Plan {
     agent_tasks: BTreeMap<String, Option<i32>>,
     service_actors: BTreeMap<String, Option<i32>>,
     iterations: BTreeMap<String, iteration::Iteration>,
-    pub(crate) start: String,
-    pub(crate) uses_python: bool,
+    pub start: String,
+    pub uses_python: bool,
 }
 
-pub(crate) enum Transition<'a> {
+pub enum Transition<'a> {
     Follow {
         target: &'a str,
         flow: &'a str,
@@ -322,16 +322,16 @@ pub(crate) enum Transition<'a> {
     },
 }
 
-pub(crate) struct HumanDecision<'a> {
-    pub(crate) binary: bool,
-    pub(crate) assigned_user_id: i32,
-    pub(crate) title: &'a str,
-    pub(crate) prompt: &'a str,
-    pub(crate) inputs: Map<String, Value>,
+pub struct HumanDecision<'a> {
+    pub binary: bool,
+    pub assigned_user_id: i32,
+    pub title: &'a str,
+    pub prompt: &'a str,
+    pub inputs: Map<String, Value>,
 }
 
 pub(super) struct ModelPrompt {
-    pub selector: crate::app::inference::process::Selector,
+    pub selector: crate::app::process::capabilities::Selector,
     pub prompt: String,
     pub inputs: Value,
     pub task: bool,
@@ -375,7 +375,7 @@ pub(super) fn model_condition(config: &BTreeMap<String, Value>, task: bool) -> b
                 || k == "prompt_media_type" && config[k] == "text/html"
                 || task && k == "actor" && config[k].is_string()
         })
-        && crate::app::inference::process::Selector::parse(
+        && crate::app::process::capabilities::Selector::parse(
             config.get("llm_id"),
             config.get("llm_profile"),
             task,
@@ -428,7 +428,7 @@ impl Plan {
         })
     }
 
-    pub(crate) fn is_local(&self) -> bool {
+    pub fn is_local(&self) -> bool {
         self.is_scheduled()
             && !self.has_file_inputs()
             && self.llm_decisions.is_empty()
@@ -499,13 +499,9 @@ impl Plan {
         agents
     }
 
-    pub(crate) fn has_agent_tasks(&self) -> bool {
+    pub fn has_agent_tasks(&self) -> bool {
         !self.agent_tasks.is_empty()
     }
-    fn managed_tasks(&self) -> bool {
-        self.is_scheduled() && self.llm_decisions.is_empty() && self.has_agent_tasks()
-    }
-
     pub(super) fn is_scheduled(&self) -> bool {
         !self.uses_python && self.is_interactive() && self.human_assignees.is_empty()
     }
@@ -525,31 +521,17 @@ impl Plan {
     }
 
     #[cfg(test)]
-    pub(crate) fn compile(xml: &str) -> Option<(Self, Value)> {
+    pub fn compile(xml: &str) -> Option<(Self, Value)> {
         let graph = super::bpmn_linear_compiler::compile_for_execution(xml)?;
         Some((Self::from_frozen(&graph)?, graph))
     }
 
-    pub(crate) fn from_frozen(graph: &Value) -> Option<Self> {
-        Self::from_graph(graph, None, false, Bindings::default())
-    }
-
-    /// Direct launches may alternate managed tasks and REST on a single path.
-    pub(super) fn mixed(graph: &Value) -> Option<Self> {
-        let path = super::scheduled_run_router::retry::linear_path(graph)?;
-        let [_, activities @ .., _] = path.as_slice() else { return None };
-        if !activities.iter().any(|node| node["kind"] == "rest")
-            || !activities.iter().any(|node| node["kind"] == "task")
-            || activities.iter().any(|node| node["kind"] != "task" && node["kind"] != "rest")
-        {
-            return None;
-        }
-        Self::from_graph(graph, None, true, Bindings::default()).filter(Self::managed_tasks)
+    pub fn from_frozen(graph: &Value) -> Option<Self> {
+        Self::from_graph(graph, None, Bindings::default())
     }
 
     pub(super) fn running(graph: &Value, run: Uuid, launcher: i32) -> Option<Self> {
         Self::from_frozen_with_files(graph, run)
-            .or_else(|| Self::mixed(graph))
             .or_else(|| Self::launcher_tasks(graph, launcher))
     }
 
@@ -559,7 +541,6 @@ impl Plan {
         Self::from_graph(
             graph,
             None,
-            false,
             Bindings {
                 launcher: Some(launcher),
                 ..Bindings::default()
@@ -572,7 +553,6 @@ impl Plan {
         Self::from_graph(
             graph,
             Some(FileOrigin::Source),
-            false,
             Bindings {
                 launcher: Some(launcher),
                 requester: Some(user),
@@ -586,7 +566,6 @@ impl Plan {
         Self::from_graph(
             graph,
             Some(FileOrigin::Conversation),
-            false,
             Bindings {
                 launcher: Some(launcher),
                 requester: Some(user),
@@ -621,14 +600,12 @@ impl Plan {
         Self::from_graph(
             graph,
             Some(FileOrigin::RunInput(run)),
-            false,
             Bindings {
                 launcher: Some(launcher),
                 requester: Some(user),
                 conversation: false,
             },
         )
-        .or_else(|| Self::mixed(graph))
     }
 
     /// Only reserved runs can bind launch attachments. A later human
@@ -643,7 +620,6 @@ impl Plan {
         Self::from_graph(
             graph,
             Some(FileOrigin::RunInput(run)),
-            false,
             Bindings::default(),
         )
     }
@@ -676,14 +652,13 @@ impl Plan {
     fn from_graph(
         graph: &Value,
         files: Option<FileOrigin>,
-        mixed: bool,
         bindings: Bindings,
     ) -> Option<Self> {
-        if !mixed && let Some(schedule) = super::bpmn_linear_compiler::timer_cycle::parse(graph) {
+        if let Some(schedule) = super::bpmn_linear_compiler::timer_cycle::parse(graph) {
             super::bpmn_linear_compiler::timer_cycle::write("preview", graph, None)?;
             return Self::passive(&schedule.start, graph["nodes"].as_array()?.iter());
         }
-        if !mixed && graph["nodes"][1]["multi_instance"]["notification"]["behavior"] == "Complex" {
+        if graph["nodes"][1]["multi_instance"]["notification"]["behavior"] == "Complex" {
             super::bpmn_linear_compiler::complex_error::write("preview", graph, None)?;
             let nodes = graph["nodes"].as_array()?;
             let body = nodes[1]["body"]["nodes"].as_array()?;
@@ -698,15 +673,8 @@ impl Plan {
             return None;
         }
         let mut graph: Graph = serde_json::from_value(graph.clone()).ok()?;
-        // A v1 graph saved by the editor defaults to Galaris semantics.
-        // Its untyped start/end edge has the same deterministic meaning as
-        // the standard XML equivalent. Human tasks may return untyped text.
-        let legacy = graph.schema_version == "galaris.bpmn/v1";
-        if !(graph.schema_version == "galaris.bpmn/v2"
-            && matches!(graph.token_semantics.as_str(), "galaris" | "bpmn")
-            || legacy
-                && matches!(graph.token_semantics.as_str(), "galaris" | "bpmn")
-                && graph.variables.is_empty())
+        if graph.schema_version != "galaris.bpmn/v2"
+            || !matches!(graph.token_semantics.as_str(), "galaris" | "bpmn")
             || graph.nodes.len() < 2
         {
             return None;
@@ -752,23 +720,13 @@ impl Plan {
             if (node.multi_instance.is_some() || node.standard_loop.is_some())
                 && node.kind != NodeKind::Rest
                 || node.multi_instance.is_some() && node.standard_loop.is_some()
-                || node.kind == NodeKind::Rest && !mixed && bindings.requester.is_none()
+                || node.kind == NodeKind::Rest && bindings.requester.is_none()
             {
                 return None;
             }
             let model = matches!(node.kind, NodeKind::If | NodeKind::Task)
                 && model_condition(&node.config, node.kind == NodeKind::Task);
             let cases = node.kind == NodeKind::If && xpath_cases(&node.config);
-            // Both editor generations encode the same explicit activity
-            // contracts. Only a bare imported condition has different semantics.
-            if legacy
-                && !matches!(
-                    node.kind,
-                    NodeKind::Start | NodeKind::End | NodeKind::HumanTask
-                )
-            {
-                return None;
-            }
             let binary = node.kind == NodeKind::If
                 && node.config.get("mode").and_then(Value::as_str) == Some("human");
             let human = binary || node.kind == NodeKind::HumanTask;
@@ -1166,7 +1124,7 @@ impl Plan {
         self.variables.get(name).and_then(|v| v.default.as_ref()) == Some(value)
     }
 
-    pub(crate) fn input(
+    pub fn input(
         &self,
         supplied: &Map<String, Value>,
     ) -> Result<Map<String, Value>, &'static str> {
@@ -1188,19 +1146,19 @@ impl Plan {
         Ok(data)
     }
 
-    pub(crate) fn selected_inputs(&self) -> impl Iterator<Item = &String> {
+    pub fn selected_inputs(&self) -> impl Iterator<Item = &String> {
         self.nodes[&self.start].inputs.iter()
     }
 
-    pub(crate) fn human_assignees(&self) -> impl Iterator<Item = i32> + '_ {
+    pub fn human_assignees(&self) -> impl Iterator<Item = i32> + '_ {
         self.human_assignees.values().copied()
     }
 
-    pub(crate) fn human_assignee(&self, node: &str) -> Option<i32> {
+    pub fn human_assignee(&self, node: &str) -> Option<i32> {
         self.human_assignees.get(node).copied()
     }
 
-    pub(crate) fn human_decision<'a>(
+    pub fn human_decision<'a>(
         &'a self,
         key: &str,
         data: &'a Value,
@@ -1237,7 +1195,7 @@ impl Plan {
         })
     }
 
-    pub(crate) fn human_continuation(&self, node: &str, decision: bool) -> Option<Transition<'_>> {
+    pub fn human_continuation(&self, node: &str, decision: bool) -> Option<Transition<'_>> {
         self.human_assignee(node)?;
         if self.nodes.get(node)?.kind == NodeKind::HumanTask {
             self.unconditional(node)
@@ -1305,7 +1263,7 @@ impl Plan {
             inputs.push(field);
         }
         let task = node.kind == NodeKind::Task;
-        let selector = crate::app::inference::process::Selector::parse(
+        let selector = crate::app::process::capabilities::Selector::parse(
             node.config.get("llm_id"),
             node.config.get("llm_profile"),
             task,
@@ -1457,7 +1415,7 @@ impl Plan {
         }
     }
 
-    pub(crate) fn transition(&self, node: &str, data: &Value) -> Option<Transition<'_>> {
+    pub fn transition(&self, node: &str, data: &Value) -> Option<Transition<'_>> {
         let node = self.nodes.get(node)?;
         match node.kind {
             NodeKind::For | NodeKind::While | NodeKind::Foreach => None,
@@ -1544,7 +1502,7 @@ impl Plan {
         }
     }
 
-    pub(crate) fn python_inputs(&self, node: &str, data: &Value) -> Option<Map<String, Value>> {
+    pub fn python_inputs(&self, node: &str, data: &Value) -> Option<Map<String, Value>> {
         let node = self.nodes.get(node)?;
         if node.kind != NodeKind::Python && !node.calculation() {
             return None;
@@ -1617,7 +1575,7 @@ impl Plan {
 
 /// Record the decision alongside the canonical node completion event,
 /// without embedding the unselected outputs.
-pub(crate) fn branch_receipt(flow: &str, decision: bool) -> Value {
+pub fn branch_receipt(flow: &str, decision: bool) -> Value {
     json!({"flow":flow, "decision":decision})
 }
 

@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-pub(crate) async fn admit_goal(
+pub async fn admit_goal(
     db: &mut PgConnection,
     agent: i32,
     definition: i32,

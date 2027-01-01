@@ -9,7 +9,6 @@ use uuid::Uuid;
 use crate::{
     app::{
         inference::contracts::InferenceError,
-        services::authorization_read::{self, Scope},
     },
     core::{http::ApiError, crypto::Encryption, user::Actor},
 };
@@ -68,14 +67,10 @@ pub(super) async fn apply(
     if !linked {
         return Err(closed());
     }
-    let scope = Scope {
-        viewer,
-        manage_all: false,
-    };
-    match Box::pin(authorization_read::answer(
-        db, key, scope, actor, request, approved, remember,
-    ))
-    .await
+    #[cfg(test)]
+    crate::subscribe_response_events();
+    match super::super::questions::APPROVAL.emit((db,key,actor,request,approved,remember))
+        .await.map_err(|_|ApiError::internal())?
     {
         Ok(Some(true)) => (),
         Err(InferenceError::Storage) => return Err(ApiError::internal()),

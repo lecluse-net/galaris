@@ -162,23 +162,23 @@ impl Grants {
         }
         let (global, admin) = self.acting_as(db, actor, agent).await?;
         sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
-        let delegated = crate::app::services::process_administration_sql().replace("$1", "$4");
+        let access = crate::app::process::capabilities::visibility(db, agent).await?;
         let (graph, managed_launcher): (Option<Value>, Option<i32>) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "{PRINCIPALS}
              SELECT CASE WHEN (d.deleted_at IS NULL AND d.code IS NOT NULL AND {acl})
-                          OR ($4 IS NOT NULL AND permission.unambiguous AND permission.delegated)
+                          OR ($4 IS NOT NULL AND ($6::integer[] IS NULL OR r.launcher_agent_id=ANY($6)))
                     THEN {projection} END, {launcher}
              FROM public.process_runs r
              LEFT JOIN public.process_definitions d ON d.id=r.process_id
              {SHARE_CONFIG}
-             CROSS JOIN LATERAL ({delegated}) permission
+
              WHERE r.id=$1 AND r.deleted_at IS NULL AND r.engine_code='galaris'"
         )))
         .bind(id)
         .bind(actor.user.id)
         .bind(global)
         .bind(agent)
-        .bind(admin)
+        .bind(admin).bind(access.launchers)
         .fetch_optional(db)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Internal run not found"))?;
@@ -212,24 +212,6 @@ pub(super) const NATIVE_WRITE_ACL: &str = native_acl!(" AND e.can_write", "");
 
 pub(super) const LOCKED_NATIVE_WRITE_ACL: &str = native_acl!(" AND e.can_write", " FOR SHARE OF e");
 pub(super) const LOCKED_NATIVE_ACL: &str = native_acl!("", " FOR SHARE OF e");
-
-/// Apply only after authorizing the exact run. Administrative and delegated
-/// reads depend on the current session, not a persistent file grant.
-pub(super) fn file_scope() -> String {
-    let delegation = crate::app::services::process_administration_sql().replace("$1", "$4");
-    format!("{PRINCIPALS}, readable_files AS (
-        SELECT l.id FROM public.process_run_files l JOIN public.process_runs r ON r.id=l.run_id
-        CROSS JOIN LATERAL ({delegation}) permission
-        WHERE l.run_id=$1 AND l.deleted_at IS NULL AND r.deleted_at IS NULL AND (
-            l.file_id IS NULL OR l.uri IS DISTINCT FROM 'galaris://processes/runs/'||r.id||'/attachments/'||l.file_id
-            OR ($4 IS NULL AND $5)
-            OR ($4 IS NOT NULL AND permission.unambiguous AND permission.delegated)
-            OR EXISTS (SELECT FROM public.file_context_access rights
-                WHERE rights.file_id=l.file_id AND rights.in_process
-                  AND (rights.agent_id IN (SELECT id FROM principals)
-                       OR ($4 IS NULL AND rights.user_id=$2))))
-    )")
-}
 
 /// Shared human run scope. Projections may add their own joins and never
 /// broaden the launcher or live definition policy.

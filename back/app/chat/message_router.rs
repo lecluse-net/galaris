@@ -19,7 +19,7 @@ use crate::{
         agent::dialogue::lock_human_dialogue_for_role,
         conversation::{
             deep_text_admission::{self as deep, Mode},
-            text_admission::{self, ModelIssue, TextRejection, Turn},
+            text_admission::{self, ModelIssue, TextRejection},
             work_command::{self, admission as work_admission},
         },
         inference::contracts::{InferenceError, ModelSetting},
@@ -465,10 +465,19 @@ async fn submit(
     #[cfg(not(target_os = "linux"))]
     let uploads: Vec<Value> = Vec::new();
     let pool = &state.pool;
+    #[cfg(test)]
+    crate::subscribe_response_events();
     let encryption = state.encryption.as_deref();
     body.validate(!uploads.is_empty())?;
     let work = body.work()?;
     let checked = check_references(state, actor, room_id, body).await?;
+    use crate::app::messenger::questions;
+    let routing = if !work.requested() && !contains_directive(&body.standard_text()) && body.expected_deep!=Some(true) {
+        let files=!uploads.is_empty() || !body.resource_uris.is_empty() ||
+            body.draft_file_keys.as_ref().is_some_and(|keys|!keys.is_empty());
+        Box::pin(questions::classify(state,actor,room_id,body.client_message_id,
+            body.reply_to_message_id,&body.standard_text(),files)).await?
+    } else {questions::Routing::Legacy};
     let mut db = pool.begin().await?;
     let denied = |stage: &'static str| {
         tracing::warn!(stage, "Chat message admission denied");
@@ -651,7 +660,7 @@ async fn submit(
         if standard.text.trim().is_empty() && resources.is_empty() {
             return Err(Rejection::Invalid("A valid text message is required."));
         }
-        journal::interaction_for_text(&mut db, &target, reply.as_ref(), standard.text, separate_request).await?
+        Box::pin(routing.resolve(&mut db,&target,reply.as_ref(),standard.text,separate_request,&resources)).await?
     } else if reply.as_ref().is_some_and(|anchor| anchor.clarification) {
         return Err(Rejection::QuestionConflict(language));
     } else {
@@ -660,6 +669,7 @@ async fn submit(
     // Only an actual upload answering one unambiguous file request may
     // accompany a pending interaction. References and commands stay separate.
     let process_reply = match &pending {
+        Some(PendingInteraction::Reply(..)) => None,
         Some(PendingInteraction::Process { file_request: Some(request) })
             if !file_ids.is_empty() && body.resource_uris.is_empty()
                 && !work.requested() && !contains_directive(standard.text) =>
@@ -782,36 +792,31 @@ async fn submit(
     };
     let store = InferenceStore::new(pool.clone());
     let answer_error = |error| {
-        use crate::app::orchestration::work::LaunchError;
+        use questions::AnswerError;
         match error {
-            LaunchError::Storage(error) => Rejection::Storage(error),
-            LaunchError::Inference(error) => Rejection::Inference(error),
-            LaunchError::Forbidden => Rejection::Denied,
-            LaunchError::Conflict => Rejection::AnswerConflict(language),
-            _ => Rejection::Unsupported,
+            AnswerError::Storage(error) => Rejection::Storage(error),
+            AnswerError::Inference(error) => Rejection::Inference(error),
+            AnswerError::Denied => Rejection::Denied,
+            AnswerError::Conflict => Rejection::AnswerConflict(language),
+            AnswerError::Unsupported => Rejection::Unsupported,
         }
     };
+    let answer = questions::Response {pool,key:encryption,target:&target,message:message_id,
+        anchor:reply.as_ref().map(journal::Anchor::id),text:input.text};
+    use crate::app::messenger::response::{self, Native};
     match (mode, pending) {
+        (Mode::Standard, Some(PendingInteraction::Reply(q,option))) => {
+            if !questions::receive(&mut db,&target,q,option,message_id,input.text,&resources).await? {
+                return Err(Rejection::AnswerConflict(language));
+            }
+        }
         (Mode::Standard, Some(PendingInteraction::Goal(id))) => {
-            Box::pin(crate::app::goal::mcp::question::answer(
-                pool,
-                &mut db,
-                encryption.ok_or(Rejection::Unsupported)?,
-                &target,
-                id,
-                message_id,
-                reply.as_ref().map(journal::Anchor::id),
-                input.text,
-            ))
-            .await
-            .map_err(answer_error)?;
+            questions::GOAL_REPLY.emit((&mut db,id,answer)).await
+                .map_err(|_|Rejection::Unsupported)?.map_err(answer_error)?;
         }
         (Mode::Standard, Some(PendingInteraction::Clarification(question))) => {
-            crate::app::orchestration::work::native_text::answer_clarification(
-                &mut db, &store, &target, message_id, question, input.text, encryption,
-            )
-            .await
-            .map_err(answer_error)?;
+            questions::CLARIFIED.emit((&mut db,question,answer)).await
+                .map_err(|_|Rejection::Unsupported)?.map_err(answer_error)?;
         }
         (Mode::Standard, _) if direct_work.is_some() => {
             let (effort, demand) = direct_work.ok_or(Rejection::Unsupported)?;
@@ -832,62 +837,35 @@ async fn submit(
             )
             .await?;
         }
-        (Mode::Standard, pending) => {
-            text_admission::pause_for_input(&mut db, &store, &target, voice.map(|ctx| ctx.session)).await?;
-            let plan = text_admission::prepare(&mut db, &store, &target, language).await?;
-            text_admission::admit(
-                &mut db,
-                &store,
-                &target,
-                plan,
-                Turn {
-                    message_id,
-                    text: &message_prompt(input.text),
-                    language,
-                    reply: reply.as_ref(),
-                    image_uri,
-                },
-            )
-            .await?;
-            if let Some(PendingInteraction::Choice(id))=pending {
-                Box::pin(crate::app::messenger::choices::seal(&mut db,encryption.ok_or(Rejection::Unsupported)?,actor,&target,
-                    id,message_id,body.reply_to_message_id,input.text)).await.map_err(|err| match err {InferenceError::InvalidRequest(detail)=>Rejection::Invalid(detail),e=>Rejection::Inference(e)})?;
-            }
-        }
         (Mode::Toggle { enabled }, _) => {
             deep::toggle(&mut db, &target, message_id, enabled, language, encryption).await?;
         }
-        (Mode::Deep { prompt }, _) => {
-            deep::admit_for_requester_role(
-                &mut db,
-                &store,
-                &target,
-                Turn {
-                    message_id,
-                    text: &message_prompt(prompt),
-                    language,
-                    reply: reply.as_ref(),
-                    image_uri,
-                },
-                encryption,
-                input.displayed_repository,
-                actor.role_id,
-            )
-            .await?;
-        }
-        (Mode::Redirect { prompt }, _) => {
-            deep::admit_redirect(
-                &mut db,
-                &store,
-                &target,
+        (mode, pending) => {
+            let standard = matches!(mode, Mode::Standard);
+            let (prompt, route) = match mode {
+                Mode::Standard => (input.text, response::Mode::Standard {
+                    voice_session: voice.map(|ctx| ctx.session),
+                }),
+                Mode::Deep { prompt } => (prompt, response::Mode::Deep {
+                    repository: input.displayed_repository,
+                }),
+                Mode::Redirect { prompt } => (prompt, response::Mode::Redirect),
+                Mode::Toggle { .. } => unreachable!(),
+            };
+            response::request_native(&mut db, pool, encryption, Native {
                 message_id,
-                &message_prompt(prompt),
-                reply.as_ref(),
+                target: &target,
+                text: &message_prompt(prompt),
                 language,
-                encryption,
-                actor.role_id,
-            )
-            .await?;
+                reply: reply.as_ref(),
+                image_uri,
+                role: actor.role_id,
+                mode: route,
+            }).await?;
+            if let (true, Some(PendingInteraction::Choice(id))) = (standard, pending) {
+                Box::pin(crate::app::messenger::choices::seal(&mut db,encryption.ok_or(Rejection::Unsupported)?,actor,&target,
+                    id,message_id,body.reply_to_message_id,input.text)).await.map_err(|err| match err {InferenceError::InvalidRequest(detail)=>Rejection::Invalid(detail),e=>Rejection::Inference(e)})?;
+            }
         }
     }
     draft::finish(&mut db, actor, room_id, draft_completion, input.client_id).await?;

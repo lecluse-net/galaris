@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::{external_callback as callback, external_refresh as refresh};
 use crate::{
-    bridge::n8n,
+    app::process::capabilities::external as n8n,
     core::{
         http::{ApiError, AppState, localized},
         params,
@@ -77,16 +77,17 @@ async fn definition(
     let (global, _) = super::run_access::Grants::pin(tx, actor, headers, refresh::CONTROL)
         .await?
         .management();
+    let engine = crate::app::process::capabilities::engines::lock_by_code(tx, "n8n").await?;
     sqlx::query_as(
         "SELECT d.id,d.agent_id,d.label FROM public.process_definitions d
-         JOIN public.services s ON s.id=d.service_id AND s.code='n8n'
+
          JOIN public.agents a ON a.id=d.agent_id AND a.deleted_at IS NULL
-         WHERE d.engine_process_id=$1 AND d.deleted_at IS NULL AND ($2 OR a.user_id=$3)
-         FOR SHARE OF d,s,a",
+         WHERE d.service_id=$4 AND d.engine_process_id=$1 AND d.deleted_at IS NULL AND ($2 OR a.user_id=$3)
+         FOR SHARE OF d,a",
     )
     .bind(workflow)
     .bind(global)
-    .bind(actor.user.id)
+    .bind(actor.user.id).bind(engine)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| missing(headers))
@@ -225,12 +226,9 @@ async fn sync(
         if scope.execution.chars().count() > 255 || scope.execution.contains('\0') {
             return Err(refresh::unavailable("invalid_execution_reference"));
         }
-        let settings = params::stored_values_in(&mut *tx, n8n::API_SETTINGS).await?;
+        let settings = params::stored_values_in(&mut *tx, n8n::keys().await?.api).await?;
         tx.commit().await?;
-        let engine = state
-            .encryption
-            .as_deref()
-            .and_then(|key| n8n::prepare_discovery(key, &settings))
+        let engine = n8n::open(state.encryption.as_deref(), &settings).await
             .ok_or_else(|| refresh::unavailable("invalid_configuration"))?;
         let token = random_token::<42>()?;
         let snapshot = engine
@@ -246,7 +244,7 @@ async fn sync(
         if definition(&mut tx, &actor, &headers, &scope.workflow).await? != scope.definition {
             return Err(missing(&headers));
         }
-        let latest = params::lock_stored_values(&mut tx, n8n::API_SETTINGS).await?;
+        let latest = params::lock_stored_values(&mut tx, n8n::keys().await?.api).await?;
         if latest != settings {
             return Err(refresh::unavailable("configuration_changed"));
         }
@@ -269,7 +267,7 @@ async fn sync(
         .map(Json)
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 pub(super) async fn verify(
     pool: &sqlx::PgPool,
     client: &reqwest::Client,

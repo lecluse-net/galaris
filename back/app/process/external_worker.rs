@@ -90,7 +90,7 @@ async fn tick(state: &AppState, app_host: &str) -> Result<Option<DateTime<Utc>>,
     Ok(next)
 }
 
-pub(crate) async fn serve(state: AppState, app_host: String) {
+pub async fn serve(state: AppState, app_host: String) {
     tokio::join!(start_jobs(&state, &app_host), monitor::serve(&state));
 }
 

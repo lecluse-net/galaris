@@ -190,6 +190,7 @@ impl Target {
             (None, self.url.clone())
         };
         Ok(Session {
+            service: None,
             client,
             url,
             events,

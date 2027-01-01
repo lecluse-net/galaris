@@ -11,7 +11,6 @@ use crate::{
     app::{
         agent::{DEFAULT_CREATION_DRIVER, preparation::DriverInfo},
         dispatch::{Effort, RoutingCapabilities},
-        orchestration::claude_execution::runtime_unavailability,
     },
     core::{http::AppState, store::Store},
 };
@@ -463,7 +462,13 @@ pub(crate) fn driver_catalogue(state: &AppState) -> Vec<DriverInfo> {
     execution_drivers(state.encryption.is_some())
 }
 
+pub(crate) static RUNTIME_UNAVAILABILITY: std::sync::OnceLock<fn(bool) -> Option<&'static str>> =
+    std::sync::OnceLock::new();
+
 pub(super) fn execution_drivers(configured: bool) -> Vec<DriverInfo> {
+    #[cfg(test)]
+    crate::bind_domain_adapters();
+    let runtime_unavailability = RUNTIME_UNAVAILABILITY.get().expect("Harness readiness binding");
     describe_drivers(Readiness {
         configured,
         reason: runtime_unavailability(configured),

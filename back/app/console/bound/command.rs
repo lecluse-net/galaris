@@ -7,7 +7,7 @@ use crate::{
     app::{
         console::{native, transport},
         inference::contracts::InferenceError,
-        services::native_capabilities::console::Operation,
+        console::tools::Operation,
     },
     core::crypto::Encryption,
 };

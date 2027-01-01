@@ -16,7 +16,7 @@ mod privileges;
 mod router;
 
 pub(crate) use configuration::{DriverPolicy, driver_catalogue};
-pub(crate) use router::{assign_endpoint, routes};
+pub(crate) use router::{assign_endpoint, read_blockers, routes};
 
 pub(crate) const MODULE: Module = Module {
     models: models::MODELS,

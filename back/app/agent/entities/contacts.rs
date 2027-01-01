@@ -2,7 +2,7 @@
 use sqlx::PgConnection;
 
 /// A picker may present every agent in scope. Never retain the result per user.
-pub(crate) async fn managed_options(
+pub async fn managed_options(
     db: &mut PgConnection,
     user: i32,
     global: bool,
@@ -18,7 +18,7 @@ pub(crate) async fn managed_options(
     .await
 }
 
-pub(crate) async fn managed_driver_options(
+pub async fn managed_driver_options(
     db: &mut PgConnection,
     user: i32,
     global: bool,
@@ -41,7 +41,7 @@ pub(crate) async fn managed_driver_options(
 
 /// A delegated peer must be distinct, live, and outside the installation
 /// assistant role. Lock its active owner before checking shared membership.
-pub(crate) async fn lock_delegation_peer(
+pub async fn lock_delegation_peer(
     db: &mut PgConnection,
     agent: i32,
     target: i32,
@@ -73,7 +73,7 @@ pub(crate) async fn lock_delegation_peer(
 }
 
 /// Membership visibility is computed under the caller's locked team scope.
-pub(crate) async fn lock_team_members(
+pub async fn lock_team_members(
     db: &mut PgConnection,
     team: i32,
     agents: &[i32],
@@ -92,7 +92,7 @@ pub(crate) async fn lock_team_members(
     .await
 }
 
-pub(crate) async fn label_in(
+pub async fn label_in(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<String>, sqlx::Error> {
@@ -106,7 +106,7 @@ pub(crate) async fn label_in(
 }
 
 /// A visible participant always has a display label, even with no name.
-pub(crate) async fn lock_presentation(
+pub async fn lock_presentation(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<(String, bool)>, sqlx::Error> {
@@ -119,14 +119,14 @@ pub(crate) async fn lock_presentation(
     .await
 }
 
-pub(crate) async fn lock_label(
+pub async fn lock_label(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<String>, sqlx::Error> {
     lock_label_in(db, id, None).await
 }
 
-pub(crate) async fn lock_managed_label(
+pub async fn lock_managed_label(
     db: &mut PgConnection,
     id: i32,
     user: i32,

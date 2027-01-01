@@ -338,7 +338,8 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
         shutdown: shutdown.clone(),
     };
     use crate::{
-        app::{inference::{model_admission, worker}, realtime::POLICIES, signals},
+        app::{inference::{model_admission, worker}, signals},
+        WEBSOCKET_POLICIES,
         core::websocket::{self, Wakeup},
     };
     let ready = Arc::new(tokio::sync::Notify::new());
@@ -346,7 +347,7 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
         Router::new(),
         state.clone(),
         "https://example.invalid",
-        &POLICIES,
+        &WEBSOCKET_POLICIES,
         vec![
             signals::wakeup(),
             worker::capacity_wakeup(),

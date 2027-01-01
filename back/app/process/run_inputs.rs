@@ -25,7 +25,7 @@ use uuid::Uuid;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod apply;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, galaris_server, target_os = "linux"))]
 #[path = "tests/run_inputs/mod.rs"]
 mod tests;
 #[cfg(target_os = "linux")]
@@ -261,28 +261,7 @@ pub(super) async fn attachments(
     if uris.is_empty() {
         return Ok(BTreeMap::new());
     }
-    // A scalar equality lets PostgreSQL use the exact (run_id,uri) key
-    // even with a generic prepared plan. Batch distinct references once.
-    let predicate = if uris.len() == 1 {
-        "($2::text[])[1]"
-    } else {
-        "ANY($2)"
-    };
-    let sql = format!(
-        "SELECT l.uri,f.media_type,f.sha256 FROM public.process_run_files l JOIN public.files f ON f.id=l.file_id
-          WHERE l.run_id=$1 AND l.uri={predicate} AND l.deleted_at IS NULL AND f.deleted_at IS NULL AND f.purged_at IS NULL
-          AND l.uri='galaris://processes/runs/'||l.run_id::text||'/attachments/'||f.id::text
-          AND f.backend='disk' AND f.storage_key=left(f.id::text,2)||'/'||substr(f.id::text,3,2)||'/'||f.id::text
-          FOR SHARE OF l,f");
-    let rows = sqlx::query_as::<_, (String, String, String)>(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(run)
-        .bind(uris.iter().collect::<Vec<_>>())
-        .fetch_all(db)
-        .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(uri, media, digest)| (uri, json!({"media_type":media,"checksum":digest})))
-        .collect())
+    super::capabilities::files::DIGESTS.emit((db, run, uris)).await.map_err(super::capabilities::unavailable)?
 }
 
 pub(super) fn media_matches(declaration: &Value, media: &str) -> bool {
@@ -322,29 +301,19 @@ pub(super) async fn resource_sources(
         .collect::<Vec<_>>()
     {
         if let Some(info) =
-            crate::app::document::work_files::process_metadata(tx, user, role, agent, &uri).await?
+            super::capabilities::DOCUMENT_METADATA.emit((&mut *tx, user, role, agent, uri.as_str())).await.map_err(super::capabilities::unavailable)??
         {
             live.insert(uri, info);
         }
     }
     #[cfg(target_os = "linux")]
     {
-        use crate::app::file_share;
-        let ids = refs
-            .iter()
-            .filter_map(|uri| file_share::managed::file_id(uri))
-            .collect::<Vec<_>>();
-        if !ids.is_empty() {
-            let metadata = file_share::managed_metadata(tx, agent, &ids)
-                .await
-                .map_err(|_| sqlx::Error::Protocol("Cannot resolve Process attachments".into()))?;
-            for uri in refs {
-                if let Some(file) = file_share::managed::file_id(uri)
-                    && let Some((_, media, _)) = metadata.get(&file)
-                {
-                    live.insert(uri.to_owned(), json!({"media_type":media}));
-                }
-            }
+        let uris = refs.iter().map(String::as_str).collect::<Vec<_>>();
+        let metadata = super::capabilities::files::METADATA.emit((&mut **tx, agent, uris, false))
+            .await.map_err(super::capabilities::unavailable)?
+            .map_err(|_| sqlx::Error::Protocol("Cannot resolve Process attachments".into()))?;
+        for (uri, item) in metadata {
+            live.insert(uri, json!({"media_type":item.media}));
         }
     }
     Ok(live)

@@ -1,7 +1,7 @@
 //! Revalidate the sources for a legacy File Share analysis, without replaying it.
 
 use super::media_console::console_media_binding_sql;
-use crate::app::{agent, document, messenger, process};
+use crate::app::{agent, document, messenger};
 
 /// Evaluate the page candidate `p` under the selected Agent ($1). Its legacy
 /// dependency map must be nonempty and every source must be readable and
@@ -14,7 +14,7 @@ pub(crate) fn media_analysis_admission_sql(memory_source: &str, dependencies: &s
         .replace("/* Agent avatar source */", agent::avatar::media_source_sql())
         .replace("/* Memory source decision */", memory_source)
         .replace("/* catalogue dependency */", &super::catalogue_binding::catalogue_dependency_sql())
-        .replace("/* Process attachment */", &process::agent_attachment_sql())
+        .replace("/* Process attachment */", &super::process_directory::agent_attachment_sql())
         .replace("/* Console account binding */", console_media_binding_sql())
         .replace("/* Mail account binding */",include_str!("mail_binding.sql"))
         .replace("/* connected account binding */",include_str!(concat!(env!("OUT_DIR"), "/connected_binding.sql")))

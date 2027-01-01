@@ -14,22 +14,7 @@ use super::{
     storage::{Error, Library},
 };
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct Skill {
-    pub(crate) name: String,
-    pub(crate) description: String,
-    pub(crate) eager: bool,
-    pub(crate) source: Identity,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Identity {
-    pub(crate) package_id: i32,
-    pub(crate) source_code: String,
-    pub(crate) private_owner: Option<i32>,
-    pub(crate) revision: i32,
-}
+pub(crate) use crate::app::tools::{Identity, Skill};
 
 /// A read barrier for eager instructions. Acquire it before agent or Services
 /// locks, the same order used by Agent edits and Skill assignment changes.

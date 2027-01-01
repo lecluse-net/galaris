@@ -12,7 +12,7 @@ use url::Url;
 
 use crate::core::crypto::Encryption;
 
-pub(crate) struct Blobs {
+pub struct Blobs {
     client: Client,
     base: Url,
     root: Url,
@@ -36,7 +36,7 @@ fn single(value: &str) -> bool {
 }
 
 impl Blobs {
-    pub(crate) fn new(
+    pub fn new(
         base: &str,
         email: String,
         password: String,
@@ -159,7 +159,7 @@ impl Blobs {
     }
 
     fn blob_url(&self, encoded: &str) -> Option<Url> {
-        let path = crate::app::file_share::locator::decode(encoded)?;
+        let path = crate::core::util::decode_path(encoded)?;
         if path.starts_with("https://") || path.starts_with("http://") {
             let mut url = Url::parse(if encoded.contains("://") {
                 encoded
@@ -174,7 +174,7 @@ impl Blobs {
                 .path()
                 .strip_prefix(self.root.path())?
                 .strip_prefix('/')?;
-            let decoded = crate::app::file_share::locator::decode(suffix)?;
+            let decoded = crate::core::util::decode_path(suffix)?;
             let (space, key) = decoded.split_once("/blobs/")?;
             if !workspace(space) || !single(key) {
                 return None;
@@ -200,24 +200,24 @@ impl Blobs {
         // checks as a read. Never treat a URL's scheme as a workspace name.
         let url = self.blob_url(encoded)?;
         let mut parts = url.path_segments()?.rev();
-        let key = crate::app::file_share::locator::decode(parts.next()?)?;
-        let space = crate::app::file_share::locator::decode(parts.nth(1)?)?;
+        let key = crate::core::util::decode_path(parts.next()?)?;
+        let space = crate::core::util::decode_path(parts.nth(1)?)?;
         Some((space, key))
     }
 
-    pub(crate) fn name(&self, encoded: &str) -> Option<String> {
+    pub fn name(&self, encoded: &str) -> Option<String> {
         self.coordinates(encoded).map(|(_, key)| key)
     }
 
-    pub(crate) async fn readable(&self, encoded: &str) -> Option<()> {
+    pub async fn readable(&self, encoded: &str) -> Option<()> {
         self.open(encoded).await.map(|_| ())
     }
 
-    pub(crate) async fn open(&self, encoded: &str) -> Option<reqwest::Response> {
+    pub async fn open(&self, encoded: &str) -> Option<reqwest::Response> {
         self.open_range(encoded, None).await
     }
 
-    pub(crate) async fn open_range(
+    pub async fn open_range(
         &self,
         encoded: &str,
         span: Option<(u64, u64)>,
@@ -278,15 +278,15 @@ impl Blobs {
             .then_some(response)
     }
 
-    pub(crate) fn collection(encoded: &str) -> Option<String> {
-        let path = crate::app::file_share::locator::decode(encoded)?;
+    pub fn collection(encoded: &str) -> Option<String> {
+        let path = crate::core::util::decode_path(encoded)?;
         let space = path.strip_suffix('/').unwrap_or(&path);
         workspace(space).then(|| space.to_owned())
     }
 
     /// The workspace receives a new content-addressed blob. The server,
     /// not the submitted filename, selects the canonical key.
-    pub(crate) async fn upload(
+    pub async fn upload(
         &self,
         encoded: &str,
         content: Vec<u8>,

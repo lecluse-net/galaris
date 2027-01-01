@@ -2,7 +2,7 @@ use super::*;
 use crate::app::{
     lab::{mcp, routes::tests::{compact_call, compact_planner_call, reader, serve}},
     inference::store::files,
-    services::native_capabilities::LabRead,
+    lab::tools::LabRead,
 };
 
 #[tokio::test]

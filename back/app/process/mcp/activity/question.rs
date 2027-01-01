@@ -1,7 +1,14 @@
 use super::*;
-use crate::app::messenger::process_choices::Recipient;
+use crate::app::process::capabilities::{self, DESTINATION, DeliveryError, Destination, QUESTION, QuestionKind};
 
-pub(crate) struct Question {
+fn failure(error: DeliveryError) -> CapabilityError {
+    match error {
+        DeliveryError::Denied => DENIED,
+        DeliveryError::Storage | DeliveryError::Language(_) => CapabilityError::Storage,
+    }
+}
+
+pub struct Question {
     agent: i32,
     user: i32,
     work: Uuid,
@@ -10,38 +17,40 @@ pub(crate) struct Question {
     run: Uuid,
     title: String,
     registry: Vec<Value>,
-    recipient: Recipient,
+    recipient: Destination,
     current: Value,
     history: Vec<Value>,
     signature: [u8; 32],
 }
 
 impl Question {
-    pub(crate) fn signature(&self) -> [u8; 32] {
+    pub fn signature(&self) -> [u8; 32] {
         self.signature
     }
-    pub(crate) async fn admit(
+    pub async fn admit(
         tx: &mut Tx<'_>,
         work: Uuid,
         agent: i32,
-    ) -> Result<Self, InferenceError> {
+    ) -> Result<Self, CapabilityError> {
         let activity = Activity::admit(tx, work, agent).await?;
         let user = owner(tx, agent).await?;
-        let recipient = Recipient::admit(tx, agent, user).await?;
+        if activity.requester != Some(user) { return Err(DENIED); }
+        let recipient = DESTINATION.emit((&mut *tx, agent, user)).await
+            .map_err(|_| CapabilityError::Storage)?.map_err(failure)?;
         let (run,attempt,key,graph,current,history):(Uuid,Uuid,String,Value,Value,Value)=sqlx::query_as(
     "SELECT r.id,a.id,n.node_key,r.launch_snapshot#>'{definition,graph}',coalesce(n.context->'activity_question','null'::jsonb),
               coalesce(n.context->'activity_questions','[]'::jsonb)
      FROM public.process_node_runs n JOIN public.process_node_attempts a ON a.node_run_id=n.id
-     JOIN public.process_runs r ON r.id=n.run_id JOIN public.work w ON w.id=a.work_id
-     WHERE n.id=$1 AND w.id=$2 AND a.status='accepted' AND w.requester_user_id=$3 AND r.requester_user_id=$3
-     AND n.context->'native_work'=to_jsonb(w.id) AND w.data->'native_process_activity'='true' AND w.agent_id=$4 AND r.launcher_agent_id=w.requester_agent_id
+     JOIN public.process_runs r ON r.id=n.run_id
+     WHERE n.id=$1 AND a.work_id=$2 AND a.status='accepted' AND r.requester_user_id=$3
+     AND n.context->'native_work'=to_jsonb(a.work_id)
      AND r.launch_snapshot->'native_work_requester'=to_jsonb($3::integer)
      AND (r.launch_snapshot->>'mcp_dispatch_runtime'='rust'
           OR r.launch_snapshot->>'http_dispatch_runtime'='rust'
           OR (r.launch_snapshot->'native_scheduled_requester'=to_jsonb($3::integer)
               AND (r.launch_snapshot->>'event_dispatch_runtime'='rust'
-                  OR r.launch_snapshot->>'calendar_dispatch_runtime'='rust'))) FOR SHARE OF n,a,r,w")
-     .bind(activity.node).bind(work).bind(user).bind(agent).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
+                  OR r.launch_snapshot->>'calendar_dispatch_runtime'='rust'))) FOR SHARE OF n,a,r")
+     .bind(activity.node).bind(work).bind(user).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
         let task = crate::app::process::execution_plan::iteration::activity(&graph, &key)
             .filter(|node| node["kind"] == "task")
             .ok_or(DENIED)?;
@@ -69,7 +78,7 @@ impl Question {
             return Err(DENIED);
         }
         let signature = Sha256::digest(
-            serde_json::to_vec(&(activity.signature(), recipient.identity()))
+            serde_json::to_vec(&(activity.signature(), recipient))
                 .map_err(|_| DENIED)?,
         )
         .into();
@@ -88,12 +97,12 @@ impl Question {
             signature,
         })
     }
-    pub(crate) async fn call(
+    pub async fn call(
         &self,
         tx: &mut Tx<'_>,
         args: &Map<String, Value>,
         dispatch: bool,
-    ) -> Result<Value, InferenceError> {
+    ) -> Result<Value, CapabilityError> {
         if args
             .keys()
             .any(|k| !matches!(k.as_str(), "question" | "question_key" | "variables"))
@@ -169,12 +178,13 @@ impl Question {
         if let Some(key) = key {
             pending["key"] = json!(key)
         }
-        let metadata = json!({"assigned_user_id":self.user,"attempt_id":self.attempt,"run_id":self.run,"question_id":id,"outputs":declarations,
-      "input":{},"files":[],"partial":false,"decision":false});
-        let room = self
-            .recipient
-            .send(tx, id, &self.title, question, metadata)
-            .await?;
+        let request = capabilities::Question {
+            agent: self.agent, user: self.user, run: self.run, attempt: self.attempt,
+            title: &self.title, prompt: question, outputs: Value::Array(declarations),
+            kind: QuestionKind::Activity { id, destination: self.recipient },
+        };
+        let room = QUESTION.emit((&mut *tx, request)).await
+            .map_err(|_| CapabilityError::Storage)?.map_err(failure)?;
         let changed=sqlx::query("UPDATE public.process_node_runs SET context=(
         CASE WHEN context#>>'{activity_question,status}'='answered'
             THEN jsonb_set(context,'{activity_questions}',coalesce(context->'activity_questions','[]'::jsonb)||jsonb_build_array(context->'activity_question'))
@@ -188,7 +198,7 @@ impl Question {
         if changed != 1 {
             return Err(DENIED);
         }
-        crate::app::orchestration::work::scheduled_admission::request_input(tx, self.work, self.agent, id).await?;
+        capabilities::work::QUESTION.emit((&mut *tx, self.work, self.agent, id)).await.map_err(|_| CapabilityError::Storage)??;
         Ok(waiting)
     }
 }

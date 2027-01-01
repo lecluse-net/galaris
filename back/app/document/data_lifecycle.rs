@@ -605,19 +605,24 @@ async fn outcome(
 }
 
 async fn notice(db: &mut PgConnection, row: &Dataset, invalidate: bool) -> Result<(), ApiError> {
-    publish_change(db, row.id, row.owner_agent_id, row.owner_user_id, row.revision, row.lock_version, invalidate).await
+    publish_change(db, row.id, row.owner_agent_id, row.owner_user_id, row.revision, row.lock_version,
+        invalidate, super::events::UPDATED).await
 }
 
 async fn publish_change(
     db: &mut PgConnection, id: Uuid, agent: Option<i32>, user: Option<i32>,
-    revision: i32, version: i32, invalidate: bool,
+    revision: i32, version: i32, invalidate: bool, kind: &'static str,
 ) -> Result<(), ApiError> {
-    websocket::notify(db, "document.update", None, json!({
+    let mut notice = json!({
         "id":id,"node_kind":"document","owner_agent_id":agent,
         "owner_user_id":user,"revision":revision,"lock_version":version
-    })).await?;
+    });
+    if kind != super::events::UPDATED {
+        notice[super::events::LIFECYCLE] = json!(kind);
+    }
+    websocket::notify(db, super::events::UPDATED, None, notice).await?;
     if invalidate {
-        websocket::notify(db, "document.invalidate", None, json!({})).await?;
+        websocket::notify(db, crate::app::document::events::INVALIDATED, None, json!({})).await?;
     }
     Ok(())
 }
@@ -642,7 +647,8 @@ pub(crate) async fn delete(
         return Err(conflict("Dataset changed; reload before deleting"));
     }
     retire_data(&mut tx, id, row.share_id, actor.user.id).await?;
-    publish_change(&mut tx, id, row.owner_agent_id, row.owner_user_id, row.revision, row.lock_version, true).await?;
+    publish_change(&mut tx, id, row.owner_agent_id, row.owner_user_id, row.revision, row.lock_version,
+        true, super::events::DELETED).await?;
     tx.commit().await?;
     Ok(())
 }

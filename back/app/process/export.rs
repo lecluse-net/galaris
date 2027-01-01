@@ -270,6 +270,6 @@ pub(super) fn sanitize_bounded(
     preview.push_str(TRUNCATED);
     Ok(json!({"_truncated": true, "preview":preview}))
 }
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/export/mod.rs"]
 mod tests;

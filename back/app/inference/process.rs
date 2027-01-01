@@ -22,26 +22,7 @@ use uuid::Uuid;
 const PURPOSE: &str = "process.exec";
 const BINARY: &str = "galaris.process.binary-answer/v1";
 
-#[derive(sqlx::FromRow, serde::Serialize)]
-pub(crate) struct ProcessCall {
-    #[serde(skip)]
-    pub(crate) process_run_id: Uuid,
-    id: Uuid,
-    pub(crate) work_id: Option<Uuid>,
-    purpose: Option<String>,
-    provider_name: String,
-    requested_model: String,
-    effective_model: String,
-    status: String,
-    duration: f64,
-    input_tokens: i32,
-    cache_read_tokens: i32,
-    output_tokens: i32,
-    total_tokens: i32,
-    cost: f64,
-    error: Option<String>,
-    started_at: chrono::DateTime<chrono::Utc>,
-}
+use crate::app::process::capabilities::{self, ModelReply, ModelRequest, Occurrence, ProcessCall, Selector};
 
 /// Evidence for the page of runs already authorized by Process.
 pub(crate) async fn calls(
@@ -63,101 +44,34 @@ pub(crate) async fn calls(
     .await
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Tier {
-    profile_id: Option<i32>,
-    model_field: Option<String>,
-    fallback_profile_id: Option<i32>,
-}
-
-pub(crate) enum Selector {
-    Explicit(i32),
-    Gate {
-        profile: Option<i32>,
-        alternate: Option<i32>,
-    },
-    Text {
-        profile: Option<i32>,
-        tier: String,
-    },
-}
-
-impl Selector {
-    pub(crate) fn parse(
-        explicit: Option<&Value>,
-        profile: Option<&Value>,
-        task: bool,
-    ) -> Option<Self> {
-        match (explicit, profile) {
-            (Some(value), None) => Some(Self::Explicit(
-                i32::try_from(value.as_i64().filter(|id| *id > 0)?).ok()?,
-            )),
-            (None, Some(profile)) => {
-                let selection: Tier = serde_json::from_value(profile.clone()).ok()?;
-                let tier = selection
-                    .model_field
-                    .unwrap_or_else(|| "text_standard_llm_id".into());
-                if selection.profile_id.is_some_and(|id| id <= 0)
-                    || selection.fallback_profile_id.is_some_and(|id| id <= 0)
-                {
-                    return None;
-                }
-                if !task {
-                    return (tier == "decision_llm_id").then_some(Self::Gate {
-                        profile: selection.profile_id,
-                        alternate: selection.fallback_profile_id,
-                    });
-                }
-                if selection.fallback_profile_id.is_some()
-                    || !matches!(
-                        tier.as_str(),
-                        "text_ultra_low_llm_id"
-                            | "text_low_llm_id"
-                            | "text_standard_llm_id"
-                            | "text_high_llm_id"
-                    )
-                {
-                    return None;
-                }
-                Some(Self::Text {
-                    profile: selection.profile_id,
-                    tier,
-                })
-            }
-            _ => None,
-        }
-    }
-
-    pub(crate) async fn resolve(
-        &self,
-        db: &mut PgConnection,
-    ) -> Result<Option<(i32, Option<crate::app::llm::profile_selection::FallbackModel>)>, sqlx::Error> {
-        match self {
-            Self::Explicit(model) => Ok(Some((*model, None))),
-            Self::Gate { profile, .. } => Ok(gate_profile(db, *profile, false)
-                .await?
-                .map(|m| (m.llm_id, Some(m)))),
-            Self::Text { profile, tier } => {
-                Ok(crate::app::llm::profile_selection::process_tier(db, *profile, tier)
-                    .await?
-                    .map(|m| (m.llm_id, Some(m))))
-            }
-        }
-    }
-
-    pub(crate) async fn backup(
-        &self,
-        db: &mut PgConnection,
-        primary: i32,
-    ) -> Result<Option<crate::app::llm::profile_selection::FallbackModel>, sqlx::Error> {
-        let Self::Gate { alternate, .. } = self else {
-            return Ok(None);
-        };
-        Ok(gate_profile(db, *alternate, true)
+pub(super) async fn resolve_selector(
+    selector: &Selector,
+    db: &mut PgConnection,
+) -> Result<Option<(i32, Option<crate::app::llm::profile_selection::FallbackModel>)>, sqlx::Error> {
+    match selector {
+        Selector::Explicit(model) => Ok(Some((*model, None))),
+        Selector::Gate { profile, .. } => Ok(gate_profile(db, *profile, false)
             .await?
-            .filter(|m| m.llm_id != primary))
+            .map(|m| (m.llm_id, Some(m)))),
+        Selector::Text { profile, tier } => {
+            Ok(crate::app::llm::profile_selection::process_tier(db, *profile, tier)
+                .await?
+                .map(|m| (m.llm_id, Some(m))))
+        }
     }
+}
+
+async fn backup_model(
+    selector: &Selector,
+    db: &mut PgConnection,
+    primary: i32,
+) -> Result<Option<crate::app::llm::profile_selection::FallbackModel>, sqlx::Error> {
+    let Selector::Gate { alternate, .. } = selector else {
+        return Ok(None);
+    };
+    Ok(gate_profile(db, *alternate, true)
+        .await?
+        .filter(|m| m.llm_id != primary))
 }
 
 async fn gate_profile(
@@ -533,7 +447,7 @@ pub(super) async fn authorize(
             _ => false,
         }
         || !d.can_admit(db).await?
-        || !crate::app::process::authorize_decision(db, &d, &request.prompt).await?
+        || !authorize_decision(db, &d, &request.prompt).await?
     {
         return Err(denied());
     }
@@ -568,4 +482,100 @@ pub(crate) async fn profiles(db: &mut PgConnection) -> Result<Value, sqlx::Error
         json!({"profiles":rows.iter().map(|(_,profile)|profile).collect::<Vec<_>>(),
         "current_profile_id":current,"default_fallback_profile_id":fallback}),
     )
+}
+
+pub(crate) fn subscribe() {
+    capabilities::WAITING_MODELS.subscribe(|(db, ids)| Box::pin(async move {
+        sqlx::query_scalar("SELECT id FROM public.llm_inferences WHERE id=ANY($1) AND status IN ('queued','running')")
+            .bind(ids).fetch_all(db).await
+    })).expect("unique pending model responder");
+    capabilities::STOP_INFERENCE.subscribe(|(db, run, node, attempt, id)| Box::pin(async move {
+        super::store::stop_process_decision(db, run, node, attempt, id).await
+            .map_err(|_| crate::core::http::ApiError::internal())
+    })).expect("unique inference cancellation responder");
+    capabilities::INFERENCE.subscribe(|(tx, request)| Box::pin(execute(tx, request)))
+        .expect("unique inference responder");
+    capabilities::MODEL_INPUT.subscribe(|(db, run, node, attempt)| Box::pin(occurrence_input(db, run, node, attempt)))
+        .expect("unique model input responder");
+    capabilities::CALLS.subscribe(|(db, runs)| Box::pin(calls(db, runs)))
+        .expect("unique model calls responder");
+    capabilities::MODELS.subscribe(|db| Box::pin(decision_models(db)))
+        .expect("unique models responder");
+    capabilities::PROFILES.subscribe(|db| Box::pin(profiles(db)))
+        .expect("unique profiles responder");
+}
+
+async fn execute(
+    tx: &mut Transaction<'_, Postgres>,
+    request: ModelRequest<'_>,
+) -> Result<ModelReply, sqlx::Error> {
+    let ModelRequest { pool, run, node, agent, attempt, pending, selector, prompt, inputs, task } = request;
+    let Some((model, tier)) = resolve_selector(selector, tx).await? else {
+        return Ok(ModelReply::Failed);
+    };
+    let Some(requester) = crate::app::agent::lock_active_manager(tx, agent).await? else {
+        return Ok(ModelReply::Failed);
+    };
+    let backup = backup_model(selector, tx, model).await?;
+    let d = Decision { run, node, agent, attempt, requester, model, tier, backup, task };
+    if let Some(id) = pending {
+        if id != d.identity() {
+            return Ok(ModelReply::Failed);
+        }
+        return Ok(match d.observe(tx, pool).await? {
+            ResultState::Pending => ModelReply::Deferred,
+            ResultState::Complete(value) if authorize_decision(tx, &d, prompt).await? => ModelReply::Decided(value),
+            _ => ModelReply::Failed,
+        });
+    }
+    if !d.can_admit(tx).await? {
+        return Ok(ModelReply::Failed);
+    }
+    if d.budget_blocked(tx).await? {
+        return Ok(ModelReply::Deferred);
+    }
+    crate::app::process::record_attempt(tx, node, attempt, d.identity(), prompt).await?;
+    if authorize_decision(tx, &d, prompt).await? && d.enqueue(tx, pool, prompt, inputs).await? {
+        Ok(ModelReply::Waiting)
+    } else {
+        Ok(ModelReply::Failed)
+    }
+}
+
+pub(crate) async fn authorize_decision(
+    db: &mut PgConnection, d: &Decision, prompt: &str,
+) -> Result<bool, sqlx::Error> {
+    let occurrence = Occurrence {
+        run: d.run, node: d.node, agent: d.agent, attempt: d.attempt,
+        requester: d.requester, task: d.task, identity: d.identity(),
+    };
+    let Some(selector) = crate::app::process::authorize_decision(db, &occurrence, prompt).await? else {
+        return Ok(false);
+    };
+    Ok(resolve_selector(&selector, db).await? == Some((d.model, d.tier.clone()))
+        && backup_model(&selector, db, d.model).await? == d.backup)
+}
+
+use crate::app::process::capabilities::CapabilityError;
+
+impl From<CapabilityError> for super::contracts::InferenceError {
+    fn from(error: CapabilityError) -> Self {
+        match error {
+            CapabilityError::InvalidRequest(detail) => Self::InvalidRequest(detail),
+            CapabilityError::Unavailable(detail) => Self::Unavailable(detail),
+            CapabilityError::Forbidden => Self::Forbidden,
+            CapabilityError::Storage => Self::Storage,
+        }
+    }
+}
+
+impl From<super::contracts::InferenceError> for CapabilityError {
+    fn from(error: super::contracts::InferenceError) -> Self {
+        use super::contracts::InferenceError;
+        match error {
+            InferenceError::InvalidRequest(detail) => Self::InvalidRequest(detail),
+            InferenceError::Forbidden | InferenceError::ConnectionDenied => Self::Forbidden,
+            _ => Self::Storage,
+        }
+    }
 }

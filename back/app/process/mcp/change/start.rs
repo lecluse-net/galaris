@@ -1,14 +1,14 @@
 //! Local and REST launches share the engine's frozen definition and replay key.
 use super::*;
 use crate::app::process::{
-    execution_plan::Plan, native_retry, rest_activities, rest_start, scheduled_admission,
+    execution_plan::Plan, native_retry, scheduled_admission,
     signal_starts::projection,
 };
 use crate::core::crypto::Encryption;
 use sha2::{Digest, Sha256};
 
 struct Launch {
-    plan: Option<Plan>,
+    plan: Plan,
     graph: Value,
     start: String,
     supplied: Map<String, Value>,
@@ -18,10 +18,9 @@ struct Launch {
 fn compile(
     xml: &str,
     args: &Value,
-    allow_rest: bool,
     agent: i32,
     user: i32,
-) -> Result<Launch, InferenceError> {
+) -> Result<Launch, CapabilityError> {
     let selected = projection::select(xml, args["start_event_id"].as_str(), &args["retry_context"])
         .map_err(|_| INVALID)?;
     let mut graph = selected.graph().ok_or(INVALID)?;
@@ -33,24 +32,9 @@ fn compile(
     };
     crate::app::process::native_launch::assign(&mut graph, args["actor_assignments"].as_object())
         .ok_or(INVALID)?;
-    let plan = if allow_rest && rest_start::direct(&graph) {
-        None
-    } else {
-        Plan::for_requester(&graph, agent, user)
-    };
-    let typed = args["typed_values"] == true;
-    let (start, supplied) = match &plan {
-        Some(plan) => (
-            plan.start.clone(),
-            plan.launch_input(supplied, typed).map_err(|_| INVALID)?,
-        ),
-        None if allow_rest && rest_start::direct(&graph) => {
-            let (id, values) =
-                rest_start::inputs(&graph, &supplied, typed, false).ok_or(INVALID)?;
-            (id.to_owned(), values)
-        }
-        None => return Err(INVALID),
-    };
+    let plan = Plan::for_requester(&graph, agent, user).ok_or(INVALID)?;
+    let start = plan.start.clone();
+    let supplied = plan.launch_input(supplied, args["typed_values"] == true).map_err(|_| INVALID)?;
     if args["start_event_id"].as_str().is_some_and(|v| v != start) {
         return Err(INVALID);
     }
@@ -62,7 +46,7 @@ fn compile(
         supplied,
     })
 }
-fn key(args: &Value) -> Result<String, InferenceError> {
+fn key(args: &Value) -> Result<String, CapabilityError> {
     args["idempotency_key"]
         .as_str()
         .filter(|v| !v.trim().is_empty())
@@ -76,7 +60,7 @@ pub(super) async fn snapshot(
     op: Change,
     args: &Value,
     encryption: Option<&Encryption>,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     let own = matches!(op, Change::Start | Change::Retry);
     let target = if own {
         agent
@@ -95,13 +79,14 @@ pub(super) async fn snapshot(
     }
     let workflow = args["workflow_id"].as_str().ok_or(INVALID)?;
     key(args)?;
+    let engine = crate::app::process::capabilities::engines::lock_by_code(tx, "galaris").await.map_err(database)?;
     let (definition,version,generation):(i32,i32,i32)=sqlx::query_as(
         "SELECT d.id,d.lock_version,a.authorization_version FROM public.process_definitions d
          JOIN public.agents a ON a.id=$2 AND a.deleted_at IS NULL
-         JOIN public.services s ON s.id=d.service_id AND s.code='galaris'
-         WHERE d.engine_process_id=$1 AND d.deleted_at IS NULL AND d.code IS NOT NULL AND NOT d.archived
-         FOR SHARE OF d,a,s")
-        .bind(workflow).bind(target).fetch_optional(&mut **tx).await.map_err(database)?.ok_or(DENIED)?;
+
+         WHERE d.service_id=$3 AND d.engine_process_id=$1 AND d.deleted_at IS NULL AND d.code IS NOT NULL AND NOT d.archived
+         FOR SHARE OF d,a")
+        .bind(workflow).bind(target).bind(engine).fetch_optional(&mut **tx).await.map_err(database)?.ok_or(DENIED)?;
     let mut row = scheduled_admission::visible_definition(tx, target, definition, false)
         .await
         .map_err(database)?
@@ -113,7 +98,7 @@ pub(super) async fn snapshot(
         .await
         .map_err(database)?
         .ok_or(DENIED)?;
-    let launch = compile(xml, args, own && encryption.is_some(), target, requester)?;
+    let launch = compile(xml, args, target, requester)?;
     let mut state = json!({"eligible":true,"agent":agent,"target":target,"generation":generation,"definition":definition,"version":version,"revision":row.revision,"xml_hash":format!("{:x}",Sha256::digest(xml.as_bytes()))});
     if context.as_object().is_some_and(|map| !map.is_empty()) {
         state["retry_context"] = context;
@@ -128,7 +113,7 @@ pub(super) async fn snapshot(
         .await
         .map_err(|error| {
             if error.status().is_server_error() {
-                InferenceError::Storage
+                CapabilityError::Storage
             } else {
                 INVALID
             }
@@ -150,7 +135,7 @@ pub(super) async fn snapshot(
     )
     .ok_or(INVALID)?;
     if !files.is_empty() {
-        crate::app::services::native_capabilities::file_delivery_access(tx, target).await?;
+        crate::app::process::capabilities::files::delivery(tx, target).await?;
         state["files"] = Value::Array(files);
         state["import_owner"] = json!(requester);
     }
@@ -160,120 +145,49 @@ pub(super) async fn snapshot(
     {
         state["actor_assignments"] = json!(roles);
     }
-    match launch.plan {
-        Some(plan) if plan.is_local() => (),
-        Some(plan) => {
-            if !own && !plan.is_scheduled() {
+    let plan = launch.plan;
+    if !plan.is_local() {
+        if !own && !plan.is_scheduled() {
+            return Err(DENIED);
+        }
+        crate::app::process::native_launch::check_requester(tx, requester, None, target, &plan)
+            .await
+            .map_err(|error| {
+                if error.status().is_server_error() {
+                    CapabilityError::Storage
+                } else {
+                    DENIED
+                }
+            })?;
+        state["activity_owner"] = json!(requester);
+        if plan.rest_services(target).next().is_some() {
+            // Starting a process for another agent never borrows one
+            // of that agent's accounts through a Process grant.
+            if !own {
                 return Err(DENIED);
             }
-            crate::app::process::native_launch::check_requester(tx, requester, None, target, &plan)
-                .await
-                .map_err(|error| {
-                    if error.status().is_server_error() {
-                        InferenceError::Storage
-                    } else {
-                        DENIED
-                    }
-                })?;
-            state["activity_owner"] = json!(requester);
-            if plan.rest_services(target).next().is_some() {
-                // Starting a process for another agent never borrows one
-                // of that agent's accounts through a Process grant.
-                if !own {
-                    return Err(DENIED);
-                }
-                let binding = rest_start::agent_grant(tx, agent, op == Change::Retry)
-                    .await
-                    .map_err(|error| match error {
-                        crate::app::services::rest::Error::Storage(e) => database(e),
-                        crate::app::services::rest::Error::Unknown => InferenceError::Storage,
-                        _ => DENIED,
-                    })?;
-                let mut accounts = Map::new();
-                for (id, executor, service) in plan.rest_services(target) {
-                    let account = crate::app::services::rest::account_version(
-                        tx,
-                        encryption.ok_or(DENIED)?,
-                        executor,
-                        service,
-                    )
-                    .await
-                    .map_err(|error| match error {
-                        crate::app::services::rest::Error::Storage(e) => database(e),
-                        _ => DENIED,
-                    })?;
-                    accounts.insert(
-                        id.to_owned(),
-                        json!({"service":service,"agent":executor,"account":account}),
-                    );
-                }
-                state["rest_nodes"] = Value::Object(accounts);
-                state["rest"] = binding;
-            }
-        }
-        None => {
-            let path = crate::app::process::scheduled_run_router::retry::linear_path(&launch.graph)
-                .ok_or(INVALID)?;
-            if Plan::mixed(&launch.graph).is_some() {
-                state["activity_owner"] = json!(super::super::activity::owner(tx, agent).await?);
-            }
-            let task = path
-                .iter()
-                .find(|node| node["kind"] == "rest")
-                .ok_or(INVALID)?;
-            let service = task["config"]["service_code"].as_str().ok_or(INVALID)?;
-            let binding = if path[1]["kind"] == "rest" {
-                let (_, request) =
-                    rest_activities::intent(task, &launch.supplied).ok_or(INVALID)?;
-                Box::pin(rest_start::agent_request(
-                    tx,
-                    encryption.ok_or(DENIED)?,
-                    agent,
-                    service,
-                    &request,
-                    op == Change::Retry,
-                ))
-                .await
-                .map(|(binding, _)| binding)
-            } else {
-                rest_start::agent_grant(tx, agent, op == Change::Retry).await
-            }
-            .map_err(|e| match e {
-                crate::app::services::rest::Error::Storage(e) => database(e),
-                crate::app::services::rest::Error::Rejected => INVALID,
-                crate::app::services::rest::Error::Unknown => InferenceError::Storage,
-                _ => DENIED,
-            })?;
-            let mut binding = binding;
-            if path.len() > 3 {
-                let mut accounts = Map::new();
-                if binding["account"].is_string() {
-                    accounts.insert(service.to_owned(), binding["account"].clone());
-                }
-                for node in path.iter().filter(|node| node["kind"] == "rest") {
-                    let code = node["config"]["service_code"].as_str().ok_or(INVALID)?;
-                    if !accounts.contains_key(code) {
-                        let version = crate::app::services::rest::account_version(
-                            tx,
-                            encryption.ok_or(DENIED)?,
-                            agent,
-                            code,
-                        )
-                        .await
-                        .map_err(|e| match e {
-                            crate::app::services::rest::Error::Storage(e) => database(e),
-                            _ => DENIED,
-                        })?;
-                        accounts.insert(code.to_owned(), Value::String(version));
-                    }
-                }
-                binding["account"] = accounts[service].clone();
-                state["rest_accounts"] = Value::Object(accounts);
-            }
-            state["rest"] = binding;
+            let nodes = plan.rest_services(target).collect();
+            admit_rest(tx, encryption, agent, op, nodes, &mut state).await?;
         }
     }
     Ok(state)
+}
+
+use crate::app::process::capabilities::rest;
+
+async fn admit_rest(
+    tx: &mut Tx<'_>, encryption: Option<&crate::core::crypto::Encryption>, agent: i32,
+    op: Change, plan: rest::Plan<'_>, state: &mut Value,
+) -> Result<(), CapabilityError> {
+    let receipt = rest::ADMIT.emit((tx, encryption.ok_or(DENIED)?, agent, op == Change::Retry, plan))
+        .await.map_err(|_| CapabilityError::Storage)?.map_err(|error| match error {
+            rest::Error::Storage(error) => database(error),
+            rest::Error::Rejected => INVALID,
+            rest::Error::Unknown => CapabilityError::Storage,
+            rest::Error::Denied => DENIED,
+        })?;
+    state.as_object_mut().ok_or(INVALID)?.extend(receipt);
+    Ok(())
 }
 
 fn attach_context(origin: &mut Value, before: &Value) {
@@ -308,7 +222,7 @@ pub(super) async fn apply(
     args: &Value,
     before: &Value,
     work: Option<Uuid>,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, CapabilityError> {
     let agent = integer(&before["target"])?;
     let definition = integer(&before["definition"])?;
     let work = if before["target"] == before["agent"] {
@@ -343,17 +257,13 @@ pub(super) async fn apply(
     } = compile(
         xml,
         args,
-        before["rest"].is_object() && before["agent"] == before["target"],
         agent,
         crate::app::agent::lock_active_manager(tx, agent)
             .await
             .map_err(database)?
             .ok_or(DENIED)?,
     )?;
-    if plan.as_ref().is_some_and(|p| {
-        !p.is_local()
-            && !before["activity_owner"].is_number()
-    }) {
+    if !plan.is_local() && !before["activity_owner"].is_number() {
         return Err(INVALID);
     }
     let fingerprint = format!(
@@ -375,48 +285,6 @@ pub(super) async fn apply(
     let (run, status, engine, deduplicated) = match existing {
         Some((run, status, engine, true)) => (run, status, engine, true),
         Some(_) => return Err(DENIED),
-        None if plan.is_none() => {
-            let mut origin = json!({"mcp_dispatch_runtime":"rust","mcp_request":fingerprint,"mcp_rest":before["rest"]});
-            attach_context(&mut origin, before);
-            if before["activity_owner"].is_number() {
-                origin["native_mcp_requester"] = before["activity_owner"].clone();
-                origin["native_work_requester"] = before["activity_owner"].clone();
-            }
-            if let Some(accounts) = before.get("rest_accounts") {
-                origin["mcp_rest_accounts"] = accounts.clone();
-            }
-            let mut savepoint = sqlx::Acquire::begin(&mut *tx).await.map_err(database)?;
-            let result = Box::pin(rest_start::admit(
-                &mut savepoint,
-                agent,
-                definition,
-                row,
-                graph,
-                supplied,
-                Some(&key),
-                origin,
-                rest_start::Launcher::Agent {
-                    work,
-                    provided: &args["input"],
-                },
-            ))
-            .await;
-            let run = match result {
-                Ok(run) => {
-                    savepoint.commit().await.map_err(database)?;
-                    run
-                }
-                Err(error) => {
-                    savepoint.rollback().await.map_err(database)?;
-                    return Err(if error.status().is_server_error() {
-                        InferenceError::Storage
-                    } else {
-                        INVALID
-                    });
-                }
-            };
-            (run, "running".into(), Some(run.to_string()), false)
-        }
         None => {
             let mut origin = json!({"mcp_dispatch_runtime":"rust","mcp_request":fingerprint,
                 "native_work_requester":before["activity_owner"],"native_mcp_requester":before["activity_owner"]});
@@ -426,7 +294,7 @@ pub(super) async fn apply(
                 agent,
                 definition,
                 row,
-                plan.ok_or(INVALID)?,
+                plan,
                 graph,
                 supplied,
                 Some(&key),
@@ -455,7 +323,7 @@ pub(super) async fn apply(
             .await
             .map_err(|error| {
                 if error.status().is_server_error() {
-                    InferenceError::Storage
+                    CapabilityError::Storage
                 } else {
                     DENIED
                 }

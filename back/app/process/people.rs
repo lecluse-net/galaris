@@ -11,10 +11,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};
 
 use crate::{
-    app::{
-        contact::reachable::{self, Route},
-        messenger,
-    },
+    app::process::capabilities::DIRECTORY,
     core::{
         http::{ApiError, AppState},
         user::Actor,
@@ -102,68 +99,19 @@ async fn humans(
         .filter(|id| *id > 0)
         .ok_or_else(|| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid agent_id"))?;
     // Messenger verifies scope before discovery and when recording identities.
-    let users = messenger::search_agent_users(&state, &actor, &headers, agent, "", EDIT).await?;
+    let resolve = DIRECTORY.emit((&state, &actor, &headers, agent, EDIT)).await
+        .map_err(|_| ApiError::internal())??;
     let (mut tx, global) = scope(&state, &actor, &headers, EDIT).await?;
     actor.lock_identity(&mut tx, &headers).await?;
     if !global && !crate::app::agent::managed(&mut *tx, agent, actor.user.id, false).await? {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "Agent outside management scope"));
     }
-    let choices = human_choices(&mut tx, agent, users).await?;
+    let choices = resolve(&mut tx).await?.into_iter()
+        .map(|(id, label)| Choice { id, label, has_avatar: None }).collect();
     tx.commit().await?;
     Ok(Json(choices))
 }
 
-async fn human_choices(
-    tx: &mut Transaction<'_, Postgres>,
-    agent: i32,
-    users: Vec<messenger::DirectoryUser>,
-) -> Result<Vec<Choice>, sqlx::Error> {
-    let rows = messenger::human_directory_users(tx, agent, users).await?;
-    let routes = rows
-        .into_iter()
-        .map(
-            |(
-                connection_id,
-                service_id,
-                platform,
-                messenger_user_id,
-                external_id,
-                display_name,
-                galaris_user_id,
-            )| Route {
-                connection_id,
-                service_id,
-                platform,
-                messenger_user_id,
-                external_id,
-                display_name,
-                galaris_user_id,
-                is_ai: false,
-                agent_id: None,
-            },
-        )
-        .collect();
-    // Resolve private aliases before filtering by local account, as several
-    // remote identities can belong to one canonical contact.
-    let humans = reachable::list_reachable_humans(tx, agent, routes).await?;
-    let ids = humans
-        .iter()
-        .filter_map(|h| h.galaris_user_id)
-        .collect::<Vec<_>>();
-    let mut active = crate::core::user::active_ids(tx, &ids).await?;
-    Ok(humans
-        .into_iter()
-        .filter_map(|human| {
-            let id = human.galaris_user_id?;
-            active.remove(&id).then_some(Choice {
-                id,
-                label: human.display_name,
-                has_avatar: None,
-            })
-        })
-        .collect())
-}
-
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/people/mod.rs"]
 mod tests;

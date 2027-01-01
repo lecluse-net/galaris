@@ -19,14 +19,15 @@ async fn call(
     agent: i32,
     name: &str,
     args: Value,
-) -> Result<Value, InferenceError> {
-    process_directory::read(tx, agent, name, args.as_object().unwrap().clone()).await
+) -> Result<Value, CapabilityError> {
+    process_directory::read(tx, agent, name, args.as_object().unwrap().clone()).await.map_err(Into::into)
 }
 
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL and a disposable file store"]
 async fn postgres_process_directory_attachments_page_verify_bytes_and_recheck_grants()
 -> Result<(), Box<dyn std::error::Error>> {
+    crate::subscribe_process_events();
     let env = Settings::from_env()?;
     assert_eq!(env.app_env, "test");
     assert_eq!(env.database.name, "rust_test");
@@ -138,7 +139,7 @@ async fn postgres_process_directory_attachments_page_verify_bytes_and_recheck_gr
     );
     assert_eq!(
         fetch(&mut tx, viewer, run, unrelated, false).await,
-        Err(InferenceError::Forbidden)
+        Err(CapabilityError::Forbidden)
     );
     assert_eq!(
         fetch(&mut tx, viewer, run, large, true).await?.1.unwrap(),
@@ -156,7 +157,7 @@ async fn postgres_process_directory_attachments_page_verify_bytes_and_recheck_gr
     ] {
         assert_eq!(
             call(&mut tx, viewer, name, json!({"uri":target})).await,
-            Err(InferenceError::Forbidden)
+            Err(CapabilityError::Forbidden)
         );
     }
     assert_eq!(
@@ -174,7 +175,7 @@ async fn postgres_process_directory_attachments_page_verify_bytes_and_recheck_gr
         .await?;
     assert_eq!(
         fetch(&mut tx, owner, run, small, false).await,
-        Err(InferenceError::Forbidden)
+        Err(CapabilityError::Forbidden)
     );
     assert_eq!(list(&mut tx, owner, run, 0, 50).await?.len(), 1);
     tx.rollback().await?;

@@ -32,7 +32,7 @@ const fn membership_update(table: &'static str) -> Object {
     ))
 }
 
-pub(super) const OBJECTS: &[&Object] = &[
+pub const OBJECTS: &[&Object] = &[
     // Keep membership live and lockable. Activity and delegation belong to the caller.
     &Object::view("agent_team_peers", "
         SELECT mine.agent_id, team.id AS team_id, peer.agent_id AS peer_id

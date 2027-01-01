@@ -1,3 +1,4 @@
+#[cfg(galaris_server)]
 use futures_util::stream;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -7,9 +8,10 @@ use super::plan::{
     Recovery,
 };
 use super::*;
+#[cfg(galaris_server)]
 use crate::app::inference::{
     contracts::{
-        Completion, DriverEvent, DriverStream, InferenceDriver, InferenceOrigin, InferenceRequest,
+        Output, Completion, DriverEvent, DriverStream, InferenceDriver, InferenceOrigin, InferenceRequest,
         ModelParameters,
     },
     facade::InferenceFacade,
@@ -59,11 +61,12 @@ fn driver_declarations_set_the_route_and_effort_matrix() {
     assert_eq!(driver_choices(non_galaris), [DispatchChoice::EXEC_STANDARD]);
 }
 
+#[cfg(galaris_server)]
 #[test]
 fn work_execution_projects_only_a_choice_permitted_by_its_dispatcher() {
     let selection = inferred(work_dispatch(internal(), WorkConstraints::default()).unwrap());
     let mut frozen = json!({
-        "purpose":"agent.dispatch", "output":selection.output().unwrap(),
+        "purpose":"agent.dispatch", "output":crate::app::orchestration::dispatch_output::output(&selection).unwrap(),
         "work_dispatch_choices":selection.choices(),
     });
     let plan = json!({"route":"PLAN","effort":"high","organization":"direct"});
@@ -287,8 +290,10 @@ fn conversation_reply_gate_preserves_peer_policy_and_human_directness() {
     }
 }
 
+#[cfg(galaris_server)]
 struct ScriptedDecision;
 
+#[cfg(galaris_server)]
 impl InferenceDriver for ScriptedDecision {
     fn stream(&self, request: InferenceRequest) -> DriverStream {
         assert!(matches!(request.output, Output::ToolJson { .. }));
@@ -300,6 +305,7 @@ impl InferenceDriver for ScriptedDecision {
     }
 }
 
+#[cfg(galaris_server)]
 #[tokio::test]
 async fn typed_routing_runs_through_the_model_neutral_facade() {
     let selection = inferred(work_dispatch(internal(), WorkConstraints::default()).unwrap());
@@ -311,7 +317,7 @@ async fn typed_routing_runs_through_the_model_neutral_facade() {
         system_prompt: String::new(),
         history: Vec::new(),
         parameters: ModelParameters::default(),
-        output: selection.output().unwrap(),
+        output: crate::app::orchestration::dispatch_output::output(&selection).unwrap(),
         purpose: "agent_dispatch".into(),
         deadline_seconds: None,
     };

@@ -31,7 +31,7 @@ type AssignEndpoint = for<'a, 'pool> fn(
 ) -> BoxFuture<'a, Result<Vec<Invalidation>, ApiError>>;
 
 #[async_trait::async_trait]
-pub(crate) trait PortraitResource: Send + Sync {
+pub trait PortraitResource: Send + Sync {
     async fn lock_digest(
         &self, tx: &mut Transaction<'_, Postgres>, caller: i32, manager: i32,
     ) -> Result<String, DirectoryError>;
@@ -41,11 +41,11 @@ pub(crate) trait PortraitResource: Send + Sync {
     ) -> Result<Vec<u8>, DirectoryError>;
 }
 
-pub(crate) struct DriverSettings {
+pub struct DriverSettings {
     pub use_planner: bool,
 }
 
-pub(crate) struct Catalogue {
+pub struct Catalogue {
     pub driver_settings: fn(&str) -> Option<DriverSettings>,
     pub lock_profiles: for<'a> fn(&'a mut PgConnection, &'a [i32]) -> Read<'a, Vec<i32>>,
     pub lock_capability: for<'a> fn(&'a mut PgConnection, i32, &'a str) -> Read<'a, Option<i32>>,
@@ -62,7 +62,7 @@ pub(crate) struct Catalogue {
 
 static CATALOGUE: OnceLock<Catalogue> = OnceLock::new();
 
-pub(crate) fn bind(catalogue: Catalogue) {
+pub fn bind(catalogue: Catalogue) {
     CATALOGUE.get_or_init(|| catalogue);
 }
 

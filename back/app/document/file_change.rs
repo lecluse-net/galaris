@@ -528,7 +528,7 @@ pub(crate) async fn apply(
     if lock_version != row.lock_version {
         websocket::notify(
             tx,
-            "document.update",
+            crate::app::document::events::UPDATED,
             None,
             json!({"id":row.id,"node_kind":"document","owner_agent_id":row.owner_agent_id,
                 "owner_user_id":row.owner_user_id,"revision":revision,"lock_version":lock_version}),

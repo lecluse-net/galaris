@@ -253,7 +253,7 @@ async fn finish_public_response(
             Some(row) => super::realtime::publish_public(&mut tx, row).await?,
             None => super::realtime::publish_update(&mut tx, id).await?,
         }
-        websocket::notify(&mut tx, "document.invalidate", None, json!({})).await?;
+        websocket::notify(&mut tx, crate::app::document::events::INVALIDATED, None, json!({})).await?;
     }
     // An authorized revocation can remove the writer's only read path.
     // Commit the policy, but do not return a Document they can no longer read.
@@ -402,7 +402,7 @@ async fn edit_in(
     // command also advances the source version when its effect is masked.
     let version = advance_version(tx, actor.user.id, id, context.lock_version).await?;
     super::realtime::publish_update(tx, id).await?;
-    websocket::notify(tx, "document.invalidate", None, json!({})).await?;
+    websocket::notify(tx, crate::app::document::events::INVALIDATED, None, json!({})).await?;
 
     // An administrator acting through a write grant can revoke their own
     // read path. Commit the change without returning the revoked policy.

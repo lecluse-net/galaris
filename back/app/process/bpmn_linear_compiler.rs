@@ -199,18 +199,12 @@ struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            schema_version: "galaris.bpmn/v1".into(),
+            schema_version: "galaris.bpmn/v2".into(),
             token_semantics: "galaris".into(),
             execution_agent_id: None,
             actors: vec![],
             variables: vec![],
         }
-    }
-}
-
-impl Settings {
-    fn typed(&self) -> bool {
-        self.schema_version == "galaris.bpmn/v2"
     }
 }
 
@@ -224,7 +218,7 @@ struct Selections {
 }
 
 impl Selections {
-    fn admits(&self, registry: &Registry, kind: &str, typed: bool, repeated: bool) -> bool {
+    fn admits(&self, registry: &Registry, kind: &str, repeated: bool) -> bool {
         if self.inputs.is_empty() && self.outputs.is_empty() {
             return true;
         }
@@ -239,7 +233,7 @@ impl Selections {
             "for" | "while" => !repeated,
             _ => false,
         };
-        typed && valid_ports && registry.selects(&self.inputs) && registry.selects(&self.outputs)
+        valid_ports && registry.selects(&self.inputs) && registry.selects(&self.outputs)
     }
 }
 
@@ -749,7 +743,7 @@ fn node<'xml>(
         config = serde_json::from_str(&configuration.text).ok()?;
         if let Some(embedded) = embedded {
             if let Some(marker) = config.remove("loop_kind") {
-                if repeated.is_some() || !settings.typed() {
+                if repeated.is_some() {
                     return None;
                 }
                 kind = match marker.as_str()? {
@@ -795,8 +789,7 @@ fn node<'xml>(
         kind = "foreach";
         let array = config.get("array_variable")?.as_str()?;
         let item = config.get("item_variable")?.as_str()?;
-        if !settings.typed()
-            || config.len() != 2
+        if config.len() != 2
             || array == item
             || !registry.is_array(array)?
             || registry.is_array(item).is_none()
@@ -812,7 +805,7 @@ fn node<'xml>(
         kind = activities::activity_kind(kind, &mut config)?;
     }
     let called_element = if kind == "call" {
-        calls::reference(node, &config, settings.typed())?
+        calls::reference(node, &config)?
     } else {
         None
     };
@@ -848,7 +841,7 @@ fn node<'xml>(
         if let Some(role) = config.get("actor") {
             actors.get(role.as_str()?)?;
         }
-        if !settings.typed() || repeated.is_some() || kind == "if" && !selections.outputs.is_empty()
+        if repeated.is_some() || kind == "if" && !selections.outputs.is_empty()
         {
             return None;
         }
@@ -873,8 +866,7 @@ fn node<'xml>(
             _ => return None,
         }
     } else if kind == "python" {
-        if !settings.typed()
-            || repeated.is_some()
+        if repeated.is_some()
             || !direct_python_config(config.keys().map(String::as_str), |key| config.get(key))
         {
             return None;
@@ -883,14 +875,13 @@ fn node<'xml>(
         if kind == "tool_call" && repeated.is_some() {
             return None;
         }
-        activities::read(kind, &mut config, settings.typed(), actors)?;
+        activities::read(kind, &mut config, actors)?;
         if kind == "code" {
             config.remove("actor");
         }
     } else if kind == "if" && config.get("mode").and_then(Value::as_str) == Some("human") {
         human::binary_config(&config, &selections.inputs)?;
-        if !settings.typed()
-            || actors.get(config.get("actor")?.as_str()?) != Some(&actors::Kind::Human)
+        if actors.get(config.get("actor")?.as_str()?) != Some(&actors::Kind::Human)
             || config
                 .get("human_prompt_variable")
                 .and_then(Value::as_str)
@@ -899,7 +890,7 @@ fn node<'xml>(
             return None;
         }
     } else if kind == "if" && config.get("mode").and_then(Value::as_str) == Some("code") {
-        if !settings.typed() || !selections.outputs.is_empty() || !calculation_config(&config, true) {
+        if !selections.outputs.is_empty() || !calculation_config(&config, true) {
             return None;
         }
     } else if kind == "if" && !selections.inputs.is_empty() {
@@ -952,19 +943,10 @@ fn node<'xml>(
         && config.get("actor").and_then(Value::as_str) == Some("_launching_agent")
     {
         // The editor emits this implicit actor for an empty native workflow.
-    } else if kind == "end" && !config.is_empty() {
-        // The owner ignores this retired payload, even though its exact XML
-        // remains in the current definition and in its historical revisions.
-        if settings.schema_version != "galaris.bpmn/v1"
-            || config.len() != 1
-            || config.remove("output").is_none()
-        {
-            return None;
-        }
     } else if !matches!(kind, "call" | "for" | "while" | "foreach") && !config.is_empty() {
         return None;
     }
-    if !selections.admits(registry, kind, settings.typed(), repeated.is_some()) {
+    if !selections.admits(registry, kind, repeated.is_some()) {
         return None;
     }
     let node = Node {
@@ -983,7 +965,7 @@ fn node<'xml>(
         human_performer,
         direction,
     };
-    collections::validates(&node, registry, settings.typed()).then_some(node)
+    collections::validates(&node, registry).then_some(node)
 }
 
 fn flow(element: &Element) -> Option<Flow> {
@@ -1423,12 +1405,9 @@ fn workflow_settings(element: &Element) -> Option<Settings> {
         return None;
     }
     let settings: Settings = serde_json::from_str(&element.text).ok()?;
-    if !matches!(
-        settings.schema_version.as_str(),
-        "galaris.bpmn/v1" | "galaris.bpmn/v2"
-    ) || !matches!(settings.token_semantics.as_str(), "galaris" | "bpmn")
+    if settings.schema_version != "galaris.bpmn/v2"
+        || !matches!(settings.token_semantics.as_str(), "galaris" | "bpmn")
         || settings.execution_agent_id.is_some_and(|id| id <= 0)
-        || !settings.typed() && !settings.variables.is_empty()
     {
         return None;
     }

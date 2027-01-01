@@ -1,7 +1,7 @@
 //! Exact Nextcloud WebDAV descriptors for live catalogue admission.
 use crate::core::util::decode_path as decode;
 
-pub(crate) struct Entry {
+pub struct Entry {
     pub path: String,
     pub directory: bool,
     pub size: u64,
@@ -17,7 +17,7 @@ use url::Url;
 mod mutation;
 const BODY: &str = r#"<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getetag/><d:getlastmodified/><d:getcontenttype/></d:prop></d:propfind>"#;
 
-pub(crate) struct WebDav {
+pub struct WebDav {
     client: Client,
     root: Url,
     login: String,
@@ -92,7 +92,7 @@ fn validate(request: &Url, xml: &[u8]) -> Option<Descriptor> {
 }
 
 impl WebDav {
-    pub(crate) fn new(base: &str, login: String, password: String) -> Option<Self> {
+    pub fn new(base: &str, login: String, password: String) -> Option<Self> {
         let mut root = Url::parse(base).ok()?;
         if !matches!(root.scheme(), "https" | "http")
             || root.query().is_some()
@@ -185,15 +185,15 @@ impl WebDav {
         Ok((url, xml))
     }
 
-    pub(crate) async fn readable(&self, encoded: &str) -> Option<()> {
+    pub async fn readable(&self, encoded: &str) -> Option<()> {
         self.descriptor(encoded).await.map(|_| ())
     }
 
-    pub(crate) async fn open(&self, encoded: &str) -> Option<reqwest::Response> {
+    pub async fn open(&self, encoded: &str) -> Option<reqwest::Response> {
         self.open_range(encoded, None).await
     }
 
-    pub(crate) async fn open_range(
+    pub async fn open_range(
         &self,
         encoded: &str,
         span: Option<(u64, u64)>,
@@ -222,7 +222,7 @@ impl WebDav {
         Some(response)
     }
 
-    pub(crate) async fn checksum(&self, encoded: &str) -> Option<String> {
+    pub async fn checksum(&self, encoded: &str) -> Option<String> {
         // Hash every byte without holding the resource in memory.
         let mut response = self.open(encoded).await?;
         let mut hash = Sha256::new();
@@ -234,7 +234,7 @@ impl WebDav {
 }
 
 impl WebDav {
-    pub(crate) async fn browse(&self, encoded: &str, list: bool) -> Result<Vec<Entry>, StatusCode> {
+    pub async fn browse(&self, encoded: &str, list: bool) -> Result<Vec<Entry>, StatusCode> {
         let (url, xml) = self
             .properties(encoded, if list { "1" } else { "0" })
             .await?;

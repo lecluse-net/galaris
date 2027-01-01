@@ -4,14 +4,14 @@ use serde::Serialize;
 use sqlx::{FromRow, PgConnection};
 
 #[derive(Serialize, FromRow)]
-pub(crate) struct OptionView {
-    pub(crate) id: i32,
-    pub(crate) label: String,
+pub struct OptionView {
+    pub id: i32,
+    pub label: String,
     #[serde(skip)]
-    pub(crate) code: Option<String>,
+    pub code: Option<String>,
 }
 
-pub(crate) async fn options(
+pub async fn options(
     db: &mut PgConnection,
     agent: i32,
     definition: Option<i32>,

@@ -119,7 +119,7 @@ async fn respond(
 
 // Only the closed graph profile is supported here. No imported resource is
 // fetched and a diagram outside the compiler's profile is never reserialized.
-pub(crate) fn compiled(xml: &str) -> Option<Value> {
+pub fn compiled(xml: &str) -> Option<Value> {
     if let Some(model) = super::signal_deliveries::profile::model(xml) { return Some(model); }
     let mut result = validation::validate(&json!({"xml":xml}))?;
     let doc = roxmltree::Document::parse(xml).ok()?;
@@ -157,8 +157,8 @@ impl Saved {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/definition_detail/mod.rs"]
 mod tests;
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 pub(super) use tests::verify;

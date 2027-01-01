@@ -691,7 +691,7 @@ async fn postgres_n8n_diagnostics_and_process_catalogue_enforce_rights_and_do_no
     let process_admin = token(&pool, &key, &["PROCESS_ADMIN"]).await;
     let catalogue_admin = token(&pool, &key, &["PROCESS_ADMIN", "AGENT_MANAGE_ALL"]).await;
     let host = "https://galaris.example.invalid/";
-    let app = crate::app::process::engine_settings(host.into())
+    let app = super::engine_settings(host.into())
         .merge(external_discovery::routes(
             vec![DefinitionDiscovery {
                 service_code: SERVICE_CODE,

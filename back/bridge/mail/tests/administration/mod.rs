@@ -579,7 +579,7 @@ async fn check_delivery(
     code: &str,
 ) -> Result<(), sqlx::Error> {
     use crate::{
-        app::services::native_capabilities::mail::{Change, Read},
+        app::messenger::mail_tools::{Change, Read},
         bridge::mail::agent::Plan,
     };
     let mut tx = pool.begin().await?;

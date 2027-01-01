@@ -1,3 +1,4 @@
+use crate::app::file_share;
 use axum::http::header;
 use std::{fs, time::Duration};
 
@@ -17,6 +18,7 @@ impl Drop for TempStore {
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL and a disposable file store"]
 async fn postgres_process_run_download_binds_token_expiry_file_and_launcher_access() {
+    crate::subscribe_process_events();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

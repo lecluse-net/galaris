@@ -8,18 +8,18 @@ use uuid::Uuid;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Kind {
+pub enum Kind {
     Agent,
     User,
     Team,
 }
 
-pub(crate) type Principal = (Kind, i32);
+pub type Principal = (Kind, i32);
 
 /// Called after the resource owner has authorized the transfer and locked
 /// both the resource and its policy. Preserve the old owner's edit grant and
 /// remove only the new owner's explicit grant. Group inheritance stays intact.
-pub(crate) async fn transfer_grants(
+pub async fn transfer_grants(
     tx: &mut Transaction<'_, Postgres>,
     share_id: Uuid,
     prior_agent: Option<i32>,
@@ -67,14 +67,14 @@ pub(crate) async fn transfer_grants(
 }
 
 #[derive(Clone, Serialize)]
-pub(crate) struct Collaborator {
-    pub(crate) kind: Kind,
-    pub(crate) id: i32,
-    pub(crate) label: String,
-    pub(crate) group_ids: Vec<i32>,
-    pub(crate) avatar_url: Option<String>,
-    pub(crate) has_avatar: bool,
-    pub(crate) can_write: bool,
+pub struct Collaborator {
+    pub kind: Kind,
+    pub id: i32,
+    pub label: String,
+    pub group_ids: Vec<i32>,
+    pub avatar_url: Option<String>,
+    pub has_avatar: bool,
+    pub can_write: bool,
 }
 
 impl Collaborator {
@@ -97,54 +97,54 @@ impl Collaborator {
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Level {
+pub enum Level {
     Private,
     Groups,
     Public,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
-pub(crate) struct Grant {
-    pub(crate) kind: Kind,
-    pub(crate) id: i32,
+pub struct Grant {
+    pub kind: Kind,
+    pub id: i32,
     #[serde(default)]
-    pub(crate) can_write: bool,
+    pub can_write: bool,
 }
 
 #[derive(Deserialize)]
-pub(crate) struct Update {
-    pub(crate) level: Level,
+pub struct Update {
+    pub level: Level,
     #[serde(default)]
-    pub(crate) can_write: bool,
-    pub(crate) grants: Vec<Grant>,
-    pub(crate) expected_lock_version: i32,
+    pub can_write: bool,
+    pub grants: Vec<Grant>,
+    pub expected_lock_version: i32,
 }
 
 #[derive(Deserialize)]
-pub(crate) struct SingleGrantUpdate {
-    pub(crate) kind: Kind,
-    pub(crate) id: i32,
+pub struct SingleGrantUpdate {
+    pub kind: Kind,
+    pub id: i32,
     // Explicit null removes a grant. Omitting the field is not a removal.
     #[serde(deserialize_with = "Deserialize::deserialize")]
-    pub(crate) can_write: Option<bool>,
-    pub(crate) expected_lock_version: i32,
+    pub can_write: Option<bool>,
+    pub expected_lock_version: i32,
 }
 
 #[derive(Serialize)]
-pub(crate) struct State {
+pub struct State {
     lock_version: i32,
     can_manage: bool,
-    pub(crate) grants: Vec<Collaborator>,
+    pub grants: Vec<Collaborator>,
     options: Vec<Collaborator>,
-    pub(crate) level: Level,
-    pub(crate) can_write: bool,
+    pub level: Level,
+    pub can_write: bool,
     owner: Option<Collaborator>,
-    pub(crate) owner_groups: Vec<Collaborator>,
+    pub owner_groups: Vec<Collaborator>,
 }
 
 impl State {
     /// Project a new private resource without creating a share record.
-    pub(crate) fn preview(directory: &[Collaborator], owner: Principal) -> Self {
+    pub fn preview(directory: &[Collaborator], owner: Principal) -> Self {
         Self::from_directory(directory, Some(owner), true, 1)
     }
 
@@ -188,7 +188,7 @@ impl State {
         }
     }
 
-    pub(crate) fn offers_recipient(&self, principal: Principal) -> bool {
+    pub fn offers_recipient(&self, principal: Principal) -> bool {
         self.options
             .iter()
             .any(|option| option.principal() == principal)
@@ -196,7 +196,7 @@ impl State {
 }
 
 #[derive(Debug)]
-pub(crate) enum UpdateError {
+pub enum UpdateError {
     NotManager,
     Conflict,
     UnknownRecipient,
@@ -211,7 +211,7 @@ impl From<sqlx::Error> for UpdateError {
 }
 
 #[derive(FromRow)]
-pub(crate) struct Policy {
+pub struct Policy {
     id: Uuid,
     global_access: i32,
     group_access: i32,
@@ -220,13 +220,13 @@ pub(crate) struct Policy {
 }
 
 impl Policy {
-    pub(crate) fn revision(&self) -> i32 {
+    pub fn revision(&self) -> i32 {
         self.revision
     }
 
     /// The caller creates the owning resource in the same transaction. Read
     /// the actual defaults from the new row before applying its first grants.
-    pub(crate) async fn create(
+    pub async fn create(
         db: &mut PgConnection,
         key: Uuid,
         kind: &str,
@@ -243,7 +243,7 @@ impl Policy {
         .await
     }
 
-    pub(crate) async fn read(
+    pub async fn read(
         db: &mut PgConnection,
         share_id: Uuid,
         resource_kind: &str,
@@ -253,7 +253,7 @@ impl Policy {
             .remove(&share_id))
     }
 
-    pub(crate) async fn read_many(
+    pub async fn read_many(
         db: &mut PgConnection,
         share_ids: &[Uuid],
         resource_kind: &str,
@@ -279,7 +279,7 @@ impl Policy {
         Ok(policies.into_iter().map(|p| (p.id, p)).collect())
     }
 
-    pub(crate) fn state(
+    pub fn state(
         &self,
         directory: &[Collaborator],
         owner: Option<Principal>,
@@ -337,7 +337,7 @@ impl Policy {
     }
 
     /// Amend just one explicit grant without rewriting inherited groups.
-    pub(crate) async fn set_agent(
+    pub async fn set_agent(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         current: &State,
@@ -367,7 +367,7 @@ impl Policy {
         Ok(())
     }
 
-    pub(crate) async fn replace(
+    pub async fn replace(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         current: &State,
@@ -414,7 +414,7 @@ impl Policy {
 }
 
 impl Update {
-    pub(crate) fn validate(&self, current: &State) -> Result<(), UpdateError> {
+    pub fn validate(&self, current: &State) -> Result<(), UpdateError> {
         if self.expected_lock_version < 1 || self.grants.iter().any(|p| p.id < 1) {
             return Err(UpdateError::Invalid("Invalid sharing request"));
         }

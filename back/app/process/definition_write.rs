@@ -133,7 +133,7 @@ async fn create(
     };
     let (xml, sources, model) = definition_validation::prepare(&code, &body).await?;
     definition_validation::check_calls(&mut tx, &actor, &code, &model).await?;
-    let service: i32 = crate::app::services::management_read::lock_by_code(&mut tx, "galaris")
+    let service: i32 = crate::app::process::capabilities::engines::lock_by_code(&mut tx, "galaris")
         .await?
         .ok_or_else(|| {
             ApiError::new(
@@ -269,8 +269,8 @@ async fn update(
         .into_response())
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/definition_write/mod.rs"]
 mod tests;
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 pub(super) use tests::verify;

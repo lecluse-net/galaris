@@ -6,7 +6,6 @@ use super::{
     realtime::{self, Status},
     scheduled_admission::PROFILE,
 };
-use crate::app::messenger::process_choices::{self, Recipient};
 use serde_json::{Value, json};
 use sqlx::{Acquire, PgConnection, PgPool, Postgres, Transaction};
 use std::time::Duration;
@@ -15,16 +14,6 @@ use uuid::Uuid;
 
 mod delivery;
 type Tx<'a> = Transaction<'a, Postgres>;
-
-// Untyped human tasks persist the summary on their node only. It never
-// declares or updates a process variable, even if the key is named "text".
-pub(super) fn valid_summary(value: &Value) -> bool {
-    value.as_object().is_some_and(|fields| {
-        fields.len() == 1
-            && fields.get("text").and_then(Value::as_str)
-                .is_some_and(|text| !text.trim().is_empty() && !text.contains('\0'))
-    })
-}
 
 pub(super) async fn arm(
     db: &mut PgConnection,
@@ -71,15 +60,15 @@ pub(super) async fn current(
     user: i32,
     binary: bool,
 ) -> Result<bool, sqlx::Error> {
-    let Some((run,snapshot,key,data)) = sqlx::query_as::<_,(Uuid,Value,String,Value)>(
-        "SELECT r.id,r.launch_snapshot,n.node_key,r.data || coalesce(r.engine_metadata->'native'->'iteration_inputs',jsonb_build_object()) AS data
+    let Some((run,snapshot,key,data,room)) = sqlx::query_as::<_,(Uuid,Value,String,Value,Option<String>)>(
+        "SELECT r.id,r.launch_snapshot,n.node_key,r.data || coalesce(r.engine_metadata->'native'->'iteration_inputs',jsonb_build_object()) AS data,n.context#>>'{human_request_delivery,room_id}'
          FROM public.process_node_attempts a JOIN public.process_node_runs n ON n.id=a.node_run_id
-         JOIN public.process_runs r ON r.id=n.run_id JOIN public.messenger_interactions i ON i.id=a.id
+         JOIN public.process_runs r ON r.id=n.run_id
          WHERE a.id=$1 AND a.status='human_waiting' AND n.status='waiting' AND n.context->'native_human'=to_jsonb(a.id)
           AND n.context->'human_user_id'=to_jsonb($3::integer) AND r.launcher_agent_id=$2
           AND r.engine_code='galaris' AND r.deleted_at IS NULL AND r.status='running'
           AND r.engine_metadata#>>'{native,wait_refresh_at}'='infinity'
-          AND r.engine_metadata#>>'{native,execution_profile}'=$5
+          AND r.engine_metadata#>>'{native,execution_profile}'=$4
           AND (r.launch_snapshot->>'http_dispatch_runtime'='rust'
                OR ((r.launch_snapshot->>'event_dispatch_runtime'='rust' OR r.launch_snapshot->>'calendar_dispatch_runtime'='rust')
                       AND r.launch_snapshot->'native_scheduled_requester'=to_jsonb(r.requester_user_id)
@@ -90,13 +79,10 @@ pub(super) async fn current(
                OR (r.launch_snapshot->>'mcp_dispatch_runtime'='rust' AND r.launch_snapshot ? 'native_dossier'
                    AND r.launch_snapshot->'native_participant'=to_jsonb(r.requester_user_id)))
           AND coalesce(r.engine_metadata#>>'{native,cancel_requested}','false')='false'
-          AND i.status='PENDING' AND (i.expires_at IS NULL OR i.expires_at>clock_timestamp()) AND i.kind='process_human_activity'
-          AND i.agent_id=$2 AND i.user_id='user:'||$3::integer::text AND i.room_id=n.context#>>'{human_request_delivery,room_id}'
-          AND i.metadata->'native_human'='true' AND i.metadata->'attempt_id'=to_jsonb(a.id)
-          AND i.metadata->'assigned_user_id'=to_jsonb($3::integer) AND i.metadata->'run_id'=to_jsonb(r.id)
-          AND i.metadata->'decision'=to_jsonb($4::boolean) AND i.free_text<>$4
-          FOR UPDATE OF r,n,a,i")
-        .bind(id).bind(agent).bind(user).bind(binary).bind(PROFILE).fetch_optional(&mut **tx).await? else{return Ok(false)};
+          FOR UPDATE OF r,n,a")
+        .bind(id).bind(agent).bind(user).bind(PROFILE).fetch_optional(&mut **tx).await? else{return Ok(false)};
+    if !super::capabilities::answers::PENDING.emit((&mut *tx, id, agent, user, binary, run, room))
+        .await.map_err(super::capabilities::unavailable)?? { return Ok(false); }
     let valid = native_launch::interactive(&snapshot) && Plan::in_run(&snapshot,run,agent).is_some_and(|p| {
         p.human_decision(&key, &data)
             .is_some_and(|h| h.assigned_user_id == user && h.binary == binary)
@@ -104,7 +90,7 @@ pub(super) async fn current(
     Ok(valid && native_launch::still_allowed(tx, run, &snapshot, true).await?)
 }
 
-pub(crate) async fn answer_decision(
+pub async fn answer_decision(
     tx: &mut Tx<'_>,
     interaction: Uuid,
     agent: i32,
@@ -132,17 +118,16 @@ pub(super) async fn receipt(
     node: Uuid,
     spec: &HumanDecision<'_>,
 ) -> Result<Option<Value>, sqlx::Error> {
-    let row:Option<(Value,Value)>=sqlx::query_as("SELECT a.receipt,i.resolution
+    let row: Option<(Uuid, Uuid, Value)> = sqlx::query_as("SELECT a.id,n.run_id,a.receipt
         FROM public.process_node_runs n JOIN public.process_node_attempts a ON a.node_run_id=n.id
-        JOIN public.messenger_interactions i ON i.id=a.id AND i.status='RESOLVED'
         WHERE n.id=$1 AND n.status='waiting' AND n.context->'native_human'=to_jsonb(a.id)
           AND a.status='completed' AND a.finished_at IS NOT NULL AND a.receipt IS NOT NULL
-          AND i.resolution IS NOT NULL AND i.kind='process_human_activity'
-          AND i.metadata->'assigned_user_id'=to_jsonb($2::integer) AND i.metadata->'run_id'=to_jsonb(n.run_id)
-          AND i.metadata->'attempt_id'=to_jsonb(a.id) AND i.metadata->'decision'=to_jsonb($3::boolean)
-          FOR SHARE OF a,i")
-        .bind(node).bind(spec.assigned_user_id).bind(spec.binary).fetch_optional(db).await?;
-    Ok(row.and_then(|(result, resolution)| {
+          FOR SHARE OF a")
+        .bind(node).fetch_optional(&mut *db).await?;
+    let Some((id, run, result)) = row else { return Ok(None); };
+    let resolution = super::capabilities::answers::RESOLUTION.emit((db, id, spec.assigned_user_id, spec.binary, run))
+        .await.map_err(super::capabilities::unavailable)??;
+    Ok(resolution.and_then(|resolution| {
         if spec.binary {
             let value = result["decision"]["value"].as_bool()?;
             (result == json!({"decision":{"type":"bool","value":value}})
@@ -154,7 +139,7 @@ pub(super) async fn receipt(
     }))
 }
 
-pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
+pub async fn serve(pool: PgPool, shutdown: CancellationToken) {
     let mut timer = crate::app::signals::HUMAN.clock(Duration::from_secs(1));
     loop {
         tokio::select! {

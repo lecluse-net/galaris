@@ -18,6 +18,12 @@ pub(in crate::app::messenger) fn schedule(metadata: &mut Value, first: i64, seco
     metadata["_reminder_delays"] = json!([second * 3600]);
 }
 
+type ReminderRole = for<'a, 'pool> fn(
+    &'a mut Tx<'pool>, Uuid, i32,
+) -> futures_util::future::BoxFuture<'a, Result<Option<Option<i32>>, sqlx::Error>>;
+
+pub(crate) static PLANNER_ROLE: std::sync::OnceLock<ReminderRole> = std::sync::OnceLock::new();
+
 const RETRY: Duration = Duration::from_secs(60);
 const IDLE: Duration = Duration::from_secs(300);
 
@@ -97,6 +103,8 @@ struct Question {
     connection_id: i32,
     service_id: i32,
     planner: bool,
+    room_id: String,
+    metadata: Value,
     title: String,
     body: String,
     reference: String,
@@ -117,7 +125,7 @@ async fn deliver(pool: &PgPool, row: Candidate) -> Result<(), sqlx::Error> {
         .await
         .map_err(|_| sqlx::Error::Protocol("Chat target unavailable".into()))?;
     let Some(question) = sqlx::query_as::<_,Question>(
-        "SELECT i.id,i.agent_id,i.connection_id,i.service_id,i.kind='planner_clarification' AS planner,
+        "SELECT i.id,i.agent_id,i.connection_id,i.service_id,i.room_id,i.metadata,i.kind='planner_clarification' AS planner,
           i.title,i.body,i.reference,coalesce(i.metadata->>'language',u.language,'en') AS language,
           i.metadata->'_reminder_delays' AS delays,i.expires_at
          FROM public.messenger_interactions i JOIN public.users u ON u.id=$3
@@ -166,15 +174,24 @@ impl Question {
         }
         let user = target.requester;
         let role = if self.planner {
-            let Some(role) =
-                crate::app::orchestration::work::native_text::clarification_reminder_role(tx, self.id, user)
-                    .await?
+            let resolve = PLANNER_ROLE.get().ok_or_else(|| {
+                sqlx::Error::Protocol("Missing planner reminder authorization".into())
+            })?;
+            let Some(role) = resolve(tx, self.id, user).await?
             else {
                 return Ok(false);
             };
             role
         } else {
-            if !crate::app::process::mcp::pending::reminder_active(tx, self.id, self.agent_id, user)
+            if self.metadata["assigned_user_id"] != user || self.metadata["question_id"] != json!(self.id) {
+                return Ok(false);
+            }
+            let Some(attempt) = self.metadata["attempt_id"].as_str().and_then(|id| id.parse().ok()) else {
+                return Ok(false);
+            };
+            if !crate::app::process::mcp::pending::reminder_active(
+                tx, self.id, self.agent_id, user, attempt, &self.metadata["run_id"], &self.body, &self.room_id,
+            )
                 .await?
             {
                 return Ok(false);

@@ -767,7 +767,7 @@ async fn reserve_dispatch_in(
             questions: questions.clone(),
         },
         None => {
-            let mut output = start.choices.output()?;
+            let mut output = crate::app::orchestration::dispatch_output::output(&start.choices)?;
             if !can_clarify && let Output::Registered { spec } = &mut output {
                 spec.context.insert("allow_clarification".into(), json!(false));
             }

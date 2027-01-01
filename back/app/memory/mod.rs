@@ -135,3 +135,5 @@ pub(crate) fn subscribe_to_agents() {
         });
     });
 }
+
+pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");
