@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::{agent::share_directory::directory, share};
+use crate::app::share;
 
 pub(super) async fn require_edit(db: &mut PgConnection, a: &Caller, id: i32) -> Result<()> {
     let allowed: bool = sqlx::query_scalar(concat!(
@@ -74,7 +74,7 @@ pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value)
         }
         let keys: Vec<_> = rows.iter().map(|row| row.0).collect();
         let policies = share::Policy::read_many(db, &keys, "project").await?;
-        let people = directory(db).await?;
+        let people = share::directory(db).await?;
         let mut projects = Vec::with_capacity(rows.len());
         for (key, owner, version, mut row) in rows {
             let policy = policies.get(&key).ok_or_else(missing)?;
@@ -120,7 +120,7 @@ pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value)
                 .await?
                 .ok_or_else(missing)?;
             let state = policy.state(
-                &directory(db).await?,
+                &share::directory(db).await?,
                 Some((share::Kind::User, owner)),
                 manage,
                 version,

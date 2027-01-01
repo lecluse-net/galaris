@@ -170,3 +170,10 @@ Le contrôle final des secrets avant nettoyage du fichier `.env` reste une
 commande de déploiement dans `back/migrations/internal_secrets.rs`. La lecture
 du fichier Browser reste indépendante des transactions de convergence.
 Le moteur DbAdmin ne connaît ni ces secrets ni les modules de Galaris.
+
+Le 31 décembre 2026, Share reprend la requête de l’annuaire des destinataires
+utilisée par Connection, Document, Process et Project. La présence dans cet
+annuaire ne confère aucun droit. Pour les portraits générés depuis le navigateur,
+le serveur adapte Image au contrat de tentative défini par Agent. Agent garde
+les contrôles de droits et de version avant chaque admission et avant publication.
+Les appels au fournisseur restent postérieurs à la validation de la transaction.

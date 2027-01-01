@@ -7,8 +7,7 @@ use super::super::{
 };
 use super::*;
 use crate::app::{
-    agent::share_directory::directory,
-    share::{Kind, Level, Policy, SingleGrantUpdate, Update, UpdateError},
+    share::{Kind, Level, Policy, SingleGrantUpdate, Update, UpdateError, directory},
 };
 use serde::Deserialize;
 

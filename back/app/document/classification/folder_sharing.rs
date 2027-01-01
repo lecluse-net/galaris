@@ -4,8 +4,7 @@ use super::*;
 use super::super::sharing_reads::Folder;
 use crate::app::document::manager_projection::replace_folder_intent;
 use crate::app::{
-    agent::share_directory::directory,
-    share::{Kind, Policy, State as SharingState, Update, UpdateError},
+    share::{Kind, Policy, State as SharingState, Update, UpdateError, directory},
 };
 
 pub(super) fn routes() -> Router<AppState> {

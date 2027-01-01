@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::{agent::share_directory::directory, share, orchestration::work};
+use crate::app::{share, orchestration::work};
 
 /// A visible task can still be read-only. Determine both the write right
 /// and inherited project from one current graph, without loading the task.
@@ -234,7 +234,7 @@ pub(super) async fn sharing(
     let policy = share::Policy::read(db, key, "project_task")
         .await?
         .ok_or_else(missing)?;
-    let state = policy.state(&directory(db).await?, owner, manage, version);
+    let state = policy.state(&share::directory(db).await?, owner, manage, version);
     Ok((policy, state))
 }
 
@@ -259,7 +259,7 @@ pub(super) async fn catalog(db: &mut PgConnection, a: &Caller) -> Result<Value> 
     .bind(a.edit)
     .fetch_one(&mut *db)
     .await?;
-    data["principals"] = json!(directory(db).await?);
+    data["principals"] = json!(share::directory(db).await?);
     Ok(data)
 }
 

@@ -2,8 +2,7 @@
 
 use super::*;
 use crate::app::{
-    agent::share_directory,
-    share::{Collaborator, Kind, Policy, Principal, State},
+    share::{Collaborator, Kind, Policy, Principal, State, directory},
 };
 
 #[derive(sqlx::FromRow)]
@@ -78,7 +77,7 @@ pub(crate) async fn sharing(
     let policy = Policy::read(&mut tx, context.share_id, "document")
         .await?
         .ok_or_else(unavailable)?;
-    let directory = share_directory::directory(&mut tx).await?;
+    let directory = directory(&mut tx).await?;
     let output = policy.state(
         &directory,
         context.owner(),
@@ -104,7 +103,7 @@ pub(crate) async fn owner_options(
 ) -> Result<OwnerOptions, ApiError> {
     let mut tx = transaction(state, actor, headers, false).await?;
     let (context, rights) = context(&mut tx, actor, id, View::OwnerOptions).await?;
-    let mut directory = share_directory::directory(&mut tx).await?;
+    let mut directory = directory(&mut tx).await?;
     let existing = context.owner().and_then(|principal| {
         directory
             .iter()

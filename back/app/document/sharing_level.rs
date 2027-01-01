@@ -16,8 +16,7 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::share_directory::directory,
-        share::{Kind, Policy, Principal, SingleGrantUpdate, State, Update, UpdateError},
+        share::{Kind, Policy, Principal, SingleGrantUpdate, State, Update, UpdateError, directory},
     },
     core::{
         authorize,

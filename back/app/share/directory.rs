@@ -2,7 +2,7 @@
 
 use sqlx::{FromRow, PgConnection};
 
-use crate::app::share::{Collaborator, Kind};
+use super::{Collaborator, Kind};
 
 #[derive(FromRow)]
 struct Entry {

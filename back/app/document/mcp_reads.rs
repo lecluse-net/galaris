@@ -349,8 +349,7 @@ pub(super) async fn sharing(
 ) -> Result<Sharing, InferenceError> {
     let access = access_query(false);
     use crate::app::{
-        agent::share_directory,
-        share::{Kind, Policy},
+        share::{Kind, Policy, directory},
     };
 
     let query=format!("{access} SELECT share_id,owner_agent_id,lock_version,read_only FROM access
@@ -368,7 +367,7 @@ pub(super) async fn sharing(
         .await
         .map_err(storage)?
         .ok_or(DENIED)?;
-    let directory = share_directory::directory(tx).await.map_err(storage)?;
+    let directory = directory(tx).await.map_err(storage)?;
     let state = policy.state(&directory, Some((Kind::Agent, owner)), !locked, version);
 
     Ok(Sharing {

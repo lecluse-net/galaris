@@ -3,8 +3,7 @@
 use crate::core::authorize::ActorGrants as _;
 use crate::{
     app::{
-        agent::share_directory::directory,
-        share::{Kind, Policy, State as Sharing, Update, UpdateError},
+        share::{Kind, Policy, State as Sharing, Update, UpdateError, directory},
     },
     core::{
         authorize,

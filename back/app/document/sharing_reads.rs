@@ -11,8 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::share_directory,
-        share::{Kind, Policy, Principal, State},
+        share::{Kind, Policy, Principal, State, directory},
     },
     core::{
         http::{ApiError, AppState, localized},
@@ -164,6 +163,6 @@ async fn policy(
     let policy = Policy::read(db, share, "document")
         .await?
         .ok_or_else(|| unavailable(headers))?;
-    let directory = share_directory::directory(db).await?;
+    let directory = directory(db).await?;
     Ok(policy.state(&directory, owner, manage, version))
 }

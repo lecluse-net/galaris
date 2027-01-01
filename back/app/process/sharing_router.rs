@@ -14,8 +14,7 @@ use super::{
 };
 use crate::{
     app::{
-        agent::share_directory::directory,
-        share::{Kind, Policy, Principal, State, Update, UpdateError},
+        share::{Kind, Policy, Principal, State, Update, UpdateError, directory},
     },
     core::{
         authorize,

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use serde::Deserialize;
 
 use super::*;
-use crate::app::{agent::share_directory, share::Kind};
+use crate::app::share::{self, Kind};
 
 mod icons;
 pub(in crate::app::document) use icons::validated as validate_personal_icon;
@@ -398,7 +398,7 @@ pub(crate) async fn facets(
     let mut directory = if choices.is_empty() {
         vec![]
     } else {
-        share_directory::directory(&mut tx).await?
+        share::directory(&mut tx).await?
     };
     directory.retain(|person| choices.contains(&(person.kind, person.id)));
     if let Some(position) = directory

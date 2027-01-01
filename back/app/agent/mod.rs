@@ -41,7 +41,6 @@ mod privileges;
 mod service;
 pub(crate) use service::get;
 pub(crate) mod setup_status;
-pub(crate) mod share_directory;
 pub(crate) mod team_membership;
 
 pub(crate) const DEFAULT_CREATION_DRIVER: &str = "internal";

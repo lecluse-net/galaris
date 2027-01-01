@@ -1,9 +1,11 @@
 use crate::modules::Module;
 
 mod cache;
+mod directory;
 mod models;
 mod policy;
 
+pub(crate) use directory::directory;
 pub(crate) use policy::{
     Collaborator, Grant, Kind, Level, Policy, Principal, SingleGrantUpdate, State, Update,
     UpdateError, transfer_grants,

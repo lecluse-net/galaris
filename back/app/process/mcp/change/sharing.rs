@@ -1,7 +1,6 @@
 use super::*;
 use crate::app::{
-    agent::share_directory::directory,
-    share::{Kind, Policy, UpdateError},
+    share::{Kind, Policy, UpdateError, directory},
 };
 
 pub(super) async fn snapshot(
