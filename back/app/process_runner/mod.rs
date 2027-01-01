@@ -138,5 +138,5 @@ fn observation(id: Uuid, bytes: &[u8]) -> Observation {
 
 
 #[cfg(test)]
-#[path = "tests/code_transport.rs"]
+#[path = "tests/mod.rs"]
 mod tests;

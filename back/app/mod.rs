@@ -74,6 +74,10 @@ pub(crate) use galaris_app_process as process;
 #[cfg(any(test, galaris_coverage))]
 pub(crate) mod process;
 #[cfg(not(any(test, galaris_coverage)))]
+pub(crate) use galaris_app_process_runner as process_runner;
+#[cfg(any(test, galaris_coverage))]
+pub(crate) mod process_runner;
+#[cfg(not(any(test, galaris_coverage)))]
 pub(crate) use galaris_app_rest as rest;
 #[cfg(any(test, galaris_coverage))]
 pub(crate) mod rest;

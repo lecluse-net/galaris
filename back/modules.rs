@@ -485,6 +485,7 @@ pub const ACTIVE: &[Module] = &[
         actions: &[&app::process::TRANSFER],
         ..Module::new("app.process")
     },
+    Module::new("app.process_runner"),
     app::multimedia::MODULE,
     app::mcp::MODULE,
     Module::new(bridge::n8n::MODULE_NAME),

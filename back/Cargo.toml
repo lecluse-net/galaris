@@ -97,6 +97,7 @@ galaris-app-dispatch = { path = "app/dispatch" }
 galaris-bridge-affine = { path = "bridge/affine" }
 galaris-bridge-n8n = { path = "bridge/n8n" }
 galaris-app-process = { path = "app/process" }
+galaris-app-process-runner = { path = "app/process_runner" }
 galaris-bridge-nextcloud = { path = "bridge/nextcloud" } # discovered
 dbadmin = { path = "core/dbadmin" }
 http = "1.6.0"

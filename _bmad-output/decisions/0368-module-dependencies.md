@@ -106,7 +106,11 @@ s’abonnent aux demandes de Process lors de la composition du serveur.
 `bridge.n8n` dépend de Process pour les contrats du moteur externe.
 `bridge.nextcloud` ne dépend que de Core parmi les modules Galaris.
 
-Le serveur lie les trois bibliothèques en production. Le banc de tests du
+`app.process_runner` est un module applicatif autonome. Il répond aux demandes
+de code et de localisation du runner isolé. Le protocole HTTPS et les reçus
+restent dans ce module. Le service d’exécution reste indépendant du serveur.
+
+Le serveur lie ces bibliothèques en production. Le banc de tests du
 serveur conserve les scénarios qui assemblent plusieurs domaines, les
 abonnements et les fixtures partagées. Les tests autonomes s’exécutent
 également dans les crates concernées.

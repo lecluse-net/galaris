@@ -21,10 +21,8 @@ galaris-core-editorial = { path = "../../core/editorial" }
 galaris-core-events = { path = "../../core/events" }
 galaris-core-health = { path = "../../core/health" }
 galaris-core-http = { path = "../../core/http" }
-galaris-core-outbound-https = { path = "../../core/outbound_https" }
 galaris-core-params = { path = "../../core/params" }
 galaris-core-storage = { path = "../../core/storage" }
-galaris-core-tls = { path = "../../core/tls" }
 galaris-core-user = { path = "../../core/user" }
 galaris-core-util = { path = "../../core/util" }
 galaris-core-websocket = { path = "../../core/websocket" }
@@ -38,7 +36,6 @@ hex.workspace = true
 mime_guess.workspace = true
 num-bigint.workspace = true
 regex.workspace = true
-reqwest.workspace = true
 roxmltree.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -51,3 +48,6 @@ tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
 xml.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true

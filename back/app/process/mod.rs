@@ -29,7 +29,6 @@ pub mod resources;
 pub use decisions::{authorize_decision, record_attempt};
 mod execution_plan;
 mod python_runner;
-pub mod code_transport;
 pub mod human_requests;
 pub mod external_discovery;
 pub mod mcp;

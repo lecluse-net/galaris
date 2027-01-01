@@ -2110,10 +2110,8 @@ dependencies = [
  "galaris-core-events",
  "galaris-core-health",
  "galaris-core-http",
- "galaris-core-outbound-https",
  "galaris-core-params",
  "galaris-core-storage",
- "galaris-core-tls",
  "galaris-core-user",
  "galaris-core-util",
  "galaris-core-websocket",
@@ -2134,6 +2132,21 @@ dependencies = [
  "url",
  "uuid",
  "xml",
+]
+
+[[package]]
+name = "galaris-app-process-runner"
+version = "0.1.0"
+dependencies = [
+ "galaris-app-process",
+ "galaris-core-outbound-https",
+ "galaris-core-tls",
+ "hex",
+ "reqwest",
+ "serde_json",
+ "sha2 0.10.9",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -2213,6 +2226,7 @@ dependencies = [
  "galaris-app-incident",
  "galaris-app-plugin",
  "galaris-app-process",
+ "galaris-app-process-runner",
  "galaris-app-rest",
  "galaris-app-share",
  "galaris-app-signals",

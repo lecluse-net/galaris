@@ -1970,7 +1970,7 @@ fn subscribe_process_events() {
         app::inference::process::subscribe();
         app::conversation::subscribe_to_process();
         app::document::process_requests::subscribe();
-        app::process::code_transport::subscribe();
+        app::process_runner::subscribe();
         app::work::scheduled_status::subscribe_process_links();
         app::file_share::process_requests::subscribe();
         app::services::rest_access::subscribe();

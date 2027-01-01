@@ -6,10 +6,8 @@ mod core {
     pub use galaris_core_events as events;
     pub use galaris_core_health as health;
     pub use galaris_core_http as http;
-    pub use galaris_core_outbound_https as outbound_https;
     pub use galaris_core_params as params;
     pub use galaris_core_storage as storage;
-    pub use galaris_core_tls as tls;
     pub use galaris_core_user as user;
     pub use galaris_core_util as util;
     pub use galaris_core_websocket as websocket;
