@@ -1,5 +1,6 @@
 //! Deliver already staged BPMN Message Flows. Claim, wake (or start), and
 //! acknowledge in one transaction. Never guess a recipient after ambiguity.
+use crate::app::process::persistence::message_flows as statements;
 use super::{run_events::Signal, scheduled_admission::Error, signal_deliveries, signal_starts};
 use chrono::Utc;
 use serde_json::{Value, json};
@@ -21,8 +22,7 @@ pub async fn serve(pool: PgPool, shutdown: CancellationToken) {
         tokio::select! {biased; _=shutdown.cancelled()=>return, _=timer.tick()=>{}}
         tokio::select! {biased; _=shutdown.cancelled()=>return,
             result=tick(&pool)=>{
-                timer.deadline(sqlx::query_scalar("SELECT min(available_at) FROM public.process_message_dispatches
-                    WHERE delivered_at IS NULL").fetch_one(&pool).await);
+                timer.deadline(sqlx::query_scalar(statements::SERVE_SELECT_MESSAGE_DISPATCHES).fetch_one(&pool).await);
                 if result.is_err() {
                     timer.retry();
                     tracing::warn!("Process Message Flow delivery deferred");
@@ -68,9 +68,7 @@ enum Receipt {
 async fn attempt(pool: &PgPool, selected: Option<Uuid>) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let Some(dispatch)=sqlx::query_as::<_,Dispatch>(
-        "SELECT id,route,correlation,payload,source_occurrence_id FROM public.process_message_dispatches
-         WHERE delivered_at IS NULL AND available_at<=statement_timestamp() AND ($1::uuid IS NULL OR id=$1)
-         ORDER BY available_at,id LIMIT 1 FOR UPDATE SKIP LOCKED"
+        statements::ATTEMPT_SELECT_MESSAGE_DISPATCHES
     ).bind(selected).fetch_optional(&mut *tx).await? else {tx.commit().await?;return Ok(false)};
     let id = dispatch.id;
     let mut savepoint = tx.begin().await?;
@@ -82,8 +80,7 @@ async fn attempt(pool: &PgPool, selected: Option<Uuid>) -> Result<bool, sqlx::Er
             Receipt::Start(id) => (None, Some(id)),
         };
         sqlx::query(
-            "UPDATE public.process_message_dispatches SET delivered_at=clock_timestamp(),
-            target_occurrence_id=$2,target_run_id=$3 WHERE id=$1",
+            statements::ATTEMPT_UPDATE_MESSAGE_DISPATCHES,
         )
         .bind(id)
         .bind(occurrence)
@@ -97,9 +94,7 @@ async fn attempt(pool: &PgPool, selected: Option<Uuid>) -> Result<bool, sqlx::Er
         }
         savepoint.rollback().await?;
         sqlx::query(
-            "UPDATE public.process_message_dispatches SET attempts=least(attempts,6)+1,
-            available_at=clock_timestamp()+least(120,1 << (least(attempts,6)+1))*interval '1 second'
-            WHERE id=$1",
+            statements::ATTEMPT_UPDATE_MESSAGE_DISPATCHES_2,
         )
         .bind(id)
         .execute(&mut *tx)
@@ -123,11 +118,7 @@ async fn deliver(tx: &mut Tx<'_>, dispatch: Dispatch) -> Result<Option<Receipt>,
         return Ok(None);
     };
     let Some(sender)=sqlx::query_as::<_,Sender>(
-        "SELECT r.id,r.process_id,r.launcher_agent_id,r.requester_user_id,d.owner_user_id,d.agent_id
-         FROM public.process_node_runs n JOIN public.process_runs r ON r.id=n.run_id
-         JOIN public.process_definitions d ON d.id=r.process_id
-         WHERE n.id=$1 AND r.engine_code='galaris' AND r.deleted_at IS NULL AND d.deleted_at IS NULL
-           AND (d.owner_user_id IS NOT NULL OR d.agent_id IS NOT NULL) FOR SHARE OF d,r"
+        statements::DELIVER_SELECT_NODE_RUNS
     ).bind(dispatch.source_occurrence_id).fetch_optional(&mut **tx).await? else {return Ok(None)};
     if route.instantiates {
         return start(tx, &sender, &route, dispatch.route, signal, dispatch.id).await;
@@ -140,15 +131,7 @@ async fn deliver(tx: &mut Tx<'_>, dispatch: Dispatch) -> Result<Option<Receipt>,
         &route.waiting_targets
     };
     let ids:Vec<Uuid>=sqlx::query_scalar(
-        "SELECT r.id FROM public.process_runs r JOIN public.process_definitions d ON d.id=r.process_id
-         WHERE r.id<>$1 AND r.engine_code='galaris' AND r.deleted_at IS NULL AND d.deleted_at IS NULL
-           AND r.launcher_agent_id=$2 AND r.requester_user_id IS NOT DISTINCT FROM $3
-           AND d.owner_user_id IS NOT DISTINCT FROM $4 AND d.agent_id IS NOT DISTINCT FROM $5
-           AND r.status IN ('waiting','running') AND (EXISTS(
-             SELECT FROM public.process_node_runs n WHERE n.run_id=r.id AND n.status='waiting'
-               AND n.context->'pending_waits' @> $6 AND n.context->>'wake_receipt' IS NULL)
-             OR ($7 AND r.engine_metadata#>'{native,scope_messages}' @> $8))
-         ORDER BY r.id FOR SHARE OF d FOR UPDATE OF r"
+        statements::DELIVER_SELECT_RUNS
     ).bind(sender.id).bind(sender.launcher_agent_id).bind(sender.requester_user_id)
         .bind(sender.owner_user_id).bind(sender.agent_id).bind(json!([expected]))
         .bind(!route.waiting_targets.is_empty()).bind(json!([{"wait":expected}]))
@@ -157,9 +140,7 @@ async fn deliver(tx: &mut Tx<'_>, dispatch: Dispatch) -> Result<Option<Receipt>,
     let at = Utc::now();
     for run in ids {
         let row:Option<(String,Option<Value>)>=sqlx::query_as(
-            "SELECT launch_snapshot#>>'{definition,xml}',launch_snapshot->'bpmn_participant'
-             FROM public.process_runs WHERE id=$1 AND launch_snapshot#>>'{definition,xml}' IS NOT NULL
-              AND status IN ('waiting','running') AND deleted_at IS NULL"
+            statements::DELIVER_SELECT_RUNS_2
         ).bind(run).fetch_optional(&mut **tx).await?;
         let Some((xml, participant)) = row else {
             continue;
@@ -196,16 +177,14 @@ async fn start(
         return Ok(None);
     }
     let ids:Vec<i32>=sqlx::query_scalar(
-        "SELECT id FROM public.process_definitions WHERE id<>$1 AND owner_user_id IS NOT DISTINCT FROM $2
-          AND agent_id IS NOT DISTINCT FROM $3 AND deleted_at IS NULL AND NOT archived AND code IS NOT NULL
-          AND strpos(bpmn_xml,$4)>0 AND strpos(bpmn_xml,$5)>0 ORDER BY id FOR SHARE"
+        statements::START_SELECT_DEFINITIONS
     ).bind(sender.process_id).bind(sender.owner_user_id).bind(sender.agent_id)
         .bind(route.message_ref["namespace"].as_str().unwrap_or_default()).bind(&route.target_node)
         .fetch_all(&mut **tx).await?;
     let mut selected = None;
     for target in ids {
         let xml: String =
-            sqlx::query_scalar("SELECT bpmn_xml FROM public.process_definitions WHERE id=$1")
+            sqlx::query_scalar(statements::START_SELECT_DEFINITIONS_2)
                 .bind(target)
                 .fetch_one(&mut **tx)
                 .await?;

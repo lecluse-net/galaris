@@ -1,5 +1,6 @@
 //! Named signals for a single armed wait. Composite, timer-racing and scoped
 //! subscriptions require the full event arbiter and cannot be settled here.
+use crate::app::process::persistence::mcp as statements;
 use super::*;
 use sqlx::Row;
 
@@ -31,11 +32,7 @@ pub(super) async fn snapshot(
 ) -> Result<Value, CapabilityError> {
     let (id, key, event) = parse(args)?;
     let (version, status, native): (i32, String, Value) = sqlx::query_as(
-        "SELECT d.lock_version,r.status,
- coalesce(r.engine_metadata->'native','{}'::jsonb) FROM public.process_runs r
- JOIN public.process_definitions d ON d.id=r.process_id
- WHERE r.id=$1 AND d.agent_id=$2 AND d.code IS NOT NULL AND d.deleted_at IS NULL
- AND r.engine_code='galaris' AND r.deleted_at IS NULL FOR UPDATE OF r FOR SHARE OF d",
+        statements::SNAPSHOT_SELECT_RUNS_3,
     )
     .bind(id)
     .bind(agent)
@@ -43,7 +40,7 @@ pub(super) async fn snapshot(
     .await
     .map_err(database)?
     .ok_or(DENIED)?;
-    let prior:Option<Value>=sqlx::query_scalar("SELECT payload FROM public.process_run_events WHERE run_id=$1 AND event_id=$2 AND event_type='run.signal.received' FOR SHARE")
+    let prior:Option<Value>=sqlx::query_scalar(statements::SNAPSHOT_SELECT_RUN_EVENTS)
  .bind(id).bind(&key).fetch_optional(&mut **tx).await.map_err(database)?;
     if let Some(previous) = prior {
         if previous["event"] != event || previous["receipt"]["run_id"] != id.to_string() {
@@ -62,9 +59,7 @@ pub(super) async fn snapshot(
         return Err(DENIED);
     }
     let waits = sqlx::query(
-        "SELECT id,context->'pending_waits' AS waits,context ? 'wake_receipt' AS received,
- context ? 'parallel_correlation' AS is_parallel FROM public.process_node_runs
- WHERE run_id=$1 AND status='waiting' AND context ? 'pending_waits' LIMIT 2 FOR UPDATE",
+        statements::SNAPSHOT_SELECT_NODE_RUNS,
     )
     .bind(id)
     .fetch_all(&mut **tx)
@@ -116,8 +111,7 @@ pub(super) async fn apply(
     let receipt = json!({"run_id":run,"occurrence_id":oid,"node_key":wait["node_key"]});
     let wake = json!({"kind":"event","node_key":wait["node_key"],"flow":wait["flow"],"at":Utc::now(),"event":event});
     let affected = sqlx::query(
-        "UPDATE public.process_node_runs SET context=jsonb_set(context,'{wake_receipt}',$3)
- WHERE id=$1 AND run_id=$2 AND status='waiting' AND NOT context ? 'wake_receipt'",
+        statements::APPLY_UPDATE_NODE_RUNS,
     )
     .bind(oid)
     .bind(run)
@@ -129,11 +123,9 @@ pub(super) async fn apply(
     if affected != 1 {
         return Err(DENIED);
     }
-    sqlx::query("UPDATE public.process_runs SET engine_metadata=jsonb_set(engine_metadata #- '{native,wait_refresh_at}','{next_refresh_at}','null'::jsonb)
- WHERE id=$1 AND engine_metadata#>>'{native,wait_refresh_at}' IS NOT NULL").bind(run).execute(&mut **tx).await.map_err(database)?;
+    sqlx::query(statements::APPLY_UPDATE_RUNS_2).bind(run).execute(&mut **tx).await.map_err(database)?;
     sqlx::query(
-        "INSERT INTO public.process_run_events(run_id,event_id,source,event_type,payload)
- VALUES($1,$2,'native','run.signal.received',$3)",
+        statements::APPLY_INSERT_RUN_EVENTS,
     )
     .bind(run)
     .bind(key)

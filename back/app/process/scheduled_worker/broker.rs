@@ -1,5 +1,6 @@
 //! A runner receives opaque invocation-scoped handles. Resolve them against
 //! the frozen node, under the live launcher's and agent's permissions.
+use crate::app::process::persistence::scheduled_worker as statements;
 use super::{Plan, Run};
 use crate::app::process::{native_launch, python_runner};
 use crate::app::process::capabilities::rest;
@@ -87,8 +88,7 @@ pub(super) async fn prepare(
         return Ok(None);
     };
     let valid = sqlx::query(
-        "SELECT id FROM process_node_runs WHERE id=$1 AND run_id=$2 AND node_key=$3
-        AND status='ready' AND started_at IS NOT NULL AND finished_at IS NULL FOR UPDATE",
+        statements::PREPARE_SELECT_NODE_RUNS,
     )
     .bind(invocation)
     .bind(run.id)

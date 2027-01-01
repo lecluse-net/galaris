@@ -260,29 +260,30 @@ pub(crate) async fn immediate(
     if enabled("topic_list") {
         parts.push(TOPIC);
     }
-    if enabled("process_pending") {
-        parts.push(process::mcp::DISPATCH_RUNS);
-    }
+    let pending = enabled("process_pending");
     let prepare = enabled("process_prepare");
-    if prepare {
-        parts.push(process::mcp::DISPATCH_DEFINITIONS);
+    let mut rows = Vec::new();
+    if pending || prepare {
+        let origin = format!("WITH src AS ({source}) SELECT room FROM src");
+        if let Some(room) = sqlx::query_scalar::<_, Option<Uuid>>(sqlx::AssertSqlSafe(origin.as_str()))
+            .bind(agent).bind(user).bind(id).fetch_optional(&mut **tx).await?
+        {
+            rows = process::mcp::dispatch_hints(tx, agent, user, room, pending, prepare).await?;
+        }
     }
     if enabled("project_list")
         && authorize::lock_any(tx, user, None, &["PROJECT_ACCESS", "PROJECT_EDIT"]).await?
     {
         parts.push(project::mcp::DISPATCH_TASKS);
     }
-    if parts.is_empty() {
-        return Ok(Hints::default());
+    if !parts.is_empty() {
+        let sql = format!("WITH src AS ({source}) ({})", parts.join(") UNION ALL ("));
+        let mut others = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(agent).bind(user).bind(id).fetch_all(&mut **tx).await?;
+        let project = others.partition_point(|row| row.0 != "task");
+        others.splice(project..project, rows);
+        rows = others;
     }
-    let sql = format!("WITH src AS ({source}) ({})", parts.join(") UNION ALL ("));
-    let mut query = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str())).bind(agent).bind(user).bind(id);
-    if prepare {
-        let engine = crate::app::process::capabilities::engines::lock_by_code(tx, "galaris").await?;
-        query = query.bind(engine);
-    }
-    let rows = query.fetch_all(&mut **tx)
-        .await?;
     Ok(if rows.is_empty() {
         Hints::default()
     } else {

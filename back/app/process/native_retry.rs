@@ -1,5 +1,6 @@
 //! A human restart launches the current saved definition. Only the original
 //! start inputs cross the revision boundary, never the final execution data.
+use crate::app::process::persistence::native_retry as statements;
 use crate::core::authorize::ActorGrants as _;
 use axum::{
     Json, Router,
@@ -63,15 +64,7 @@ impl Source {
         actor: &Actor,
     ) -> Result<Self, ApiError> {
         let source: Source = sqlx::query_as(
-            "SELECT r.process_id,r.launcher_agent_id,r.status,r.input,r.launch_snapshot,d.code,
-              (r.error_code IS NOT DISTINCT FROM 'effect_outcome_unknown'
-               OR r.error_code IS NOT DISTINCT FROM 'remote_python_stop_unconfirmed'
-               OR r.engine_metadata#>'{native,python,uncertain}' IS NOT DISTINCT FROM 'true'::jsonb OR EXISTS (
-                  SELECT FROM process_node_runs n JOIN process_node_attempts a ON a.node_run_id=n.id
-                  WHERE n.run_id=r.id AND (n.status='unknown' OR a.status='started'))) AS uncertain
-             FROM public.process_runs r JOIN public.process_definitions d ON d.id=r.process_id
-             WHERE r.id=$1 AND r.deleted_at IS NULL AND r.engine_code='galaris'
-               AND d.deleted_at IS NULL AND d.code IS NOT NULL FOR SHARE OF r,d"
+            statements::LOCK_SELECT_NODE_RUNS
         ).bind(id).fetch_optional(&mut **tx).await?
             .ok_or_else(||ApiError::new(StatusCode::NOT_FOUND,"Internal run not found"))?;
         definition_access(tx, &source.code, actor, NATIVE_WRITE_ACL).await?;
@@ -276,7 +269,6 @@ async fn retry(
         source.launch_snapshot["start_event_id"].as_str(),
         Some(id),
         archived,
-        Some(&state),
         review,
         source.launch_snapshot["http_actor_assignments"]
             .as_object()
@@ -321,12 +313,11 @@ impl Review<'_> {
     ) -> Result<Value, ApiError> {
         use super::scheduled_run_router::retry::{checkpoint, linear_path};
         // Lock the evidence until the new attempt and its receipt are committed.
-        sqlx::query("SELECT id FROM process_node_runs WHERE run_id=$1 FOR SHARE")
+        sqlx::query(statements::CHECKPOINT_SELECT_NODE_RUNS)
             .bind(self.run)
             .execute(&mut *db)
             .await?;
-        sqlx::query("SELECT a.id FROM process_node_runs n JOIN process_node_attempts a ON a.node_run_id=n.id
-                     WHERE n.run_id=$1 FOR SHARE OF a")
+        sqlx::query(statements::CHECKPOINT_SELECT_NODE_RUNS_2)
             .bind(self.run).execute(&mut *db).await?;
         let proof = checkpoint(db, self.run, self.graph).await?;
         let path = linear_path(current).ok_or_else(unsafe_checkpoint)?;
@@ -340,8 +331,7 @@ impl Review<'_> {
         {
             return Err(unsafe_checkpoint());
         }
-        let values: Value = sqlx::query_scalar("SELECT context->'values' FROM process_node_runs
-            WHERE run_id=$1 AND node_key=$2 AND status='error'")
+        let values: Value = sqlx::query_scalar(statements::CHECKPOINT_SELECT_NODE_RUNS_3)
             .bind(self.run).bind(task["id"].as_str().ok_or_else(unsafe_checkpoint)?)
             .fetch_optional(db).await?.ok_or_else(unsafe_checkpoint)?;
         let results = values

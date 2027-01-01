@@ -1,5 +1,6 @@
 //! A typed dossier is scoped to one direct Chat participant and one immutable
 //! local definition. No start job exists before a separate launch decision.
+use crate::app::process::persistence::mcp as statements;
 use super::*;
 use crate::app::process::capabilities::{LINK, PREPARE, Preparation, SAVE, Save, unavailable};
 use crate::app::process::{
@@ -98,10 +99,7 @@ pub async fn inputs(
     }
     let workflow = args.workflow_id.trim();
     let engine = crate::app::process::capabilities::engines::lock_by_code(tx, "galaris").await.map_err(storage)?;
-    let definition:i32=sqlx::query_scalar("SELECT d.id FROM public.process_definitions d
- WHERE d.service_id=$3 AND d.engine_process_id=$1 AND d.deleted_at IS NULL AND d.code IS NOT NULL AND NOT d.archived
-   AND EXISTS(SELECT FROM public.share_effective_access e WHERE e.share_id=d.share_id AND e.agent_id=$2)
- FOR SHARE OF d")
+    let definition:i32=sqlx::query_scalar(statements::INPUTS_SELECT_DEFINITIONS)
  .bind(workflow).bind(agent).bind(engine).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
     let mut row = admission::visible_definition(tx, agent, definition, false)
         .await
@@ -433,9 +431,7 @@ impl Inputs {
             // and its binding are frozen. Verify the committed receipt without
             // waiting on the worker, which can need this turn's Chat room to
             // recheck a file. Taking a run lock here inverts that lock order.
-            let live=sqlx::query_scalar::<_,bool>("SELECT true FROM public.process_runs WHERE id=$1 AND launcher_agent_id=$2 AND requester_user_id=$3 AND process_id=$4 AND deleted_at IS NULL
-      AND input @> $5::jsonb AND launch_snapshot->'native_dossier'=to_jsonb($6::uuid)
-      AND launch_snapshot#>'{definition,graph}'=$7 AND (status<>'cancelled' OR $8)")
+            let live=sqlx::query_scalar::<_,bool>(statements::VERIFY_SELECT_RUNS)
     .bind(serde_json::from_value::<Uuid>(self.prior["run_id"].clone()).map_err(|_|DENIED)?).bind(self.agent).bind(self.user).bind(self.definition).bind(&self.prior["values"]).bind(self.origin).bind(&self.graph).bind(self.prior["status"]=="cancelled")
     .fetch_optional(&mut **tx).await.map_err(storage)?;
             if live != Some(true) {

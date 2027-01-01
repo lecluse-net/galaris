@@ -28,7 +28,7 @@ pub struct Dispatch<'a> {
     pub snapshot: &'a Value,
 }
 pub static DISPATCH: Request<
-    for<'a,'t> fn((&'a mut Tx<'t>, &'a Encryption, Dispatch<'a>)) -> Response<'a, Option<Prepared>>,
+    for<'a,'t> fn((&'a mut Tx<'t>, &'a Encryption, Dispatch<'a>)) -> Response<'a, Prepared>,
 > = Request::new("process.rest_dispatch_requested");
 pub static PREPARE: Request<
     for<'a, 't> fn((&'a mut Tx<'t>, Option<&'a Encryption>, i32, &'a str, &'a Value))

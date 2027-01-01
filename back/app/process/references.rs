@@ -1,11 +1,11 @@
 //! Title-only Process references for Documents. Sharing policy belongs to
 //! Process and a stored URI grants no access to the definition or its runs.
+use crate::app::process::persistence::references as statements;
 use std::collections::HashMap;
 
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
 
 #[derive(Clone, PartialEq)]
 pub enum ProcessReference {
@@ -68,26 +68,7 @@ pub async fn reference_titles(
     }
     let access = crate::app::process::capabilities::visibility(db, agent).await?;
     if access.ambiguous { return Ok(HashMap::new()); }
-    let sql = format!(
-        "{PRINCIPALS}
-         SELECT 'galaris://processes/' || d.code,d.label
-         FROM public.process_definitions d
-         {SHARE_CONFIG}
-         CROSS JOIN LATERAL (SELECT d.agent_id AS launcher_agent_id) r
-
-         WHERE d.code=ANY($1::text[]) AND d.deleted_at IS NULL AND d.bpmn_xml IS NOT NULL
-           AND (($7::integer[] IS NULL OR r.launcher_agent_id=ANY($7)) OR {NATIVE_ACL})
-         UNION ALL
-         SELECT 'galaris://processes/runs/' || r.id,COALESCE(NULLIF(r.launch_snapshot->>'process_label',''),d.label)
-         FROM public.process_runs r JOIN public.process_definitions d ON d.id=r.process_id
-         {SHARE_CONFIG}
-
-         WHERE r.id=ANY($6::uuid[]) AND r.deleted_at IS NULL AND r.engine_code='galaris'
-           AND d.deleted_at IS NULL AND d.code IS NOT NULL AND d.bpmn_xml IS NOT NULL
-           AND (r.launch_snapshot#>'{{definition,graph}}') IS DISTINCT FROM 'null'::jsonb
-           AND r.launch_snapshot#>'{{definition,graph}}' IS NOT NULL
-           AND (($7::integer[] IS NULL OR r.launcher_agent_id=ANY($7)) OR {NATIVE_ACL})"
-    );
+    let sql = statements::reference_titles_select_definitions();
     let rows: Vec<(String,String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(codes).bind(user).bind(global).bind(agent).bind(process_admin).bind(runs).bind(access.launchers)
         .fetch_all(db).await?;
@@ -107,7 +88,7 @@ pub async fn data_usages(
     offset: i64,
 ) -> Result<(i64, serde_json::Value), sqlx::Error> {
     static USAGES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        include_str!("data_usages.sql")
+        include_str!("persistence/data_usages.sql")
             .replace("/* visible definitions */", &super::definition_read_sql())
     });
     sqlx::query_as(USAGES.as_str())

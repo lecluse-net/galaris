@@ -12,6 +12,7 @@ use crate::core::crypto::Encryption;
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_process_retention_preview_checks_global_rights_and_protected_work() {
+    crate::subscribe_process_events();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

@@ -1,5 +1,6 @@
 //! Human contribution to a reserved native Process. The run lock serializes
 //! collectors, cancellation, release, and duplicate start requests.
+use crate::app::process::persistence::run_inputs as statements;
 use super::{
     bpmn_linear_compiler::call_profile,
     execution_plan::Plan,
@@ -103,9 +104,7 @@ async fn locked(
     let grants = super::run_access::Grants::lock_execution(tx, actor.user.id, actor.role_id).await?;
     let access = grants.require_run(tx, actor, headers, id, None, Access::Control).await?;
     let run:Run=sqlx::query_as(
-        "SELECT id,process_id,launcher_agent_id,status,data_revision,launch_snapshot,engine_metadata,input,data,input_provenance,
-           EXISTS(SELECT FROM public.process_start_jobs j WHERE j.run_id=r.id) OR EXISTS(SELECT FROM public.process_node_runs n WHERE n.run_id=r.id) AS admitted
-         FROM public.process_runs r WHERE id=$1 AND deleted_at IS NULL AND engine_code='galaris' FOR UPDATE OF r")
+        statements::LOCKED_SELECT_START_JOBS)
         .bind(id).fetch_optional(&mut **tx).await?.ok_or_else(unavailable)?;
     if !crate::app::agent::lock_managed(tx, run.launcher_agent_id, actor.user.id, access.global).await? {
         return Err(unavailable())
@@ -332,10 +331,7 @@ pub(super) async fn verify_resources(
         return Ok(true);
     }
     let owner:Option<(i32,Option<i32>)>=sqlx::query_as(
-        "SELECT coalesce(requester_user_id,(launch_snapshot->>'import_owner')::integer,
-           (launch_snapshot->>'native_work_requester')::integer, (launch_snapshot->>'native_participant')::integer),
-          (launch_snapshot->>'http_role_id')::integer FROM public.process_runs
-          WHERE id=$1 AND deleted_at IS NULL AND (requester_user_id IS NOT NULL OR launch_snapshot ?| ARRAY['import_owner','native_work_requester','native_participant']) FOR SHARE")
+        statements::VERIFY_RESOURCES_SELECT_RUNS)
         .bind(run).fetch_optional(&mut **tx).await?;
     let Some((user, role)) = owner else {
         return Ok(false);

@@ -1,5 +1,6 @@
 //! An ordinary run preview uses the graph captured at admission. Its thumbnail
 //! depicts the current definition, without changing the saved run revision.
+use crate::app::process::persistence::resource_options as statements;
 use super::*;
 use crate::app::process::definition_detail;
 use serde_json::{Value, json};
@@ -56,21 +57,9 @@ async fn read(
     let (mut preview, xml) = match &reference {
         ProcessReference::Definition(code) => {
             let (global, admin) = grants.acting_as(&mut tx, &actor, agent_id).await?;
-            sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
+            sqlx::query(crate::app::process::persistence::DISABLE_JIT).execute(&mut *tx).await?;
             let access = crate::app::process::capabilities::visibility(&mut tx, agent_id).await?;
-            let (data,xml):(Option<Value>,Option<String>)=sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "{PRINCIPALS}, permitted AS (
-                    SELECT d.id,({NATIVE_ACL} OR ($4 IS NOT NULL AND ($6::integer[] IS NULL OR r.launcher_agent_id=ANY($6)))) AS allowed
-                    FROM public.process_definitions d {SHARE_CONFIG}
-                    CROSS JOIN LATERAL (SELECT d.agent_id AS launcher_agent_id) r
-
-                    WHERE d.code=$1 AND d.deleted_at IS NULL AND d.bpmn_xml IS NOT NULL
-                 )
-                 SELECT CASE WHEN p.allowed THEN jsonb_build_object('id',d.code,'title',d.label,
-                       'description',d.description,'revision',d.revision) END,
-                       CASE WHEN p.allowed THEN d.bpmn_xml END
-                 FROM permitted p JOIN public.process_definitions d ON d.id=p.id"
-            ))).bind(code).bind(actor.user.id).bind(global).bind(agent_id).bind(admin).bind(access.launchers)
+            let (data,xml):(Option<Value>,Option<String>)=sqlx::query_as(sqlx::AssertSqlSafe(statements::read_select_definitions())).bind(code).bind(actor.user.id).bind(global).bind(agent_id).bind(admin).bind(access.launchers)
                 .fetch_optional(&mut *tx).await?.ok_or_else(||ApiError::new(StatusCode::NOT_FOUND,"Process not found"))?;
             let mut data = data.ok_or_else(|| {
                 ApiError::new(StatusCode::FORBIDDEN, "Process edit access denied")
@@ -89,12 +78,7 @@ async fn read(
             )
             .await?;
             let (mut data,code,xml):(Value,String,Option<String>)=sqlx::query_as(
-                "SELECT jsonb_build_object('id',r.id,'title',coalesce(nullif(r.launch_snapshot->>'process_label',''),d.label),
-                    'description',NULL,'revision',r.launch_snapshot#>'{definition,revision}',
-                    'graph',CASE WHEN NOT $2 THEN r.launch_snapshot#>'{definition,graph}' END),
-                    d.code,CASE WHEN $2 THEN d.bpmn_xml END
-                 FROM public.process_runs r JOIN public.process_definitions d ON d.id=r.process_id
-                 WHERE r.id=$1 AND d.deleted_at IS NULL AND d.bpmn_xml IS NOT NULL AND d.code IS NOT NULL"
+                statements::READ_SELECT_RUNS
             ).bind(id).bind(thumbnail).fetch_optional(&mut *tx).await?
               .ok_or_else(||ApiError::new(StatusCode::NOT_FOUND,"Process definition unavailable"))?;
             data["process_uri"] = json!(ProcessReference::Definition(code).uri());

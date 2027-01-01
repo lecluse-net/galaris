@@ -1,4 +1,5 @@
 //! Native run history, including runs dispatched before the Rust cutover.
+use crate::app::process::persistence::run_list as statements;
 use axum::{
     Json, Router,
     extract::{Query, State, rejection::QueryRejection},
@@ -53,7 +54,7 @@ async fn list(
     let (global, admin) = super::run_access::Grants::require(&mut tx, &actor, &headers, READ)
         .await?
         .management();
-    sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
+    sqlx::query(crate::app::process::persistence::DISABLE_JIT).execute(&mut *tx).await?;
 
     // Keep the ACL-filtered set narrow. Read large results only for the selected
     // page and truncate previews in characters before transferring them.
@@ -62,26 +63,7 @@ async fn list(
         "",
         "r.engine_code='galaris' AND ($1::text IS NULL OR d.code=$1)",
     );
-    let (total, items): (i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "WITH visible AS ({visible}), selected AS (
-             SELECT id FROM visible ORDER BY created_at DESC, id LIMIT $6 OFFSET $7
-         ), entries AS (
-             SELECT r.id, r.status, r.engine_code, r.started_at, r.finished_at, r.created_at,
-                    coalesce(r.launch_snapshot->'process_label', '\"\"'::jsonb) AS process_label,
-                    coalesce(nullif(r.error_message,''), nullif(r.error_code,''),
-                             nullif(r.output,'null'::jsonb)::text, '') AS preview
-             FROM selected JOIN public.process_runs r ON r.id=selected.id
-         )
-         SELECT (SELECT count(*) FROM visible),
-                coalesce(jsonb_agg(jsonb_build_object(
-                    'id', id, 'status', status, 'process_label', process_label,
-                    'engine_code', engine_code, 'created_at', created_at,
-                    'started_at', started_at, 'finished_at', finished_at,
-                    'result_preview', CASE WHEN length(preview)>1200
-                        THEN left(preview,1199) || '…' ELSE preview END
-                ) ORDER BY created_at DESC, id), '[]'::jsonb)
-         FROM entries"
-    )))
+    let (total, items): (i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(statements::list_select_visible(&visible)))
     .bind(filters.code)
     .bind(actor.user.id)
     .bind(global)

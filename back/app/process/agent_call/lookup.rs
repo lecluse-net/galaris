@@ -1,5 +1,6 @@
 //! An execution first seen through the Agent API is attached only after
 //! checking the configured engine and re-reading its owner and credentials.
+use crate::app::process::persistence::agent_call as statements;
 use super::*;
 use crate::core::{http::AppState, params::lock_stored_values as settings, user::random_token};
 use futures_util::future::BoxFuture;
@@ -37,10 +38,7 @@ async fn managed_definition(
     let manage_all =
         authorize::lock_any(tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
     let engine = crate::app::process::capabilities::engines::lock_by_code(tx, engine).await?;
-    sqlx::query_as("SELECT d.id,d.label FROM public.process_definitions d
-        JOIN public.agents target ON target.id=d.agent_id AND target.deleted_at IS NULL
-        WHERE d.deleted_at IS NULL AND (target.user_id=$1 OR $2)
-          AND target.id=$3 AND d.engine_process_id=$4 AND d.service_id=$5 FOR SHARE OF d,target")
+    sqlx::query_as(statements::MANAGED_DEFINITION_SELECT_DEFINITIONS)
         .bind(actor.user.id).bind(manage_all).bind(agent).bind(workflow).bind(engine)
         .fetch_optional(&mut **tx).await?.ok_or_else(invalid)
 }
@@ -58,8 +56,7 @@ impl AgentCorrelation {
         else {
             return Ok(None);
         };
-        let known=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM public.process_runs r JOIN public.process_definitions d ON d.id=r.process_id
-          WHERE d.engine_process_id=$1 AND d.agent_id=$2 AND r.engine_run_id=$3)")
+        let known=sqlx::query_scalar::<_,bool>(statements::LOOKUP_SELECT_RUNS)
             .bind(workflow).bind(agent).bind(execution).fetch_one(&mut **tx).await?;
         if known {
             return Ok(None);
@@ -109,10 +106,7 @@ impl Pending {
             &self.execution,
         );
         let launch = json!({"version":1,"workflow_id":self.workflow,"process_label":label,"service_code":engine});
-        sqlx::query("INSERT INTO public.process_runs
-            (id,process_id,launcher_agent_id,launch_snapshot,engine_code,engine_run_id,correlation_id,callback_token,status)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
-            ON CONFLICT (engine_code,engine_run_id) WHERE engine_run_id IS NOT NULL DO NOTHING")
+        sqlx::query(statements::ATTACH_INSERT_RUNS)
             .bind(Uuid::new_v4()).bind(definition).bind(self.agent).bind(launch)
             .bind(engine).bind(&self.execution).bind(correlation).bind(random_token::<42>()?).bind(status)
             .execute(&mut **tx).await?;

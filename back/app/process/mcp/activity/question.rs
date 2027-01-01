@@ -1,3 +1,4 @@
+use crate::app::process::persistence::mcp as statements;
 use super::*;
 use crate::app::process::capabilities::{self, DESTINATION, DeliveryError, Destination, QUESTION, QuestionKind};
 
@@ -38,18 +39,7 @@ impl Question {
         let recipient = DESTINATION.emit((&mut *tx, agent, user)).await
             .map_err(|_| CapabilityError::Storage)?.map_err(failure)?;
         let (run,attempt,key,graph,current,history):(Uuid,Uuid,String,Value,Value,Value)=sqlx::query_as(
-    "SELECT r.id,a.id,n.node_key,r.launch_snapshot#>'{definition,graph}',coalesce(n.context->'activity_question','null'::jsonb),
-              coalesce(n.context->'activity_questions','[]'::jsonb)
-     FROM public.process_node_runs n JOIN public.process_node_attempts a ON a.node_run_id=n.id
-     JOIN public.process_runs r ON r.id=n.run_id
-     WHERE n.id=$1 AND a.work_id=$2 AND a.status='accepted' AND r.requester_user_id=$3
-     AND n.context->'native_work'=to_jsonb(a.work_id)
-     AND r.launch_snapshot->'native_work_requester'=to_jsonb($3::integer)
-     AND (r.launch_snapshot->>'mcp_dispatch_runtime'='rust'
-          OR r.launch_snapshot->>'http_dispatch_runtime'='rust'
-          OR (r.launch_snapshot->'native_scheduled_requester'=to_jsonb($3::integer)
-              AND (r.launch_snapshot->>'event_dispatch_runtime'='rust'
-                  OR r.launch_snapshot->>'calendar_dispatch_runtime'='rust'))) FOR SHARE OF n,a,r")
+    statements::ADMIT_SELECT_NODE_RUNS)
      .bind(activity.node).bind(work).bind(user).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
         let task = crate::app::process::execution_plan::iteration::activity(&graph, &key)
             .filter(|node| node["kind"] == "task")
@@ -185,13 +175,7 @@ impl Question {
         };
         let room = QUESTION.emit((&mut *tx, request)).await
             .map_err(|_| CapabilityError::Storage)?.map_err(failure)?;
-        let changed=sqlx::query("UPDATE public.process_node_runs SET context=(
-        CASE WHEN context#>>'{activity_question,status}'='answered'
-            THEN jsonb_set(context,'{activity_questions}',coalesce(context->'activity_questions','[]'::jsonb)||jsonb_build_array(context->'activity_question'))
-            ELSE context END
-        )||$2::jsonb WHERE id=$1 AND status='waiting'
-        AND coalesce(context->'activity_question','null'::jsonb)=$3
-        AND context->>'activity_result' IS NULL")
+        let changed=sqlx::query(statements::CALL_UPDATE_NODE_RUNS)
    .bind(self.node).bind(json!({"activity_question":pending,"human_user_id":self.user,"human_title":self.title,
        "human_request_sent":self.attempt,"human_request_delivery":{"room_id":room,"sent_at":chrono::Utc::now()}}))
    .bind(&self.current).execute(&mut **tx).await.map_err(storage)?.rows_affected();

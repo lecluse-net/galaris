@@ -1,4 +1,5 @@
 //! Control native runs under the current launch or administrative authority.
+use crate::app::process::persistence::mcp as statements;
 use super::*;
 use crate::app::process::{
     run_router,
@@ -15,17 +16,10 @@ pub(super) async fn snapshot(
 ) -> Result<Value, CapabilityError> {
     let id = run_id(&args["run_id"])?;
     let (definition,launcher,state):(i32,Option<i32>,Value)=sqlx::query_as(
-        "SELECT process_id,launcher_agent_id,
-            jsonb_build_object('status',status,'updated_at',updated_at,'revision',engine_metadata#>'{native,debugger_revision}',
-            'paused',engine_metadata#>'{native,paused}','plan',encode(sha256(convert_to(launch_snapshot::text,'UTF8')),'hex'))
-         FROM public.process_runs WHERE id=$1 AND deleted_at IS NULL AND engine_code='galaris'
-           AND (launch_snapshot->>'calendar_dispatch_runtime'='rust' OR launch_snapshot->>'mcp_dispatch_runtime'='rust'
-           OR launch_snapshot->>'http_dispatch_runtime'='rust' OR launch_snapshot->>'event_dispatch_runtime'='rust')
-           AND engine_metadata#>>'{native,execution_profile}'=$2 FOR UPDATE")
+        statements::SNAPSHOT_SELECT_RUNS)
         .bind(id).bind(PROFILE).fetch_optional(&mut **tx).await.map_err(database)?.ok_or(DENIED)?;
     let (owner, version): (Option<i32>, i32) = sqlx::query_as(
-        "SELECT agent_id,lock_version FROM public.process_definitions
-         WHERE id=$1 AND deleted_at IS NULL AND code IS NOT NULL FOR SHARE",
+        statements::SNAPSHOT_SELECT_DEFINITIONS_3,
     )
     .bind(definition)
     .fetch_optional(&mut **tx)

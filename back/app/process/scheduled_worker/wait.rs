@@ -1,5 +1,6 @@
 //! Single named wait on the current durable token. Both deliveries and
 //! transitions lock the run before the occurrence.
+use crate::app::process::persistence::scheduled_worker as statements;
 use super::*;
 
 pub(super) fn pending(node: &Node, name: &str, input: &Value) -> Option<Value> {
@@ -21,8 +22,7 @@ pub(super) async fn arm(
     pending: Value,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE public.process_node_runs SET status='waiting',started_at=clock_timestamp(),
-        context=jsonb_set(context,'{pending_waits}',$2) WHERE id=$1",
+        statements::ARM_UPDATE_NODE_RUNS_3,
     )
     .bind(node.id)
     .bind(pending)
@@ -36,9 +36,7 @@ pub(super) async fn arm(
     // A delivery clears this marker in the same commit as the wake receipt.
     native["wait_refresh_at"] = json!("infinity");
     sqlx::query(
-        "UPDATE public.process_runs SET updated_at=clock_timestamp(),
-        engine_metadata=jsonb_set(jsonb_set(engine_metadata,'{native}',$2),
-            '{next_refresh_at}','\"infinity\"'::jsonb) WHERE id=$1",
+        statements::ARM_UPDATE_RUNS_2,
     )
     .bind(run)
     .bind(&*native)
@@ -84,9 +82,7 @@ pub(super) async fn consume(
     }
     let receipt = json!({"run_id":run,"occurrence_id":node.id,"node_key":node.node_key});
     let recorded: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM public.process_run_events
-            WHERE run_id=$1 AND event_id=$2 AND source='native'
-            AND event_type='run.signal.received' AND payload=$3)",
+        statements::CONSUME_SELECT_RUN_EVENTS,
     )
     .bind(run)
     .bind(format!("signal:{id}"))
@@ -114,7 +110,7 @@ pub(super) async fn arm_signal(
     } else {
         json!({"delay_seconds":branch["seconds"]})
     };
-    let now = sqlx::query_scalar("SELECT clock_timestamp()")
+    let now = sqlx::query_scalar(statements::ARM_SIGNAL_SELECT)
         .fetch_one(&mut *db)
         .await?;
     use super::super::bpmn_linear_compiler::timers;
@@ -130,8 +126,7 @@ pub(super) async fn arm_signal(
     native["wait_refresh_at"] = json!(due);
     native["decision_poll_after"] = json!(due);
     sqlx::query(
-        "UPDATE public.process_runs SET engine_metadata=jsonb_set(
-      jsonb_set(engine_metadata,'{native}',$2),'{next_refresh_at}',$3) WHERE id=$1",
+        statements::ARM_SIGNAL_UPDATE_RUNS,
     )
     .bind(run)
     .bind(&*native)
@@ -147,10 +142,7 @@ pub(super) async fn preceding_signal(
 ) -> Result<bool, sqlx::Error> {
     // A broadcast recorded before expiry wins, even if delivery was delayed.
     sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM public.process_signal_deliveries d
-        JOIN public.process_node_runs n ON n.id=d.target_occurrence_id
-        WHERE n.id=$1 AND d.settled_at IS NULL
-          AND d.emitted_at<(n.context#>>'{pending_waits,0,due_at}')::timestamptz)",
+        statements::PRECEDING_SIGNAL_SELECT_SIGNAL_DELIVERIES,
     )
     .bind(node)
     .fetch_one(db)
@@ -182,10 +174,7 @@ pub(super) async fn repeat_signal(
     }
     let receipt = json!({"run_id":run,"occurrence_id":node.id,"node_key":node.node_key});
     let next: Option<(i64, Value)> = sqlx::query_as(
-        "SELECT id::bigint,payload FROM public.process_run_events
-         WHERE run_id=$1 AND id>$2 AND id<=$3 AND source='native'
-         AND event_type='run.signal.received' AND payload->'receipt'=$4
-         ORDER BY id LIMIT 1",
+        statements::REPEAT_SIGNAL_SELECT_RUN_EVENTS,
     )
     .bind(run)
     .bind(cursor)
@@ -240,16 +229,13 @@ pub(super) async fn repeat_signal(
         native["decision_poll_after"] = due.clone();
     }
     sqlx::query(
-        "UPDATE public.process_node_runs
-                 SET context=jsonb_set(context,'{signal_cursor}',to_jsonb($2::bigint)) WHERE id=$1",
+        statements::REPEAT_SIGNAL_UPDATE_NODE_RUNS,
     )
     .bind(node.id)
     .bind(id)
     .execute(&mut *db)
     .await?;
-    sqlx::query("UPDATE public.process_runs SET updated_at=clock_timestamp(),
-                 engine_metadata=jsonb_set(jsonb_set(engine_metadata,'{native}',$2),'{next_refresh_at}',$3)
-                 WHERE id=$1")
+    sqlx::query(statements::REPEAT_SIGNAL_UPDATE_RUNS)
         .bind(run).bind(&*native).bind(if more { &Value::Null } else { due })
         .execute(&mut *db).await?;
     realtime::updated(db, run, Status::Running).await?;
@@ -268,8 +254,7 @@ pub(super) async fn interrupt(
         return fail(db, run, "invalid_signal_handler").await;
     };
     sqlx::query(
-        "UPDATE public.process_node_runs SET status='cancelled',finished_at=clock_timestamp(),
-        context=context-'pending_waits' WHERE id=$1",
+        statements::INTERRUPT_UPDATE_NODE_RUNS,
     )
     .bind(node.id)
     .execute(&mut *db)
@@ -291,8 +276,7 @@ pub(super) async fn interrupt(
         native["paused"] = json!(true);
     }
     sqlx::query(
-        "UPDATE public.process_runs SET updated_at=clock_timestamp(),
-        engine_metadata=jsonb_set(engine_metadata,'{native}',$2) WHERE id=$1",
+        statements::INTERRUPT_UPDATE_RUNS,
     )
     .bind(run)
     .bind(native.clone())

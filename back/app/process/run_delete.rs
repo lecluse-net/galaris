@@ -1,5 +1,6 @@
 //! Administrative removal of an isolated terminal run. The database owns
 //! dependent records; Storage owns alias retirement and later byte reclamation.
+use crate::app::process::persistence::run_delete as statements;
 use std::path::PathBuf;
 
 use axum::{
@@ -65,15 +66,7 @@ async fn remove_terminal(
     // PROCESS_ADMIN controls every live native definition. External runs
     // still require management of the launcher in the caller's active role.
     let (launcher, native, terminal, nested): (i32, bool, bool, bool) = sqlx::query_as(
-        "SELECT r.launcher_agent_id,r.engine_code='galaris',
-                r.status IN ('success','error','cancelled'), r.parent_run_id IS NOT NULL
-         FROM public.process_runs r
-         JOIN public.process_definitions d ON d.id=r.process_id
-         JOIN public.agents a ON a.id=r.launcher_agent_id
-         WHERE r.id=$1 AND r.deleted_at IS NULL
-           AND CASE WHEN r.engine_code='galaris' THEN d.deleted_at IS NULL AND d.code IS NOT NULL
-                    ELSE $2 OR (a.user_id=$3 AND a.deleted_at IS NULL) END
-         FOR UPDATE OF r FOR SHARE OF d,a",
+        statements::REMOVE_TERMINAL_SELECT_RUNS,
     )
     .bind(id)
     .bind(global)
@@ -146,9 +139,7 @@ pub(super) async fn isolated(
     require_final_job: bool,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT NOT EXISTS(SELECT FROM public.process_runs WHERE parent_run_id=$1 OR root_run_id=$1)
-           AND (NOT $2 OR NOT EXISTS(SELECT FROM public.process_start_jobs
-                WHERE run_id=$1 AND status NOT IN ('done','cancelled','failed')))",
+        statements::ISOLATED_SELECT_RUNS,
     )
     .bind(id)
     .bind(require_final_job)
@@ -163,7 +154,7 @@ pub(super) async fn erase(
     id: Uuid,
     launcher: i32,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM public.process_runs WHERE id=$1 AND launcher_agent_id=$2 RETURNING id")
+    sqlx::query(statements::ERASE_DELETE_RUNS)
         .bind(id)
         .bind(launcher)
         .fetch_one(&mut **tx)

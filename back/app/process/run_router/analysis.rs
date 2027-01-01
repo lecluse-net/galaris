@@ -1,5 +1,6 @@
 //! Analyze recorded evidence only. A report never triggers an engine refresh
 //! or inference, and does not expose model prompts or private provenance.
+use crate::app::process::persistence::run_router as statements;
 use super::*;
 use axum::routing::post;
 use serde_json::json;
@@ -53,7 +54,7 @@ async fn analyze_visible(
         "r.id=$1",
     );
     let (status, error, external, duration): (String, Option<String>, bool, Option<f64>) =
-        sqlx::query_as(sqlx::AssertSqlSafe(format!("{sql} FOR NO KEY UPDATE OF r")))
+        sqlx::query_as(sqlx::AssertSqlSafe(statements::analyze_visible_update(&sql)))
             .bind(id)
             .bind(viewer)
             .bind(global)
@@ -72,10 +73,7 @@ async fn analyze_visible(
     // The run lock protects the status, but a share or agent assignment may
     // have changed while reading evidence. Recheck the live ACL on write.
     let visible = visible_run_projection("r.id", "", "r.id=$1");
-    let changed = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE public.process_runs SET analysis=$6,updated_at=clock_timestamp()
-         WHERE id=$1 AND id IN ({visible})"
-    )))
+    let changed = sqlx::query(sqlx::AssertSqlSafe(statements::analyze_visible_update_runs(&visible)))
     .bind(id)
     .bind(viewer)
     .bind(global)

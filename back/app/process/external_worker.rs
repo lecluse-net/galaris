@@ -1,6 +1,7 @@
 //! Poll only the n8n outbox owned by this runtime. Discovery is advisory:
 //! dispatch rechecks eligibility and claims a single job in its own transaction.
 
+use crate::app::process::persistence::external_worker as statements;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -49,22 +50,7 @@ async fn discover(
     db: impl PgExecutor<'_>,
     timeout: f64,
 ) -> Result<(Vec<i32>, Option<DateTime<Utc>>), sqlx::Error> {
-    sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "WITH jobs AS (
-             SELECT j.id,j.available_at,r.launcher_agent_id,({PENDING}) AS ready,
-                    greatest(j.available_at,
-                        j.locked_at + make_interval(secs=>greatest(30.0,2*$1::float8))) AS due
-             FROM public.process_start_jobs j JOIN public.process_runs r ON r.id=j.run_id
-             WHERE {SCOPE} AND j.status='pending'
-         )
-         SELECT ARRAY(
-             SELECT id FROM (
-                 SELECT id,available_at,row_number() OVER (
-                     PARTITION BY launcher_agent_id ORDER BY available_at,id) AS position
-                 FROM jobs WHERE ready
-             ) eligible ORDER BY position,available_at,id LIMIT 4
-         ),min(due) FROM jobs"
-    )))
+    sqlx::query_as(sqlx::AssertSqlSafe(statements::discover_select_start_jobs(&PENDING, &SCOPE)))
     .bind(timeout)
     .fetch_one(db)
     .await

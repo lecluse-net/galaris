@@ -1,5 +1,6 @@
 //! Human n8n launch. Persist the provider request and its job atomically.
 //! Only the durable dispatcher contacts the external Service.
+use crate::app::process::persistence::external_admission as statements;
 use axum::{
     Json, Router,
     extract::{State, rejection::JsonRejection},
@@ -46,10 +47,7 @@ pub(super) async fn eligible(
 ) -> Result<Option<(i32, String)>, sqlx::Error> {
     let engine = crate::app::process::capabilities::engines::lock_by_code(db, "n8n").await?;
     sqlx::query_as(
-        "SELECT d.id,d.label FROM public.process_definitions d
-
-         WHERE d.service_id=$3 AND d.agent_id=$1 AND d.engine_process_id=$2 AND d.code IS NULL
-           AND NOT d.archived AND d.deleted_at IS NULL FOR SHARE OF d",
+        statements::ELIGIBLE_SELECT_DEFINITIONS,
     )
     .bind(agent)
     .bind(workflow).bind(engine)
@@ -108,7 +106,7 @@ impl Request {
             })?;
         // Serialize content-window lookups too. The partial unique index only
         // protects explicit identities, and does not cover launches without a key.
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        sqlx::query(statements::LAUNCH_SELECT)
             .bind(format!("galaris-process-admit:{agent}:{definition}"))
             .execute(&mut **tx)
             .await?;
@@ -187,19 +185,7 @@ async fn by_key(
     previous: Option<&str>,
 ) -> Result<Option<Receipt>, ApiError> {
     Ok(sqlx::query_as(
-        "SELECT id,requester_user_id,work_id,caller_node_attempt_id,status,engine_run_id,true AS deduplicated,
-                (await_work_id IS NOT NULL OR await_resolved_at IS NOT NULL) AS attached,
-                launch_snapshot->>'external_dispatch_work_id' IS NOT DISTINCT FROM work_id::text AS bound
-         FROM public.process_runs
-         WHERE launcher_agent_id=$1 AND process_id=$2
-          AND (idempotency_key=$3 OR (idempotency_key=$4
-              AND launch_snapshot->>'external_dispatch_retry_source' IS NULL
-              AND launch_snapshot->>'goal_cycle' IS NULL
-              AND launch_snapshot->>'calendar_trigger' IS NULL
-              AND launch_snapshot->>'mcp_request' IS NULL
-              AND requester_user_id IS NOT NULL))
-          AND engine_code='n8n' AND deleted_at IS NULL
-         ORDER BY (idempotency_key=$3) DESC LIMIT 1 FOR UPDATE",
+        statements::BY_KEY_SELECT_WORK_ID,
     )
     .bind(agent)
     .bind(definition)
@@ -224,14 +210,7 @@ async fn by_content(
         return Ok(None);
     }
     Ok(sqlx::query_as(
-        "SELECT id,requester_user_id,work_id,caller_node_attempt_id,status,engine_run_id,true AS deduplicated,
-                (await_work_id IS NOT NULL OR await_resolved_at IS NOT NULL) AS attached,
-                launch_snapshot->>'external_dispatch_work_id' IS NOT DISTINCT FROM work_id::text AS bound
-         FROM public.process_runs
-         WHERE launcher_agent_id=$1 AND process_id=$2 AND content_fingerprint=$3
-           AND engine_code='n8n' AND deleted_at IS NULL
-           AND created_at>=clock_timestamp()-$4::integer*interval '1 second'
-         ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE",
+        statements::FIND_DUPLICATE_RUN,
     )
     .bind(agent)
     .bind(definition)
@@ -308,13 +287,7 @@ async fn admit(
     snapshot["external_dispatch_role_id"] = json!(actor.role_id);
     snapshot["external_dispatch_work_id"] = json!(req.work_id);
     let inserted = sqlx::query(
-        "INSERT INTO public.process_runs(
-            id,process_id,launcher_agent_id,requester_user_id,work_id,
-            parent_run_id,root_run_id,caller_node_attempt_id,launch_snapshot,
-            engine_code,correlation_id,callback_token,input,idempotency_key,content_fingerprint)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'n8n',$10,$11,$12,$13,$14)
-         ON CONFLICT(launcher_agent_id,process_id,idempotency_key)
-            WHERE idempotency_key IS NOT NULL DO NOTHING",
+        statements::ADMIT_INSERT_RUNS,
     )
     .bind(id)
     .bind(definition)
@@ -390,18 +363,7 @@ async fn validate_origin(
     agent: i32,
 ) -> Result<Option<(Uuid, Uuid, Uuid)>, ApiError> {
     let Some((parent, root, caller, stopped)) = sqlx::query_as::<_, (Uuid, Uuid, Uuid, bool)>(
-        "SELECT r.id,coalesce(r.root_run_id,r.id),a.id,
-            (r.launcher_agent_id<>$2 OR r.engine_code<>'galaris' OR r.deleted_at IS NOT NULL
-             OR r.status NOT IN ('running','waiting')
-             OR r.engine_metadata#>>'{native,cancel_requested}' IS NOT DISTINCT FROM 'true'
-             OR n.status NOT IN ('running','waiting','ready') OR n.finished_at IS NOT NULL
-             OR a.finished_at IS NOT NULL OR a.status NOT IN ('started','accepted')
-             OR EXISTS(SELECT FROM public.process_node_attempts newer
-                       WHERE newer.node_run_id=n.id AND newer.number>a.number))
-         FROM public.process_node_attempts a
-         JOIN public.process_node_runs n ON n.id=a.node_run_id
-         JOIN public.process_runs r ON r.id=n.run_id
-         WHERE a.work_id=$1 ORDER BY a.created_at DESC LIMIT 1 FOR UPDATE OF r FOR SHARE OF n,a",
+        statements::VALIDATE_ORIGIN_SELECT_NODE_ATTEMPTS,
     )
     .bind(work)
     .bind(agent)
@@ -417,12 +379,7 @@ async fn validate_origin(
         ));
     }
     let cyclic: bool = sqlx::query_scalar(
-        "WITH RECURSIVE ancestry(parent) AS (
-           SELECT parent_run_id FROM public.process_runs WHERE id=$1
-           UNION ALL SELECT r.parent_run_id FROM public.process_runs r
-           JOIN ancestry a ON a.parent=r.id
-         ) CYCLE parent SET cyclic USING path
-         SELECT EXISTS(SELECT FROM ancestry WHERE cyclic)",
+        statements::VALIDATE_ORIGIN_SELECT_RUNS,
     )
     .bind(parent)
     .fetch_one(db)

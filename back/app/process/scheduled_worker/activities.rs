@@ -1,4 +1,5 @@
 //! A Work, its Process assignment and its first inference are one admission.
+use crate::app::process::persistence::scheduled_worker as statements;
 use super::*;
 use crate::app::process::capabilities::{unavailable, work::{self, LaunchError, ProcessDraft}};
 use sqlx::{Acquire, Postgres, Transaction};
@@ -11,7 +12,7 @@ pub(super) enum Outcome {
 }
 
 async fn poll(tx: &mut Transaction<'_, Postgres>, run: Uuid) -> Result<Outcome, sqlx::Error> {
-    sqlx::query("UPDATE public.process_runs SET engine_metadata=jsonb_set(engine_metadata,'{native,decision_poll_after}',to_jsonb(clock_timestamp()+interval '2 seconds')),updated_at=clock_timestamp() WHERE id=$1")
+    sqlx::query(statements::POLL_UPDATE_RUNS)
  .bind(run).execute(&mut **tx).await?;
     Ok(Outcome::Deferred)
 }
@@ -20,8 +21,7 @@ async fn poll(tx: &mut Transaction<'_, Postgres>, run: Uuid) -> Result<Outcome, 
 // deadline is needed only for a conflicting admission.
 async fn wait_for_work(tx: &mut Transaction<'_, Postgres>, run: Uuid) -> Result<Outcome, sqlx::Error> {
     sqlx::query(
-        "UPDATE public.process_runs SET updated_at=clock_timestamp(),
-         engine_metadata=engine_metadata #- '{native,decision_poll_after}' WHERE id=$1",
+        statements::WAIT_FOR_WORK_UPDATE_RUNS,
     )
     .bind(run)
     .execute(&mut **tx)
@@ -103,9 +103,9 @@ pub(super) async fn advance(
     let mut admission = tx.begin().await?;
     let staged:Result<Uuid,LaunchError>=async{
     let work=work::STAGE.emit((&mut admission,&draft)).await??;
-    sqlx::query("UPDATE public.process_node_runs SET status='waiting',started_at=clock_timestamp(),context=jsonb_set(context,'{native_work}',to_jsonb($2::uuid)) WHERE id=$1")
+    sqlx::query(statements::ADVANCE_UPDATE_NODE_RUNS_2)
      .bind(node.id).bind(work).execute(&mut *admission).await?;
-    sqlx::query("INSERT INTO public.process_node_attempts(id,node_run_id,number,status,work_id,input) VALUES($1,$2,1,'accepted',$3,$4)")
+    sqlx::query(statements::ADVANCE_INSERT_NODE_ATTEMPTS)
      .bind(Uuid::new_v4()).bind(node.id).bind(work).bind(spec.2).execute(&mut *admission).await?;
     work::START.emit((&mut admission,pool,key,&draft,work)).await??;
     Ok(work)

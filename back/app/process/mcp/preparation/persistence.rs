@@ -1,3 +1,4 @@
+use crate::app::process::persistence::mcp as statements;
 use super::*;
 
 /// Reload a superseded definition from the participant's own reservation.
@@ -15,15 +16,7 @@ pub(super) async fn reserved_definition(
     let revision: i32 =
         serde_json::from_value(prior["definition_revision"].clone()).map_err(|_| DENIED)?;
     sqlx::query_as(
-        "SELECT engine_code AS engine, launch_snapshot->>'workflow_id' AS workflow,
-                launch_snapshot->>'process_label' AS label,
-                launch_snapshot#>>'{definition,xml}' AS xml, $7::integer AS revision
-           FROM public.process_runs
-          WHERE id=$1 AND launcher_agent_id=$2 AND requester_user_id=$3 AND process_id=$4
-            AND engine_code='galaris' AND deleted_at IS NULL
-            AND launch_snapshot->'native_dossier'=to_jsonb($5::uuid)
-            AND launch_snapshot->>'workflow_id'=$6
-            AND launch_snapshot#>'{definition,revision}'=to_jsonb($7::integer)",
+        statements::RESERVED_DEFINITION_SELECT_RUNS,
     )
     .bind(run)
     .bind(agent)
@@ -63,16 +56,7 @@ pub(super) async fn observe(
     }
     let run = serde_json::from_value::<Uuid>(prior["run_id"].clone()).map_err(|_| DENIED)?;
     let row = sqlx::query_as::<_, Observed>(
-        "SELECT id AS run, data_revision AS revision, input,
-                engine_metadata->'input_preparation' AS preparation,
-                coalesce(launch_snapshot->'input_sources','{}'::jsonb) AS sources,
-                launch_snapshot#>'{definition,revision}' AS definition_revision
-           FROM public.process_runs
-          WHERE id=$1 AND launcher_agent_id=$2 AND requester_user_id=$3 AND process_id=$4
-            AND status='waiting' AND deleted_at IS NULL
-            AND launch_snapshot->'native_dossier'=to_jsonb($5::uuid)
-            AND engine_metadata#>>'{input_preparation,status}' IN ('collecting','ready')
-          FOR SHARE",
+        statements::OBSERVE_SELECT_RUNS,
     )
     .bind(run)
     .bind(agent)
@@ -163,8 +147,7 @@ impl Inputs {
         let changes = self.origins().await?;
         let (run, revision) = if created {
             let run = Uuid::new_v4();
-            sqlx::query("INSERT INTO public.process_runs(id,process_id,launcher_agent_id,requester_user_id,engine_code,correlation_id,callback_token,launch_snapshot,input,data,idempotency_key,engine_metadata,input_provenance,status)
-      VALUES($1,$2,$3,$4,'galaris',$5,$6,$7,$8,$8,$9,$10,$11,'waiting')")
+            sqlx::query(statements::SYNC_INSERT_RUNS)
       .bind(run).bind(self.definition).bind(self.agent).bind(self.user).bind(format!("proc-{}",run.simple()))
       .bind(format!("{}{}",Uuid::new_v4().simple(),Uuid::new_v4().simple())).bind(&snapshot).bind(json!(self.known))
       .bind(format!("conversation-preparation:{}:{}:1",self.origin,self.definition)).bind(metadata).bind(json!(changes))
@@ -186,15 +169,7 @@ impl Inputs {
         } else {
             let observed = self.observed.as_ref().ok_or(DENIED)?;
             let run = observed.run;
-            let revision=sqlx::query_scalar::<_,i32>("UPDATE public.process_runs SET status=$2,engine_metadata=$3,
-       input=$4,data=$4,launch_snapshot=$5,input_provenance=(input_provenance-ARRAY(SELECT key FROM jsonb_object_keys(input_provenance) AS keys(key)
-           WHERE NOT ($4::jsonb ? key)))||$6,
-       data_revision=data_revision+(data<>$4 OR engine_metadata#>'{input_preparation,issues}' IS DISTINCT FROM $3::jsonb#>'{input_preparation,issues}')::integer,
-       updated_at=clock_timestamp(),finished_at=CASE WHEN $2='cancelled' THEN clock_timestamp() ELSE NULL END
-       WHERE id=$1 AND launcher_agent_id=$7 AND requester_user_id=$8 AND process_id=$9 AND status='waiting' AND deleted_at IS NULL
-       AND data_revision=$10 AND launch_snapshot->'native_dossier'=to_jsonb($11::uuid)
-       AND launch_snapshot#>'{definition,revision}'=$13
-       AND input=$12 AND engine_metadata#>>'{input_preparation,status}' IN ('collecting','ready') RETURNING data_revision")
+            let revision=sqlx::query_scalar::<_,i32>(statements::SYNC_UPDATE_RUNS)
        .bind(run).bind(state).bind(metadata).bind(json!(self.known)).bind(snapshot).bind(json!(changes)).bind(self.agent).bind(self.user)
        .bind(self.definition).bind(observed.revision).bind(self.origin).bind(&observed.input).bind(&observed.definition_revision)
        .fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
@@ -281,17 +256,13 @@ impl Inputs {
             .await.map_err(|_| CapabilityError::Storage)?.map_err(storage)? {
             return Err(DENIED);
         }
-        let changed=sqlx::query("UPDATE public.process_runs SET status='queued',updated_at=clock_timestamp(),input=$2,data=$2,
-      launch_snapshot=jsonb_set(jsonb_set(launch_snapshot,'{input}',$2),'{participant_agents}',$10),engine_metadata=jsonb_set(jsonb_set(engine_metadata,'{input_preparation,status}',to_jsonb('completed'::text)),'{native,status}',to_jsonb('queued'::text))
-      WHERE id=$1 AND status='waiting' AND deleted_at IS NULL AND process_id=$3 AND launcher_agent_id=$4 AND requester_user_id=$5
-      AND input=$6 AND launch_snapshot->'native_dossier'=to_jsonb($7::uuid) AND data_revision=$8 AND engine_metadata#>>'{input_preparation,status}'='ready'
-      AND launch_snapshot#>'{definition,graph}'=$9")
+        let changed=sqlx::query(statements::START_UPDATE_RUNS)
    .bind(run).bind(json!(data)).bind(self.definition).bind(self.agent).bind(self.user).bind(json!(self.known)).bind(self.origin).bind(self.revision()?)
    .bind(&self.graph).bind(json!(self.plan.participants(self.agent))).execute(&mut **tx).await.map_err(storage)?.rows_affected();
         if changed != 1 {
             return Err(DENIED);
         }
-        sqlx::query("INSERT INTO public.process_start_jobs(run_id) VALUES($1)")
+        sqlx::query(statements::START_INSERT_START_JOBS)
             .bind(run)
             .execute(&mut **tx)
             .await

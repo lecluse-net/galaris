@@ -1,3 +1,4 @@
+use crate::app::process::persistence::human_requests as statements;
 use super::*;
 use super::super::capabilities::{DeliveryError, QUESTION, Question, QuestionKind, WITHDRAW, Withdrawal};
 
@@ -15,10 +16,7 @@ pub(super) struct Entry {
 }
 
 const CANDIDATES: &str =
-    "FROM public.process_node_attempts a JOIN public.process_node_runs n ON n.id=a.node_run_id
-     JOIN public.process_runs r ON r.id=n.run_id
-     WHERE r.engine_code='galaris' AND r.engine_metadata#>>'{native,execution_profile}'=$1
-       AND ($2::uuid IS NULL OR r.id=$2)";
+    statements::CANDIDATES;
 
 // Native Work questions are delivered in their admission transaction.
 // They still need withdrawal if Work or the parent process is cancelled.
@@ -56,11 +54,7 @@ pub(super) async fn plan(
     pool: &PgPool,
     only: Option<Uuid>,
 ) -> Result<(Option<f64>, Option<f64>), sqlx::Error> {
-    sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT extract(epoch FROM min({DUE}) FILTER (WHERE {CLOSE}) - now())::double precision,
-                extract(epoch FROM min({DUE}) FILTER (WHERE {SEND}) - now())::double precision
-         {CANDIDATES} AND (({CLOSE}) OR ({SEND}))"
-    )))
+    sqlx::query_as(sqlx::AssertSqlSafe(statements::plan_select_min(&DUE, &CLOSE, &SEND, &CANDIDATES)))
     .bind(PROFILE)
     .bind(only)
     .fetch_one(pool)
@@ -77,12 +71,7 @@ pub(super) async fn claim(
     } else {
         ("a.input,r.launch_snapshot AS snapshot,r.data || coalesce(r.engine_metadata->'native'->'iteration_inputs',jsonb_build_object()) AS data", SEND)
     };
-    sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT n.id AS node,n.node_key AS key,n.context,a.id AS attempt,
-                r.id AS run,r.launcher_agent_id AS agent,{columns}
-         {CANDIDATES} AND {condition} AND {DUE}<=now()
-         ORDER BY {DUE},a.created_at,a.id LIMIT 20 FOR UPDATE OF r,n,a SKIP LOCKED"
-    )))
+    sqlx::query_as(sqlx::AssertSqlSafe(statements::claim_select(&columns, &CANDIDATES, &condition, &DUE)))
     .bind(PROFILE)
     .bind(only)
     .fetch_all(&mut **tx)
@@ -143,9 +132,7 @@ impl Entry {
             _ => return Ok(false),
         };
         sqlx::query(
-            "UPDATE public.process_node_runs SET context=(context-'human_request_retry_at')||
-            jsonb_build_object('human_request_sent',$2::uuid,'human_request_delivery',
-              jsonb_build_object('room_id',$3::uuid,'sent_at',clock_timestamp())) WHERE id=$1",
+            statements::APPLY_UPDATE_NODE_RUNS,
         )
         .bind(self.node)
         .bind(self.attempt)
@@ -177,8 +164,7 @@ impl Entry {
             return Ok(false);
         }
         sqlx::query(
-            "UPDATE public.process_node_runs SET context=(context-'human_request_retry_at')||jsonb_build_object(
-            'human_request_closed',clock_timestamp()) WHERE id=$1",
+            statements::WITHDRAW_UPDATE_NODE_RUNS,
         )
         .bind(self.node)
         .execute(&mut **tx)

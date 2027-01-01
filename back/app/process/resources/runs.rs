@@ -1,5 +1,5 @@
 //! Agent-facing run observations never refresh an engine or start a worker.
-use super::super::run_access::{LOCKED_NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
+use crate::app::process::persistence::resources as statements;
 use crate::app::process::capabilities::CapabilityError;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
@@ -29,13 +29,7 @@ fn protect_text(row: &mut Value, fields: &[&str]) {
 }
 
 fn run_scope() -> String {
-    format!("FROM public.process_runs r JOIN public.process_definitions d ON d.id=r.process_id
-         {SHARE_CONFIG}
-         WHERE r.deleted_at IS NULL AND d.deleted_at IS NULL
-           AND NOT starts_with(d.engine_process_id,'agent_admin:')
-           AND ($6::int[] IS NULL OR r.launcher_agent_id=ANY($6)
-             OR CASE WHEN r.engine_code='galaris' THEN d.code IS NOT NULL AND {LOCKED_NATIVE_ACL}
-                     ELSE r.launcher_agent_id=$4 END)")
+    statements::run_scope_scope_runs()
 }
 
 pub async fn authorize_observation(
@@ -43,9 +37,7 @@ pub async fn authorize_observation(
 ) -> Result<()> {
     let delegated = super::delegation(tx, agent).await?;
     let scope = run_scope();
-    let sql = format!("{PRINCIPALS}
-        SELECT r.id {scope} AND r.id=ANY($1) AND (NOT $7 OR r.engine_code='galaris')
-        ORDER BY r.id FOR SHARE OF r,d");
+    let sql = statements::authorize_observation_select(&scope);
     let rows = sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(ids).bind(None::<i32>).bind(false).bind(agent)
         .bind(false).bind(delegated).bind(native)
@@ -65,18 +57,7 @@ async fn visible(
     // inherits the current definition's sharing policy, even for its launcher.
     let delegated = super::delegation(tx, agent).await?;
     let scope = run_scope();
-    let sql = format!(
-        "{PRINCIPALS}
-         SELECT r.engine_code,jsonb_build_object(
-            'id',r.id,'label',d.label,'status',r.status,'created_at',r.created_at,
-            'workflow_id',d.engine_process_id,'resource_uri','galaris://processes/runs/'||r.id
-         ) AS summary
-         {scope} AND ($1::uuid IS NULL OR r.id=$1)
-           AND ($7='' OR strpos(lower(d.label),lower($7))>0
-              OR strpos(lower(d.engine_process_id),lower($7))>0
-              OR strpos(lower(r.status),lower($7))>0 OR strpos(r.id::text,lower($7))>0)
-         ORDER BY r.created_at DESC,r.id OFFSET $8 LIMIT $9 FOR SHARE OF r,d"
-    );
+    let sql = statements::visible_select(&scope);
     let mut rows = sqlx::query_as::<_, Entry>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id).bind(None::<i32>).bind(false).bind(agent)
         .bind(false).bind(delegated).bind(query)
@@ -116,7 +97,7 @@ pub(super) async fn authorize(tx: &mut Tx<'_>, agent: i32, id: Uuid) -> Result<(
 
 pub async fn data(tx: &mut Tx<'_>, agent: i32, id: Uuid) -> Result<(Value, i32)> {
     authorize(tx, agent, id).await?;
-    sqlx::query_as("SELECT data,data_revision FROM public.process_runs WHERE id=$1")
+    sqlx::query_as(statements::DATA_SELECT_RUNS)
         .bind(id)
         .fetch_one(&mut **tx)
         .await
@@ -143,20 +124,7 @@ pub async fn fetch(
     // Select public facts explicitly. Raw snapshots, callback material,
     // arbitrary outputs, occurrence contexts and event payloads stay private.
     let mut detail: Value = sqlx::query_scalar(
-        "SELECT jsonb_build_object('process_id',process_id,'engine_code',engine_code,
-          'service_code',engine_code,'started_at',started_at,'finished_at',finished_at,
-          'updated_at',updated_at,'error_code',error_code,
-          'duration_seconds',CASE WHEN finished_at IS NOT NULL THEN
-            greatest(0,extract(epoch FROM finished_at-created_at)) END)
-         || CASE WHEN engine_code='galaris' THEN jsonb_build_object(
-            'paused',engine_metadata#>'{native,paused}' IS NOT DISTINCT FROM 'true'::jsonb,
-            'data_revision',data_revision,
-            'definition_revision',CASE WHEN jsonb_typeof(launch_snapshot#>'{definition,revision}')='number'
-                THEN launch_snapshot#>'{definition,revision}' END,
-            'data_uri','galaris://processes/runs/'||id||'/data',
-            'attachments_uri','galaris://processes/runs/'||id||'/attachments/')
-         ELSE '{}'::jsonb END
-         FROM public.process_runs WHERE id=$1",
+        statements::FETCH_SELECT_FINISHED_AT,
     )
     .bind(id)
     .fetch_one(&mut **tx)
@@ -169,26 +137,18 @@ pub async fn fetch(
     if !native {
         return Ok(view);
     }
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM public.process_node_runs WHERE run_id=$1")
+    let total: i64 = sqlx::query_scalar(statements::FETCH_SELECT_NODE_RUNS)
         .bind(id)
         .fetch_one(&mut **tx)
         .await
         .map_err(storage)?;
     let mut nodes: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',id,'node_key',node_key,'status',status,
-            'started_at',started_at,'finished_at',finished_at,
-            'iteration',CASE WHEN jsonb_typeof(coalesce(context#>'{loop,index}',context->'foreach_index'))='number'
-                THEN coalesce(context#>'{loop,index}',context->'foreach_index') END)
-         FROM public.process_node_runs WHERE run_id=$1
-         ORDER BY admission_order,id OFFSET $2 LIMIT $3 FOR SHARE",
+        statements::FETCH_SELECT_NODE_RUNS_2,
     )
     .bind(id).bind(offset).bind(PAGE)
     .fetch_all(&mut **tx).await.map_err(storage)?;
     let mut events: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',id,'type',event_type,'created_at',created_at)
-         FROM public.process_run_events
-         WHERE run_id=$1 AND id>$2::bigint AND event_type<>'run.inputs.provenance'
-         ORDER BY id LIMIT $3 FOR SHARE",
+        statements::FETCH_SELECT_RUN_EVENTS,
     )
     .bind(id).bind(after_event).bind(PAGE)
     .fetch_all(&mut **tx).await.map_err(storage)?;

@@ -12,6 +12,7 @@ use uuid::Uuid;
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_lab_work_analysis_captures_visible_evidence_and_redacts_secrets()
 -> Result<(), Box<dyn std::error::Error>> {
+    crate::subscribe_process_events();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT current_database()")

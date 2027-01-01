@@ -1,5 +1,6 @@
 //! A shared parent does not grant access to the child definitions. Count
 //! only readable direct children, including runs created by the Python engine.
+use crate::app::process::persistence::children as statements;
 use axum::{
     Json, Router,
     extract::{
@@ -14,7 +15,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
 use crate::core::{
     http::{ApiError, AppState},
     user::Actor,
@@ -57,26 +57,7 @@ async fn children(
     )
     .await?;
     let access = crate::app::process::capabilities::visibility(&mut tx, agent).await?;
-    let (total, items): (i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{PRINCIPALS}, visible AS (
-            SELECT r.id,r.created_at
-            FROM public.process_runs r
-            LEFT JOIN public.process_definitions d ON d.id=r.process_id
-            {SHARE_CONFIG}
-
-            WHERE r.parent_run_id=$1 AND r.deleted_at IS NULL
-              AND ((d.deleted_at IS NULL AND d.code IS NOT NULL AND {NATIVE_ACL})
-                   OR ($4 IS NOT NULL AND ($8::integer[] IS NULL OR r.launcher_agent_id=ANY($8))))
-         ), selected AS (
-            SELECT id FROM visible ORDER BY created_at,id LIMIT $6 OFFSET $7
-         )
-         SELECT (SELECT count(*) FROM visible),
-                coalesce(jsonb_agg(jsonb_build_object(
-                    'id',r.id,'status',r.status,'engine_code',r.engine_code,
-                    'process_label',coalesce(r.launch_snapshot->'process_label','\"\"'::jsonb)
-                ) ORDER BY r.created_at,r.id),'[]'::jsonb)
-         FROM selected JOIN public.process_runs r ON r.id=selected.id"
-    )))
+    let (total, items): (i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(statements::children_select_runs()))
     .bind(id)
     .bind(actor.user.id)
     .bind(global)

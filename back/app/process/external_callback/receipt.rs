@@ -1,5 +1,6 @@
 //! A terminal observation resolves the uncertainty of an already admitted
 //! dispatch. No callback field selects the authorization to close.
+use crate::app::process::persistence::external_callback as statements;
 use serde_json::json;
 use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
@@ -25,11 +26,7 @@ pub(in crate::app::process) async fn reconcile(
     run_id: Uuid,
 ) -> Result<(), ApiError> {
     let Some(run) = sqlx::query_as::<_, Terminal>(
-        "SELECT (launch_snapshot->>'authorization_permit')::uuid AS permit,
-                launcher_agent_id,status,engine_run_id
-         FROM public.process_runs
-         WHERE id=$1 AND status IN ('success','error','cancelled')
-           AND nullif(launch_snapshot->>'authorization_permit','') IS NOT NULL",
+        statements::RECONCILE_SELECT_RUNS,
     )
     .bind(run_id)
     .fetch_optional(&mut *db)

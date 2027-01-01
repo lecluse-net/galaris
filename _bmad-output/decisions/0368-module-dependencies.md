@@ -110,6 +110,13 @@ s’abonnent aux demandes de Process lors de la composition du serveur.
 de code et de localisation du runner isolé. Le protocole HTTPS et les reçus
 restent dans ce module. Le service d’exécution reste indépendant du serveur.
 
+Process conserve le graphe courant, les transitions et la persistance de ses
+propres données. Services prépare chaque appel REST au moment de la demande.
+Inference agrège les consommations des exécutions visibles. Conversation associe
+les salons aux exécutions. Pour la rétention, Work, Conversation et Lab indiquent
+les références protégées dans la transaction en cours. Les réponses aux
+événements permettent au moteur de poursuivre sans importer ces domaines.
+
 Le serveur lie ces bibliothèques en production. Le banc de tests du
 serveur conserve les scénarios qui assemblent plusieurs domaines, les
 abonnements et les fixtures partagées. Les tests autonomes s’exécutent

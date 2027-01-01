@@ -1,6 +1,7 @@
 //! Durable execution for local and model-backed processes.
 //! Each transition commits the marking and its journal together.
 
+use crate::app::process::persistence::scheduled_worker as statements;
 mod activities;
 mod broker;
 mod imports;
@@ -63,39 +64,14 @@ enum Next {
     Release,
 }
 
-const ELIGIBLE: &str = "FROM public.process_runs r WHERE r.status IN ('queued','running') AND r.deleted_at IS NULL
-           AND r.engine_code='galaris' AND (r.launch_snapshot->>'calendar_dispatch_runtime'='rust'
-                OR r.launch_snapshot->>'event_dispatch_runtime'='rust'
-                OR r.launch_snapshot->>'mcp_dispatch_runtime'='rust' OR r.launch_snapshot->>'http_dispatch_runtime'='rust')
-           AND (r.engine_metadata#>>'{native,execution_profile}'=$1
-             OR CASE WHEN r.launch_snapshot->'native_import'='true'::jsonb
-                     THEN jsonb_array_length(r.launch_snapshot->'files') >
-                        coalesce((r.engine_metadata#>>'{native,imported}')::bigint,0)
-                     ELSE false END)
-           AND r.engine_metadata#>>'{native,wait_refresh_at}' IS DISTINCT FROM 'infinity'
-           AND (r.engine_metadata#>'{native,cancel_requested}') IS DISTINCT FROM 'true'::jsonb
-           AND ((r.engine_metadata#>'{native,paused}') IS DISTINCT FROM 'true'::jsonb
-               OR (r.engine_metadata#>'{native,step_pending}') IS NOT DISTINCT FROM 'true'::jsonb)
-           AND NOT EXISTS (
-               SELECT FROM public.process_node_runs n
-               JOIN public.process_node_attempts a ON a.node_run_id=n.id
-               WHERE n.run_id=r.id AND (
-                 (n.status='waiting' AND n.context->'native_rest'=to_jsonb(a.id)
-                  AND a.status IN ('rest_ready','started') AND n.context->>'rest_uncertain' IS DISTINCT FROM 'true')
-               ))";
+const ELIGIBLE: &str = statements::ELIGIBLE;
 
 async fn waiting(db: &mut PgConnection, runs: &[Uuid]) -> Result<std::collections::HashSet<Uuid>, sqlx::Error> {
     use super::capabilities::{WAITING_MODELS, WAITING_WORK, unavailable};
     let mut waiting = std::collections::HashSet::new();
     if runs.is_empty() { return Ok(waiting); }
     let links: Vec<(Uuid, Option<Uuid>, bool, Option<Uuid>)> = sqlx::query_as(
-        "SELECT n.run_id, CASE WHEN a.status='accepted' THEN a.work_id END,
-                coalesce(n.context#>>'{activity_question,status}'='answered',false),
-                CASE WHEN a.status='llm_waiting' AND pg_input_is_valid(n.context->>'llm_inference_id','uuid')
-                     THEN (n.context->>'llm_inference_id')::uuid END
-         FROM public.process_node_runs n JOIN public.process_node_attempts a ON a.node_run_id=n.id
-         WHERE n.run_id=ANY($1) AND ((n.status='waiting' AND a.status='accepted' AND n.context ? 'native_work')
-             OR (n.status='ready' AND a.status='llm_waiting'))"
+        statements::WAITING_SELECT_NODE_RUNS
     ).bind(runs).fetch_all(&mut *db).await?;
     let works: Vec<_> = links.iter().filter_map(|row| row.1).collect();
     if !works.is_empty() {
@@ -155,19 +131,7 @@ async fn transition(
     let mut tx = pool.begin().await?;
     let mut offset = 0i64;
     let run = loop {
-    let candidate: Option<Run> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT r.id,r.process_id,r.launcher_agent_id,r.status,r.launch_snapshot,r.engine_metadata,r.input,
-          r.data || coalesce(r.engine_metadata->'native'->'iteration_inputs',jsonb_build_object()) AS data
-         {ELIGIBLE} AND ($2::uuid IS NULL OR r.id=$2)
-           AND (r.engine_metadata#>>'{{native,lease_until}}' IS NULL
-                OR (r.engine_metadata#>>'{{native,lease_until}}')::timestamptz <= now())
-           AND COALESCE((r.engine_metadata#>>'{{native,decision_poll_after}}')::timestamptz<=now(),true)
-           AND COALESCE((r.engine_metadata#>>'{{native,loop_after}}')::timestamptz<=now(),true)
-           AND COALESCE((r.engine_metadata#>>'{{native,timer_after}}')::timestamptz<=now(),true)
-           AND (r.status='running' OR EXISTS(
-               SELECT FROM public.process_start_jobs j WHERE j.run_id=r.id AND j.status='pending' AND j.available_at<=now()))
-         ORDER BY r.updated_at NULLS FIRST,r.created_at,r.id LIMIT 1 OFFSET $3 FOR UPDATE OF r SKIP LOCKED"
-    ))).bind(PROFILE).bind(selected).bind(offset).fetch_optional(&mut *tx).await?;
+    let candidate: Option<Run> = sqlx::query_as(sqlx::AssertSqlSafe(statements::transition_select_start_jobs(&ELIGIBLE))).bind(PROFILE).bind(selected).bind(offset).fetch_optional(&mut *tx).await?;
         let Some(candidate) = candidate else { break None; };
         if !waiting(&mut tx, &[candidate.id]).await?.contains(&candidate.id) { break Some(candidate); }
         if selected.is_some() { break None; }
@@ -183,7 +147,7 @@ async fn transition(
             return Box::pin(python::poll(tx, pool, run, key)).await.map(Some);
         }
         if job["uncertain"] == true {
-            sqlx::query("UPDATE public.process_runs SET engine_metadata=engine_metadata || '{\"remote_may_continue\":true}' WHERE id=$1")
+            sqlx::query(statements::TRANSITION_UPDATE_RUNS)
                 .bind(run.id).execute(&mut *tx).await?;
             if job["stop"] != "cancelled" {
                 let next = fail(&mut tx, run.id, "effect_outcome_unknown").await?;
@@ -235,10 +199,7 @@ async fn advance(
         return initialize(db, &run, &plan).await;
     }
     let frontier: Vec<Node> = sqlx::query_as(
-        "SELECT id,node_key,admission_order,context,started_at IS NOT NULL AS started,status='waiting' AS waiting
-         FROM public.process_node_runs
-         WHERE run_id=$1 AND (status='ready' OR (status='waiting' AND context ?| ARRAY['native_work','pending_waits','native_human','native_rest']))
-         ORDER BY admission_order,id LIMIT 2 FOR UPDATE",
+        statements::ADVANCE_SELECT_NODE_RUNS,
     )
     .bind(run.id)
     .fetch_all(&mut *db)
@@ -270,7 +231,7 @@ async fn advance(
         // committed before any node output or successor can be written.
         native["paused"] = json!(true);
         native["breakpoint_hit"] = json!(node.id);
-        sqlx::query("UPDATE public.process_runs SET engine_metadata=$2,updated_at=clock_timestamp() WHERE id=$1")
+        sqlx::query(statements::ADVANCE_UPDATE_RUNS)
             .bind(run.id).bind(run.engine_metadata).execute(&mut *db).await?;
         realtime::updated(db, run.id, Status::Running).await?;
         return Ok(Next::Release);
@@ -547,7 +508,7 @@ async fn advance(
                     return fail(tx, run.id, "process_attachment_unavailable").await;
                 }
                 super::decisions::apply(tx, run.id, node.id, &run.data, &patch).await?;
-                sqlx::query("UPDATE public.process_node_attempts SET status='completed',finished_at=clock_timestamp(),receipt=$2 WHERE node_run_id=$1 AND status='accepted'").bind(node.id).bind(json!(patch)).execute(&mut **tx).await?;
+                sqlx::query(statements::ADVANCE_UPDATE_NODE_ATTEMPTS).bind(node.id).bind(json!(patch)).execute(&mut **tx).await?;
                 node_output = Some(Value::Object(patch));
                 transition = plan.task_continuation(&node.node_key);
             }
@@ -603,10 +564,7 @@ async fn advance(
                     let kind = if value.is_boolean() { "bool" } else { "string" };
                     node_output = Some(json!({"decision":{"type":kind,"value":value}}));
                 }
-                sqlx::query("UPDATE public.process_node_attempts SET status='success',finished_at=clock_timestamp(),
-                    receipt=CASE WHEN prompt IS NULL AND input ? 'process_model_prompt_sha256'
-                        THEN $2::jsonb ELSE $2::jsonb || jsonb_build_object('output',$3::jsonb) END
-                    WHERE node_run_id=$1 AND status='llm_waiting'")
+                sqlx::query(statements::ADVANCE_UPDATE_NODE_ATTEMPTS_2)
                     .bind(node.id).bind(json!({"llm_inference_id":context["llm_inference_id"]}))
                     .bind(node_output.as_ref()).execute(&mut **tx).await?;
             }
@@ -635,7 +593,7 @@ async fn advance(
             // The input of the next test is read only after its durable
             // deadline. A restart can rediscover this occurrence by run ID.
             if let Some(pause) = plan.return_pause(&node.node_key) {
-                let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+                let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(statements::ADVANCE_SELECT)
                     .fetch_one(&mut *db).await?;
                 let Some(deadline) = pause.deadline(now) else {
                     return fail(db, run.id, "invalid_loop_deadline").await;
@@ -682,8 +640,7 @@ async fn advance(
         native.remove("decision_poll_after");
     }
     sqlx::query(
-        "UPDATE public.process_node_runs SET status='success',started_at=COALESCE(started_at,clock_timestamp()),
-             finished_at=clock_timestamp(),output=$2,context=$3 WHERE id=$1",
+        statements::ADVANCE_UPDATE_NODE_RUNS,
     ).bind(node.id).bind(node_output.as_ref().or(output.as_ref())).bind(context).execute(&mut *db).await?;
     event(
         db,
@@ -696,8 +653,7 @@ async fn advance(
     .await?;
     if let Some(output) = output {
         sqlx::query(
-            "UPDATE public.process_runs SET status='success',output=$2,finished_at=clock_timestamp(),
-             updated_at=clock_timestamp(),engine_metadata=$3 WHERE id=$1",
+            statements::ADVANCE_UPDATE_RUNS_2,
         ).bind(run.id).bind(output).bind(run.engine_metadata).execute(&mut *db).await?;
         event(
             db,
@@ -709,7 +665,7 @@ async fn advance(
         )
         .await?;
     } else {
-        sqlx::query("UPDATE public.process_runs SET engine_metadata=$2,updated_at=clock_timestamp() WHERE id=$1")
+        sqlx::query(statements::ADVANCE_UPDATE_RUNS)
             .bind(run.id).bind(run.engine_metadata).execute(&mut *db).await?;
     }
     realtime::updated(db, run.id, status).await?;
@@ -759,10 +715,7 @@ async fn files_available(
             {
                 // A replacement must have been published by a real completed
                 // occurrence, with the recorded value and the latest writer.
-                let published:bool=sqlx::query_scalar("SELECT EXISTS (
-                    SELECT FROM public.process_runs r JOIN public.process_node_runs n ON n.run_id=r.id
-                WHERE r.id=$1 AND n.output->$2::text=$3 AND n.status='success'
-                    AND to_jsonb(n.id)=r.execution_state->'data_writers'->$2::text)")
+                let published:bool=sqlx::query_scalar(statements::FILES_AVAILABLE_SELECT_RUNS)
                     .bind(run.id).bind(name).bind(&run.data[name]).fetch_one(&mut **tx).await?;
                 if !published {
                     return Ok(false);
@@ -845,15 +798,14 @@ async fn initialize(db: &mut PgConnection, run: &Run, plan: &Plan) -> Result<Nex
     enqueue(db, run.id, entry, 1, None).await?;
     if !input.is_empty() {
         sqlx::query(
-            "INSERT INTO public.process_variable_changes (run_id,name,origin,value)
-             SELECT $1,key,'initial',value FROM jsonb_each($2::jsonb) ORDER BY key COLLATE \"C\"",
+            statements::INITIALIZE_INSERT_VARIABLE_CHANGES,
         )
         .bind(run.id)
         .bind(data)
         .execute(&mut *db)
         .await?;
     }
-    sqlx::query("UPDATE public.process_start_jobs SET status='done',locked_at=NULL WHERE run_id=$1 AND status='pending'")
+    sqlx::query(statements::INITIALIZE_UPDATE_START_JOBS)
         .bind(run.id).execute(&mut *db).await?;
     let mut initialized = json!({"execution_profile":PROFILE,"status":"running","initialized":true,
         "paused":false,"breakpoints":[],"sequence":1,"frontier_sequence":1});
@@ -870,10 +822,7 @@ async fn initialize(db: &mut PgConnection, run: &Run, plan: &Plan) -> Result<Nex
         }
     }
     sqlx::query(
-        "UPDATE public.process_runs SET status='running',engine_run_id=id::text,started_at=clock_timestamp(),
-         updated_at=clock_timestamp(),data=$3,
-         execution_state=execution_state||'{\"data_initialized\":true,\"data_writers\":{}}',
-         engine_metadata=jsonb_set(engine_metadata,'{native}',$2) WHERE id=$1",
+        statements::INITIALIZE_UPDATE_RUNS,
     ).bind(run.id).bind(initialized).bind(data).execute(&mut *db).await?;
     event(
         db,
@@ -904,35 +853,20 @@ async fn enqueue(
     };
     let id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO public.process_node_runs (id,run_id,node_key,occurrence,admission_order,context)
-         VALUES ($1,$2,$3,$4,$5,$6)",
+        statements::ENQUEUE_INSERT_NODE_RUNS,
     ).bind(id).bind(run).bind(node).bind(id.to_string()).bind(order).bind(context).execute(db).await?;
     Ok(())
 }
 
 async fn fail(db: &mut PgConnection, run: Uuid, code: &str) -> Result<Next, sqlx::Error> {
-    sqlx::query("UPDATE public.process_node_attempts a SET status='error',finished_at=clock_timestamp(),error=$2
-        FROM public.process_node_runs n WHERE n.run_id=$1 AND n.id=a.node_run_id AND (a.status IN ('llm_waiting','human_waiting') OR (a.status='accepted' AND n.context ? 'native_work'))")
+    sqlx::query(statements::FAIL_UPDATE_NODE_ATTEMPTS)
         .bind(run).bind(code).execute(&mut *db).await?;
     sqlx::query(
-        "UPDATE public.process_runs SET status='error',output=NULL,finished_at=clock_timestamp(),
-         updated_at=clock_timestamp(),error_code=$2,
-         error_message=CASE WHEN $2 IN ('calendar_process_unavailable','goal_process_unavailable') THEN 'The scheduled process is no longer available to its agent'
-                            WHEN $2='process_unavailable' THEN 'The Process is no longer available to its requester'
-                            WHEN $2='process_attachment_unavailable' THEN 'A Process input attachment is no longer available'
-                            WHEN $2='remote_python_stop_unconfirmed' THEN 'The Python runner did not confirm sandbox removal'
-                            WHEN $2='effect_outcome_unknown' THEN 'The remote operation may have completed. Reconcile before retrying.'
-                            WHEN $2 IN ('remote_python_unavailable','invalid_python_inputs','isolated_code_failed',
-                                        'invalid_python_invocation') THEN 'The isolated Python activity could not complete'
-                            WHEN $2='invalid_timer_deadline' THEN 'The process timer has no valid deadline'
-                            ELSE 'The saved process execution state is invalid' END,
-         engine_metadata=jsonb_set(engine_metadata,'{native}',
-             ((engine_metadata->'native')-'lease'-'lease_until'-'step_pending'-'wait_refresh_at')||'{\"status\":\"error\"}')
-         WHERE id=$1",
+        statements::FAIL_UPDATE_RUNS,
     ).bind(run).bind(code).execute(&mut *db).await?;
-    sqlx::query("UPDATE public.process_start_jobs SET status='failed',locked_at=NULL WHERE run_id=$1 AND status='pending'")
+    sqlx::query(statements::FAIL_UPDATE_START_JOBS)
         .bind(run).execute(&mut *db).await?;
-    sqlx::query("UPDATE public.process_node_runs SET status='error',finished_at=clock_timestamp() WHERE run_id=$1 AND (status='ready' OR (status='waiting' AND context ?| ARRAY['native_work','pending_waits','native_human','native_rest']))")
+    sqlx::query(statements::FAIL_UPDATE_NODE_RUNS)
         .bind(run).execute(&mut *db).await?;
     event(
         db,

@@ -1,6 +1,7 @@
 //! Saved BPMN revisions are visible under the current definition's read policy.
 //! Read the policy, page and comparison target from one consistent snapshot.
 
+use crate::app::process::persistence::definition_history as statements;
 use std::collections::BTreeMap;
 
 use axum::{
@@ -96,14 +97,7 @@ impl Definition {
         offset: i64,
     ) -> Result<Value, sqlx::Error> {
         let (total, sqlx::types::Json(rows)): (i64, sqlx::types::Json<Vec<Revision>>) = sqlx::query_as(
-            "WITH revisions AS NOT MATERIALIZED (
-                 SELECT revision,created_at,author_agent_id FROM public.process_definition_revisions
-                 WHERE process_id=$1 AND ($2::integer IS NULL OR revision<$2)
-             ), page AS (
-                 SELECT * FROM revisions ORDER BY revision DESC LIMIT $3 OFFSET $4
-             )
-             SELECT (SELECT count(*) FROM revisions),
-                    coalesce(jsonb_agg(page ORDER BY revision DESC),'[]'::jsonb) FROM page",
+            statements::HISTORY_SELECT_DEFINITION_REVISIONS,
         )
         .bind(self.id)
         .bind(exclude.then_some(self.revision))
@@ -159,14 +153,7 @@ impl Definition {
         revision: i64,
     ) -> Result<Comparison, ApiError> {
         sqlx::query_as(
-            "SELECT r.revision,r.created_at,r.author_agent_id,r.bpmn_xml AS content,
-                    r.bpmn_sources AS historical,d.revision AS current_revision,
-                    d.bpmn_xml AS current_xml,c.bpmn_sources AS current
-             FROM public.process_definition_revisions r
-             JOIN public.process_definitions d ON d.id=r.process_id
-             LEFT JOIN public.process_definition_revisions c
-                ON c.process_id=d.id AND c.revision=d.revision
-             WHERE r.process_id=$1 AND r.revision=$2::bigint",
+            statements::COMPARISON_SELECT_DEFINITION_REVISIONS,
         )
         .bind(self.id)
         .bind(revision)

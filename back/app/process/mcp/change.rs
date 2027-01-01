@@ -1,5 +1,6 @@
 //! Administrative assignments only. A native BPMN definition can be
 //! archived, never replaced with an external workflow.
+use crate::app::process::persistence::mcp as statements;
 mod analysis;
 mod controls;
 mod definitions;
@@ -96,9 +97,7 @@ pub async fn snapshot(
     let mut current = Value::Null;
     if let Some(id) = id {
         let engines = crate::app::process::capabilities::engines::catalogue(tx, false).await.map_err(database)?;
-        current=sqlx::query_scalar("SELECT jsonb_build_object('agent',d.agent_id,'service',$3::jsonb->d.service_id::text->>'code','workflow',d.engine_process_id,
-          'native',d.code IS NOT NULL,'deleted',d.deleted_at IS NOT NULL,'stamp',encode(sha256(convert_to(to_jsonb(d)::text,'UTF8')),'hex'))
-          FROM public.process_definitions d WHERE $3::jsonb ? d.service_id::text AND d.id=$1 AND ($2::int[] IS NULL OR d.agent_id=ANY($2)) FOR UPDATE OF d")
+        current=sqlx::query_scalar(statements::SNAPSHOT_SELECT_DEFINITIONS)
           .bind(id).bind(&allowed).bind(engines).fetch_optional(&mut **tx).await.map_err(database)?.ok_or(DENIED)?;
         if current["native"] == true && op != Change::Delete {
             return Err(DENIED);
@@ -150,8 +149,7 @@ pub async fn snapshot(
         .as_str()
         .or(current["workflow"].as_str())
         .ok_or(INVALID)?;
-    let conflict:Option<String>=sqlx::query_scalar("SELECT encode(sha256(convert_to(to_jsonb(d)::text,'UTF8')),'hex') FROM public.process_definitions d
-        WHERE service_id=$1 AND engine_process_id=$2 AND deleted_at IS NULL AND id IS DISTINCT FROM $3 FOR SHARE")
+    let conflict:Option<String>=sqlx::query_scalar(statements::SNAPSHOT_SELECT_DEFINITIONS_2)
         .bind(service).bind(workflow).bind(id).fetch_optional(&mut **tx).await.map_err(database)?;
     Ok(
         json!({"eligible":conflict.is_none()&&current["deleted"]!=true,"conflict":conflict,"current":current,"target":owner,"service":service,"stamp":stamp}),
@@ -204,25 +202,19 @@ pub async fn apply(
     let description = args["description"].as_str();
     let id:i32=match op{
         Change::Signal|Change::Sync|Change::DeleteRun|Change::Retry|Change::AdminRetry|Change::Analyze|Change::AdminAnalyze|Change::Refresh|Change::Start|Change::AdminStart|Change::Control|Change::Cancel|Change::AdminCancel|Change::Share|Change::New|Change::Save|Change::Restore|Change::Archive=>return Err(DENIED),
-        Change::Create=>sqlx::query_scalar("WITH share AS (INSERT INTO public.share_configs(id,resource_kind) VALUES($1,'process') RETURNING id)
-          INSERT INTO public.process_definitions(share_id,share_kind,agent_id,service_id,engine_process_id,label,description,created_by)
-          SELECT id,'process',$2,$3,$4,$5,nullif($6,''),$7 FROM share RETURNING id")
+        Change::Create=>sqlx::query_scalar(statements::APPLY_INSERT_SHARE_CONFIGS)
           .bind(Uuid::new_v4()).bind(owner).bind(service).bind(workflow).bind(label).bind(description).bind(manager).fetch_one(&mut **tx).await.map_err(database)?,
-        Change::Edit=>sqlx::query_scalar("UPDATE public.process_definitions SET agent_id=$2,service_id=$3,engine_process_id=coalesce($4,engine_process_id),
-          label=coalesce($5,label),description=CASE WHEN $6 THEN NULL ELSE coalesce($7,description) END,updated_by=$8,updated_at=clock_timestamp()
-          WHERE id=$1 AND code IS NULL AND deleted_at IS NULL RETURNING id")
+        Change::Edit=>sqlx::query_scalar(statements::APPLY_UPDATE_DEFINITIONS)
           .bind(integer(&args["process_id"])?).bind(owner).bind(service).bind(workflow).bind(label).bind(args["clear_description"]==true).bind(description).bind(manager)
           .fetch_one(&mut **tx).await.map_err(database)?,
         Change::Delete=>{
             let id=integer(&args["process_id"])?;
-            sqlx::query("UPDATE public.process_definitions SET archived=code IS NOT NULL OR archived,updated_at=clock_timestamp(),updated_by=$2,
-               deleted_at=CASE WHEN code IS NULL THEN clock_timestamp() END,deleted_by=CASE WHEN code IS NULL THEN $2 END WHERE id=$1 AND deleted_at IS NULL")
+            sqlx::query(statements::APPLY_UPDATE_DEFINITIONS_2)
                .bind(id).bind(manager).execute(&mut **tx).await.map_err(database)?;
             return Ok(json!({"process_id":id,"deleted":true}))
         },
     };
     let engines = crate::app::process::capabilities::engines::catalogue(tx, false).await.map_err(storage)?;
-    let row:Metadata=sqlx::query_as("SELECT d.id,d.agent_id,d.service_id,$2::jsonb->d.service_id::text->>'code' AS service_code,d.engine_process_id,d.label,d.description,d.created_at,d.updated_at
-        FROM public.process_definitions d WHERE d.id=$1").bind(id).bind(engines).fetch_one(&mut **tx).await.map_err(storage)?;
+    let row:Metadata=sqlx::query_as(statements::APPLY_SELECT_DEFINITIONS).bind(id).bind(engines).fetch_one(&mut **tx).await.map_err(storage)?;
     Ok(json!(row))
 }

@@ -1,5 +1,6 @@
 //! Import an existing n8n execution exactly once. Never start a workflow from
 //! this endpoint. Revalidate the selected definition after provider I/O.
+use crate::app::process::persistence::external_sync as statements;
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -79,11 +80,7 @@ async fn definition(
         .management();
     let engine = crate::app::process::capabilities::engines::lock_by_code(tx, "n8n").await?;
     sqlx::query_as(
-        "SELECT d.id,d.agent_id,d.label FROM public.process_definitions d
-
-         JOIN public.agents a ON a.id=d.agent_id AND a.deleted_at IS NULL
-         WHERE d.service_id=$4 AND d.engine_process_id=$1 AND d.deleted_at IS NULL AND ($2 OR a.user_id=$3)
-         FOR SHARE OF d,a",
+        statements::DEFINITION_SELECT_DEFINITIONS,
     )
     .bind(workflow)
     .bind(global)
@@ -129,8 +126,7 @@ impl Scope {
         headers: &HeaderMap,
     ) -> Result<Option<Uuid>, ApiError> {
         let row: Option<(Uuid, i32, bool)> = sqlx::query_as(
-            "SELECT id,process_id,deleted_at IS NOT NULL FROM public.process_runs
-             WHERE engine_code='n8n' AND engine_run_id=$1 FOR UPDATE",
+            statements::EXISTING_SELECT_RUNS,
         )
         .bind(&self.execution)
         .fetch_optional(&mut **tx)
@@ -183,11 +179,7 @@ impl Scope {
         // The execution key and the correlation are both unique. A racing
         // importer may win either constraint. Read back only by execution ID.
         sqlx::query(
-            "INSERT INTO public.process_runs(id,process_id,launcher_agent_id,launch_snapshot,
-             engine_code,engine_run_id,correlation_id,callback_token,status,output,raw_snapshot,
-             error_code,error_message)
-             VALUES(gen_random_uuid(),$1,$2,$3,'n8n',$4,$5,$6,$7,$8,$9,$10,$11)
-             ON CONFLICT DO NOTHING",
+            statements::INSERT_INSERT_RUNS,
         )
         .bind(self.definition.id)
         .bind(self.definition.agent_id)

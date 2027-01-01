@@ -1,5 +1,6 @@
 //! Each explicit retry is a new invocation. Retain the business input and
 //! resource references, never the old credentials, delivery state or wait.
+use crate::app::process::persistence::external_admission as statements;
 use axum::extract::Path;
 
 use super::*;
@@ -114,13 +115,7 @@ async fn restart(
     global: bool,
 ) -> Result<(Request, Receipt), ApiError> {
     let source = sqlx::query_as::<_, Source>(
-        "SELECT r.id,r.process_id,r.launcher_agent_id,d.engine_process_id,r.status,
-                r.input,r.work_id,r.parent_run_id,r.root_run_id,r.caller_node_attempt_id,r.launch_snapshot
-         FROM public.process_runs r JOIN public.agents a ON a.id=r.launcher_agent_id
-         JOIN public.process_definitions d ON d.id=r.process_id
-         WHERE r.id=$1 AND r.deleted_at IS NULL AND r.engine_code='n8n'
-           AND a.deleted_at IS NULL AND ($2 OR a.user_id=$3)
-         FOR UPDATE OF r FOR SHARE OF a,d",
+        statements::RESTART_SELECT_RUNS,
     )
     .bind(id)
     .bind(global)

@@ -1,5 +1,6 @@
 //! Persist the invocation before contacting the runner. Poll outside the
 //! database transaction and fence late responses on the exact claim.
+use crate::app::process::persistence::scheduled_worker as statements;
 use super::{Next, Node, Plan, Run, broker, fail};
 use std::time::Duration;
 use crate::app::process::{native_launch, python_runner,
@@ -38,13 +39,10 @@ pub(super) async fn arm(
         "id":node.id, "node":node.node_key, "origin":origin,
         "input_files":files, "submitted":null, "digest":hex::encode(Sha256::digest(bytes)), "started":Utc::now().timestamp()
     });
-    sqlx::query("UPDATE public.process_node_runs SET started_at=clock_timestamp(),
-        context=jsonb_set(context,'{values}',jsonb_build_object('data',$2::jsonb,'results',$3::jsonb))
-        WHERE id=$1")
+    sqlx::query(statements::ARM_UPDATE_NODE_RUNS)
         .bind(node.id).bind(data).bind(snapshot["retry_checkpoint"]["results"].as_object()
             .map_or_else(||json!({}),|m|json!(m))).execute(&mut *db).await?;
-    sqlx::query("UPDATE public.process_runs SET engine_metadata=jsonb_set(engine_metadata,'{native}',$2),
-        updated_at=clock_timestamp() WHERE id=$1")
+    sqlx::query(statements::ARM_UPDATE_RUNS)
         .bind(id).bind(&*native).execute(db).await?;
     Ok(Next::Ready)
 }
@@ -121,9 +119,7 @@ async fn during<T>(
         tokio::select! {
             result=&mut future=>return Ok(Some(result)),
             _=tokio::time::sleep(Duration::from_secs(2))=>{
-                let renewed=sqlx::query("UPDATE public.process_runs SET engine_metadata=jsonb_set(engine_metadata,
-                    '{native,decision_poll_after}',to_jsonb(clock_timestamp()+interval '6 seconds'))
-                    WHERE id=$1 AND status='running' AND deleted_at IS NULL AND engine_metadata#>'{native,python}'=$2")
+                let renewed=sqlx::query(statements::DURING_UPDATE_RUNS)
                     .bind(run).bind(claim).execute(pool).await?;
                 if renewed.rows_affected()!=1 {return Ok(None)}
             }
@@ -137,9 +133,7 @@ pub(super) async fn store(
     job: &Value,
     delay: u32,
 ) -> Result<Next, sqlx::Error> {
-    sqlx::query("UPDATE public.process_runs SET engine_metadata=jsonb_set(jsonb_set(engine_metadata,
-        '{native,python}',$2),'{native,decision_poll_after}',to_jsonb(clock_timestamp()+$3*interval '1 second')),
-        updated_at=clock_timestamp() WHERE id=$1")
+    sqlx::query(statements::STORE_UPDATE_RUNS)
         .bind(run).bind(job).bind(f64::from(delay)).execute(&mut **tx).await?;
     Ok(if delay == 0 {
         Next::Ready
@@ -155,8 +149,7 @@ async fn recover(
 ) -> Result<Option<Transaction<'static, Postgres>>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let current = sqlx::query(
-        "SELECT id FROM public.process_runs WHERE id=$1 AND status='running'
-        AND deleted_at IS NULL AND engine_metadata#>'{native,python}'=$2 FOR UPDATE",
+        statements::RECOVER_SELECT_RUNS,
     )
     .bind(run)
     .bind(job)
@@ -172,8 +165,7 @@ async fn unconfirmed(
 ) -> Result<Next, sqlx::Error> {
     broker::close(&mut tx, run, job).await?;
     sqlx::query(
-        "UPDATE public.process_runs SET engine_metadata=engine_metadata ||
-        '{\"remote_may_continue\":true}' WHERE id=$1",
+        statements::UNCONFIRMED_UPDATE_RUNS,
     )
     .bind(run)
     .execute(&mut *tx)

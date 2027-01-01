@@ -1,5 +1,6 @@
 //! Best-effort n8n cancellation. Commit the intent before contacting n8n, so a
 //! callback can finish the run even while the stop request is in flight.
+use crate::app::process::persistence::external_cancel as statements;
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -199,7 +200,7 @@ impl Cancellation<'_> {
         }
         // The row version still matches our claim. Release it before applying a
         // terminal snapshot, or immediately on a transport failure to allow retry.
-        sqlx::query("UPDATE public.process_runs SET execution_state=execution_state-'n8n_cancel_until' WHERE id=$1")
+        sqlx::query(statements::RECEIPT)
             .bind(id).execute(&mut *tx).await?;
         let outcome = match result {
             Ok(snapshot) => {
@@ -246,22 +247,14 @@ impl Cancellation<'_> {
 // reacquire the row. Interrupted calls are retryable once the lease expires.
 async fn claim_stop(db: &mut PgConnection, id: Uuid, seconds: f64) -> Result<bool, ApiError> {
     let claim = sqlx::query(
-        "UPDATE public.process_runs
-         SET execution_state=execution_state || jsonb_build_object(
-             'n8n_cancel_until',extract(epoch FROM clock_timestamp()) + $2::float8 + 5)
-         WHERE id=$1 AND CASE WHEN jsonb_typeof(execution_state->'n8n_cancel_until')='number'
-             THEN (execution_state->>'n8n_cancel_until')::numeric <= extract(epoch FROM clock_timestamp())
-             ELSE true END",
+        statements::CLAIM_STOP_UPDATE_RUNS,
     ).bind(id).bind(seconds).execute(db).await?;
     Ok(claim.rows_affected() == 1)
 }
 
 async fn cancel_pending_job(db: &mut PgConnection, id: Uuid) -> Result<bool, ApiError> {
     let updated = sqlx::query(
-        "UPDATE public.process_start_jobs SET status='cancelled'
-         WHERE id=(SELECT id FROM public.process_start_jobs
-                   WHERE run_id=$1 AND status='pending' AND locked_at IS NULL
-                   FOR UPDATE SKIP LOCKED)",
+        statements::CANCEL_PENDING_JOB_UPDATE_START_JOBS,
     )
     .bind(id)
     .execute(db)
@@ -292,9 +285,7 @@ async fn local_cancellation(
 
 async fn remote_flag(db: &mut PgConnection, id: Uuid, may_continue: bool) -> Result<(), ApiError> {
     sqlx::query(
-        "UPDATE public.process_runs
-         SET engine_metadata=engine_metadata || jsonb_build_object('remote_may_continue',$2::boolean),
-             updated_at=clock_timestamp() WHERE id=$1",
+        statements::REMOTE_FLAG_UPDATE_RUNS,
     ).bind(id).bind(may_continue).execute(db).await?;
     Ok(())
 }

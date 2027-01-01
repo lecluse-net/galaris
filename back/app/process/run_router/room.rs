@@ -1,6 +1,7 @@
 //! Process results in the current Chat window. A room link never bypasses
 //! the run policy and does not expose callbacks or engine snapshots.
 
+use crate::app::process::persistence::run_router as statements;
 use super::*;
 use serde_json::json;
 
@@ -15,7 +16,7 @@ pub async fn room_runs(
 ) -> Result<Value, sqlx::Error> {
     let (global, admin) = super::super::run_access::Grants::read(&mut *db, actor).await?.management();
     // Keep the room tree and Process ACL on the caller's transaction snapshot.
-    sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
+    sqlx::query(crate::app::process::persistence::DISABLE_JIT).execute(&mut *db).await?;
     // The Process access expression binds its principals in positions 2..5.
     use crate::app::process::capabilities::{unavailable, work::ROOM_LINKS};
     let links = ROOM_LINKS.emit((&mut *db, room, anchor)).await.map_err(unavailable)??;
@@ -27,17 +28,7 @@ pub async fn room_runs(
         "r.id = ANY($1::uuid[])
          OR r.work_id = ANY($6::uuid[]) OR r.await_work_id = ANY($6::uuid[])",
     );
-    let sql = format!(
-        "WITH visible AS ({runs}), selected AS (
-            SELECT id FROM visible ORDER BY created_at DESC,id DESC OFFSET $7 LIMIT $8
-         ), summaries AS (
-            SELECT {RUN_FIELDS} FROM selected s JOIN public.process_runs r ON r.id=s.id
-            LEFT JOIN public.process_definitions d ON d.id=r.process_id {LAUNCHER}
-         )
-         SELECT (SELECT count(*) FROM visible),
-                coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.created_at DESC,s.id DESC),'[]'::jsonb)
-         FROM summaries s"
-    );
+    let sql = statements::room_runs_select_visible(&runs, &RUN_FIELDS, &LAUNCHER);
     let (total, mut items): (i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(linked)
         .bind(actor.user.id)

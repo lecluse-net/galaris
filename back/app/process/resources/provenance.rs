@@ -1,5 +1,6 @@
 //! An explicit read of one current origin. A run grant never authorizes
 //! inspection of the launcher's input sources.
+use crate::app::process::persistence::resources as statements;
 use super::{Tx, attachments, runs, storage};
 use crate::app::{
     process::capabilities::canonical_data,
@@ -32,15 +33,7 @@ pub async fn fetch(
     // Only the first start node declares launch inputs. Keep the two JSON
     // columns out of the result altogether for file_info.
     let (origin, input): (Option<Value>, Option<String>) = sqlx::query_as(
-        "SELECT CASE WHEN NOT $4 THEN input_provenance->$3::text END,
-                CASE WHEN NOT $4 THEN (input->$3::text)::text END
-         FROM public.process_runs
-         WHERE id=$1 AND launcher_agent_id=$2 AND engine_code='galaris' AND deleted_at IS NULL
-           AND (SELECT node->'inputs' FROM jsonb_array_elements(
-               CASE WHEN jsonb_typeof(launch_snapshot#>'{definition,graph,nodes}')='array'
-               THEN launch_snapshot#>'{definition,graph,nodes}' ELSE '[]'::jsonb END
-             ) AS nodes(node) WHERE node->>'kind'='start' LIMIT 1) @> jsonb_build_array($3::text)
-         FOR SHARE",
+        statements::FETCH_SELECT_RUNS,
     )
     .bind(run)
     .bind(agent)

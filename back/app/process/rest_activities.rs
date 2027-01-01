@@ -1,5 +1,6 @@
 //! Resume one durable REST intent at a time per occurrence. Services owns
 //! the network operation. Only a committed transition to started may send.
+use crate::app::process::persistence::rest_activities as statements;
 use super::scheduled_admission;
 use crate::{
     app::process::capabilities::rest,
@@ -16,46 +17,6 @@ mod integration;
 pub(super) mod scheduled;
 pub(super) use scheduled::valid_config;
 mod request;
-pub(super) async fn preflight(
-    tx: &mut Tx<'_>,
-    key: Option<&Encryption>,
-    launcher: i32,
-    graph: &Value,
-    input: &serde_json::Map<String, Value>,
-    checkpoint: Option<&Value>,
-) -> Result<(), crate::core::http::ApiError> {
-    use crate::core::http::ApiError;
-    use axum::http::StatusCode;
-    let Some(path) = super::scheduled_run_router::retry::linear_path(graph) else {
-        return Ok(());
-    };
-    let task = match checkpoint {
-        Some(saved) => path.iter().copied().find(|node| node["id"] == saved["node_key"]),
-        None => path.get(1).copied(),
-    };
-    let Some(task) = task.filter(|node| node["kind"] == "rest"
-        && node["config"]["preprocess"].is_null()
-        && node["config"]["postprocess"].is_null()
-        && node["multi_instance"].is_null() && node["standard_loop"].is_null()
-        && (node["config"]["actor"].is_null() || node["config"]["actor"] == "_launching_agent")
-        && graph["execution_agent_id"].is_null() && graph["io_specification"].is_null()
-        && graph["actors"].as_array().is_none_or(Vec::is_empty)
-        && !graph["variables"].as_array().is_some_and(|vars| vars.iter().any(|v|
-            matches!(v["type"].as_str(), Some("File" | "Document"))))
-        && path[1..path.len()-1].iter().all(|n| matches!(n["kind"].as_str(), Some("rest" | "task"))))
-    else { return Ok(()); };
-    let invalid = || ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Unsupported Process REST activity");
-    let data = checkpoint.and_then(|saved| saved["data"].as_object()).unwrap_or(input);
-    let (_, request) = request::intent(task, data).ok_or_else(invalid)?;
-    let target = task["config"]["service_code"].as_str().ok_or_else(invalid)?;
-    // Validate without sending. The dispatcher obtains fresh authorization at execution.
-    let _prepared = rest::prepare(tx, key, launcher, target, &request).await.map_err(|error| match error {
-        rest::Error::Storage(error) => ApiError::from(error),
-        rest::Error::Denied => ApiError::new(StatusCode::FORBIDDEN, "Process REST access denied"),
-        rest::Error::Rejected | rest::Error::Unknown => invalid(),
-    })?;
-    Ok(())
-}
 #[cfg(all(test, galaris_server))]
 #[path = "tests/rest_activities/mod.rs"]
 mod tests;
@@ -181,12 +142,7 @@ async fn page(
 ) -> Result<Vec<Position>, sqlx::Error> {
     // Freeze a database time boundary for each pass. New arrivals cannot
     // keep the cursor moving forever past receipts returned behind it.
-    let sql = format!(
-        "SELECT a.created_at,a.id,coalesce($6::timestamptz,statement_timestamp()) AS through {SCOPE}
-         AND ($1::timestamptz IS NULL OR ((a.created_at,a.id)>($1,$2) AND a.created_at<=$6))
-         AND ($4::uuid IS NULL OR r.id=$4) AND NOT a.id=ANY($5::uuid[])
-         ORDER BY a.created_at,a.id LIMIT $3"
-    );
+    let sql = statements::page_select(&SCOPE);
     loop {
         let ids = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(cursor.map(|v| v.created_at))
@@ -205,7 +161,7 @@ async fn page(
     }
 }
 
-const SCOPE: &str = include_str!("rest_activities/scope.sql");
+const SCOPE: &str = include_str!("persistence/rest_scope.sql");
 
 #[derive(FromRow)]
 struct Activity {
@@ -246,14 +202,7 @@ pub(super) async fn step(pool: &PgPool, id: Uuid, key: Option<&Encryption>) -> R
 }
 
 async fn lock(tx: &mut Tx<'_>, id: Uuid) -> Result<Option<Activity>, sqlx::Error> {
-    sqlx::query_as::<_,Activity>(sqlx::AssertSqlSafe(format!(
-        "SELECT a.id AS attempt,r.id AS run,n.id AS node,n.node_key,a.status,coalesce(a.receipt,'null'::jsonb) AS receipt,
-          r.launch_snapshot AS snapshot,n.context,r.data,r.execution_state AS state,
-          coalesce(a.input,'{{}}'::jsonb) AS input,
-          r.launcher_agent_id AS agent,r.requester_user_id AS requester,
-          (r.status='cancelling' OR n.status='cancelling' OR r.engine_metadata#>>'{{native,status}}'='cancelling'
-            OR r.engine_metadata#>>'{{native,cancel_requested}}'='true') IS TRUE AS stopping
-          {SCOPE} AND a.id=$1 FOR UPDATE OF r,n,a SKIP LOCKED")))
+    sqlx::query_as::<_,Activity>(sqlx::AssertSqlSafe(statements::lock_select(&SCOPE)))
        .bind(id).fetch_optional(&mut **tx).await
 }
 
@@ -294,7 +243,7 @@ async fn handle(tx: &mut Tx<'_>, row: &Activity, key: Option<&Encryption>) -> Tr
     if row.status == "started" {
         // An expired send must never be attempted again, even if a process
         // is resumed after its server was lost.
-        sqlx::query("UPDATE public.process_node_runs SET context=context||'{\"rest_uncertain\":true}'::jsonb WHERE id=$1")
+        sqlx::query(statements::HANDLE_UPDATE_NODE_RUNS)
             .bind(row.node).execute(&mut **tx).await?;
         scheduled::notify(tx, row.run).await?;
         return Ok(Ok(None));
@@ -306,7 +255,7 @@ async fn handle(tx: &mut Tx<'_>, row: &Activity, key: Option<&Encryption>) -> Tr
 }
 
 async fn recover(db: &mut PgConnection, run: Option<Uuid>) -> Result<Deadline, sqlx::Error> {
-    sqlx::query_scalar(include_str!("rest_activities/recover.sql"))
+    sqlx::query_scalar(include_str!("persistence/rest_recover.sql"))
         .bind(run)
         .fetch_one(db)
         .await

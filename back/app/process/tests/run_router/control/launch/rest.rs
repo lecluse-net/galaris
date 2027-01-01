@@ -108,25 +108,9 @@ async fn postgres_process_http_launch_rest_sends_once_and_replays_terminal_recei
     };
     install(&xml).await;
     assert_eq!(send(&denied).await?.status(), StatusCode::FORBIDDEN);
-    let reply = send(&owner).await?;
-    assert_eq!(
-        reply.status(),
-        StatusCode::FORBIDDEN,
-        "{}",
-        reply.text().await?
-    );
-    sqlx::query("WITH s AS (
-        INSERT INTO services(code,label,description,connection_schema,rest_config)
-        VALUES($1,$1,'','{}',$2) RETURNING id)
-        INSERT INTO connections(service_id,agent_id,active,singleton_key) SELECT id,$3,true,NULL FROM s")
-        .bind(&code).bind(json!({"base_url":base})).bind(agent).execute(&pool).await?;
     for bad in [
         xml.replace("isExecutable=\"true\"", "isExecutable=\"false\""),
         xml.replace("result.body.method", "unsupported()"),
-        xml.replace("input.amount", "input.missing"),
-        xml.replace("input.amount", "input.amount()"),
-        xml.replace(r#""inputs":["amount"],"outputs""#, r#""outputs""#),
-        xml.replace("\"POST\"", "\"UNSUPPORTED\""),
         xml.replace(
             "\"activity_kind\"",
             "\"preprocess\":\"pass\",\"activity_kind\"",
@@ -148,6 +132,47 @@ async fn postgres_process_http_launch_rest_sends_once_and_replays_terminal_recei
             .await?,
         0
     );
+    let rejected = async |source: &str, missing_connection: bool| -> Result<(), Box<dyn std::error::Error>> {
+        install(source).await;
+        let mut args = launch.clone();
+        args["idempotency_key"] = json!(Uuid::new_v4());
+        let reply = browser.http.post(&endpoint).bearer_auth(owner.token(&browser.key))
+            .json(&args).send().await?;
+        if !missing_connection && reply.status() == StatusCode::UNPROCESSABLE_ENTITY {
+            return Ok(());
+        }
+        let receipt = reply.error_for_status()?.json::<Value>().await?;
+        let run: Uuid = serde_json::from_value(receipt["run_id"].clone())?;
+        advance_run(&pool, run).await?;
+        let attempt: Option<Uuid> = sqlx::query_scalar(
+            "SELECT a.id FROM process_node_attempts a JOIN process_node_runs n ON n.id=a.node_run_id
+             WHERE n.run_id=$1 AND a.status='rest_ready'")
+            .bind(run).fetch_optional(&pool).await?;
+        if missing_connection { assert!(attempt.is_some()); }
+        if let Some(id) = attempt {
+            rest_activities::step(&pool, id, None).await?;
+            advance_run(&pool, run).await?;
+        }
+        let state: String = sqlx::query_scalar("SELECT status FROM process_runs WHERE id=$1")
+            .bind(run).fetch_one(&pool).await?;
+        assert_eq!(state, "error");
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        Ok(())
+    };
+    rejected(&xml, true).await?;
+    sqlx::query("WITH s AS (
+        INSERT INTO services(code,label,description,connection_schema,rest_config)
+        VALUES($1,$1,'','{}',$2) RETURNING id)
+        INSERT INTO connections(service_id,agent_id,active,singleton_key) SELECT id,$3,true,NULL FROM s")
+        .bind(&code).bind(json!({"base_url":base})).bind(agent).execute(&pool).await?;
+    for bad in [
+        xml.replace("input.amount", "input.missing"),
+        xml.replace("input.amount", "input.amount()"),
+        xml.replace(r#""inputs":["amount"],"outputs""#, r#""outputs""#),
+        xml.replace("\"POST\"", "\"UNSUPPORTED\""),
+    ] {
+        rejected(&bad, false).await?;
+    }
     install(&xml).await;
     let (a, b) = tokio::join!(send(&owner), send(&owner));
     let a = a?.error_for_status()?.json::<Value>().await?;

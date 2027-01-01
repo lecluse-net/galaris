@@ -69,7 +69,7 @@ fn account_error(error: Error) -> events::Error {
 
 async fn dispatch(
     tx: &mut Transaction<'_, Postgres>, key: &Encryption, request: events::Dispatch<'_>,
-) -> Result<Option<events::Prepared>, events::Error> {
+) -> Result<events::Prepared, events::Error> {
     let events::Dispatch { launcher, executor, target, input, node, snapshot } = request;
     let current = grant(tx, launcher, snapshot["mcp_retry_source"].is_string()).await.map_err(process_error)?;
     let binding = &snapshot["mcp_rest_nodes"][node];
@@ -78,5 +78,5 @@ async fn dispatch(
     }
     let (version, prepared) = versioned(tx, key, executor, target, input).await.map_err(process_error)?;
     if binding["account"] != version { return Err(events::Error::Denied); }
-    Ok(Some(deferred(prepared)))
+    Ok(deferred(prepared))
 }

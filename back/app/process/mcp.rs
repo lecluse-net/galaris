@@ -1,5 +1,6 @@
 //! Agent-facing Process projections never return executable XML, grants,
 //! provider configuration or hidden input values.
+use crate::app::process::persistence::mcp as statements;
 pub mod change;
 pub mod activity;
 pub mod pending;
@@ -7,7 +8,6 @@ mod observations;
 pub use observations::authorize_observation;
 pub mod preparation;
 pub mod reply;
-use super::run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
 use crate::app::{
     agent::directory::active_team_agent_ids, process::capabilities::CapabilityError,
 };
@@ -118,12 +118,7 @@ pub async fn read_observed(
             let limit=data["limit"].as_i64().unwrap_or(50);
             if limit < 1{return Err(INVALID)}
             let engines = super::capabilities::engines::catalogue(tx, false).await.map_err(storage)?;
-            let mut rows:Vec<Metadata>=sqlx::query_as("SELECT d.id,d.agent_id,d.service_id,CASE WHEN $5::jsonb->d.service_id::text->>'code' IN ('galaris','fake','n8n')
-                THEN $5::jsonb->d.service_id::text->>'code' ELSE '' END AS service_code,
-              d.engine_process_id,d.label,d.description,d.created_at,d.updated_at FROM public.process_definitions d
-              WHERE d.deleted_at IS NULL AND ($1::integer[] IS NULL OR d.agent_id=ANY($1))
-                AND ($2::integer IS NULL OR d.agent_id=$2) AND ($3::integer IS NULL OR d.id=$3)
-              ORDER BY d.label,d.id LIMIT $4 FOR SHARE OF d")
+            let mut rows:Vec<Metadata>=sqlx::query_as(statements::READ_OBSERVED_SELECT_DEFINITIONS)
               .bind(ids).bind(selected).bind(id).bind(limit).bind(engines).fetch_all(&mut **tx).await.map_err(storage)?;
             if id.is_some(){json!(rows.pop().ok_or(DENIED)?)}else{json!(rows)}
         },
@@ -156,8 +151,7 @@ async fn history(
         return Err(INVALID);
     }
     let offset = (page - 1).checked_mul(limit).ok_or(INVALID)?;
-    let query=format!("{PRINCIPALS} SELECT d.id FROM public.process_definitions d {SHARE_CONFIG}
-        WHERE d.deleted_at IS NULL AND d.code=$1 AND d.bpmn_xml IS NOT NULL AND ($6::integer[] IS NULL OR d.agent_id=ANY($6) OR {NATIVE_ACL}) FOR SHARE OF d");
+    let query=statements::history_select_definitions();
     let id: i32 = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
         .bind(args["process_code"].as_str().ok_or(INVALID)?)
         .bind(None::<i32>)
@@ -170,13 +164,13 @@ async fn history(
         .map_err(storage)?
         .ok_or(DENIED)?;
     let total: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM public.process_definition_revisions WHERE process_id=$1",
+        statements::HISTORY_SELECT_DEFINITION_REVISIONS,
     )
     .bind(id)
     .fetch_one(&mut **tx)
     .await
     .map_err(storage)?;
-    let rows:Vec<(i32,DateTime<Utc>,Option<i32>)>=sqlx::query_as("SELECT revision,created_at,author_agent_id FROM public.process_definition_revisions WHERE process_id=$1 ORDER BY revision DESC LIMIT $2 OFFSET $3")
+    let rows:Vec<(i32,DateTime<Utc>,Option<i32>)>=sqlx::query_as(statements::HISTORY_SELECT_DEFINITION_REVISIONS_2)
         .bind(id).bind(limit).bind(offset).fetch_all(&mut **tx).await.map_err(storage)?;
     let items=rows.into_iter().map(|(revision,time,author)|json!({"revision":revision,"created_at":time.to_rfc3339_opts(if time.timestamp_subsec_micros()==0{chrono::SecondsFormat::Secs}else{chrono::SecondsFormat::Micros},false),"author_agent_id":author})).collect::<Vec<_>>();
     Ok(
@@ -204,16 +198,7 @@ async fn children(
     let offset = (page - 1).checked_mul(limit).ok_or(INVALID)?;
     // Authorize the parent and each child in a single snapshot, before
     // counting. An opaque child must not change pagination.
-    let sql=format!("{PRINCIPALS}, visible AS (
-       SELECT r.id,r.status,r.launch_snapshot->>'process_label' AS process_label,r.engine_code,r.parent_run_id,r.created_at
-       FROM public.process_runs r LEFT JOIN public.process_definitions d ON d.id=r.process_id {SHARE_CONFIG}
-       WHERE (r.id=$1 OR r.parent_run_id=$1) AND r.deleted_at IS NULL
-       AND ($6::integer[] IS NULL OR r.launcher_agent_id=ANY($6) OR (d.deleted_at IS NULL AND {NATIVE_ACL}))
-    ),children AS (SELECT * FROM visible WHERE parent_run_id=$1),
-    selected AS (SELECT * FROM children ORDER BY created_at,id OFFSET $7 LIMIT $8)
-    SELECT jsonb_build_object('items',coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'status',status,'process_label',coalesce(process_label,''),'engine_code',engine_code) ORDER BY created_at,id) FROM selected),'[]'::jsonb),
-    'total',(SELECT count(*) FROM children),'page',$9::bigint,'page_size',$8::bigint)
-    WHERE EXISTS(SELECT FROM visible WHERE id=$1 AND engine_code='galaris')");
+    let sql=statements::children_select_runs();
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(None::<i32>)
@@ -239,23 +224,7 @@ async fn occurrence(
     let id = run_id(&args["run_id"])?;
     let node = run_id(&args["occurrence_id"])?;
     // A receipt may attest an approval but must never convey its continuation.
-    let sql=format!("{PRINCIPALS}, visible AS (
-       SELECT r.id,r.engine_code FROM public.process_runs r LEFT JOIN public.process_definitions d ON d.id=r.process_id {SHARE_CONFIG}
-       WHERE (r.id=$1 OR r.id IN (SELECT child_run_id FROM public.process_node_attempts WHERE node_run_id=$7))
-          AND r.deleted_at IS NULL
-          AND ($6::integer[] IS NULL OR r.launcher_agent_id=ANY($6) OR (d.deleted_at IS NULL AND {NATIVE_ACL}))
-    )
-    SELECT jsonb_build_object('id',n.id,'node_key',n.node_key,'status',n.status,'output',n.output,
-      'body_path',coalesce(n.context->'body_path','[]'::jsonb),'iteration',coalesce(n.context#>'{{loop,index}}',n.context->'foreach_index'),
-      'attempts',coalesce((SELECT jsonb_agg(jsonb_build_object('id',a.id,'number',a.number,'status',a.status,'input',a.input,'prompt',a.prompt,
-      'receipt',CASE WHEN jsonb_typeof(a.receipt)='object' THEN
-        (a.receipt - ARRAY['signature','calls','deadline','reply','rest_effect','rest_effect_retry_at']::text[]
-         - CASE WHEN a.receipt ? 'signature' THEN 'arguments' ELSE 'signature' END) #- '{{authorization,continuation}}'
-         ELSE NULL END,
-      'work_uri','galaris://work/'||a.work_id::text,'child_run_id',child.id,'error',a.error)
-      ORDER BY a.number) FROM public.process_node_attempts a LEFT JOIN visible child ON a.child_run_id=child.id WHERE a.node_run_id=n.id),'[]'::jsonb)),
-      n.started_at,n.finished_at FROM public.process_node_runs n JOIN visible parent ON parent.id=n.run_id
-      WHERE n.id=$7 AND n.run_id=$1 AND parent.engine_code='galaris'");
+    let sql=statements::occurrence_select_runs();
     let (mut value, started, finished): (Value, Option<DateTime<Utc>>, Option<DateTime<Utc>>) =
         sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
@@ -293,13 +262,10 @@ async fn metrics(
     instant: DateTime<Utc>,
 ) -> Result<(Value, Vec<uuid::Uuid>), CapabilityError> {
     let id = run_id(&args["run_id"])?;
-    let query = include_str!("mcp/metrics.sql")
-        .replace(
-            "/* principals */",
-            &PRINCIPALS.replacen("WITH principals", "WITH RECURSIVE principals", 1),
-        )
-        .replace("/* sharing */", SHARE_CONFIG)
-        .replace("/* native ACL */", NATIVE_ACL);
+    use super::persistence::metrics as accounting;
+    let usage = accounting::consumption(tx, id, None, false, Some(agent), false,
+        delegated.as_deref(), true).await.map_err(storage)?;
+    let query = accounting::projection(true);
     let (mut result, runs): (Value, Vec<uuid::Uuid>) = sqlx::query_as(sqlx::AssertSqlSafe(query.as_str()))
         .bind(id)
         .bind(None::<i32>)
@@ -307,7 +273,7 @@ async fn metrics(
         .bind(agent)
         .bind(false)
         .bind(delegated)
-        .bind(instant)
+        .bind(instant).bind(usage)
         .fetch_optional(&mut **tx)
         .await
         .map_err(storage)?
@@ -316,25 +282,4 @@ async fn metrics(
     Ok((result, runs))
 }
 
-/// Prefer live runs over a new launch. The query never projects variables,
-/// input dossiers, answers or process bodies.
-pub const DISPATCH_RUNS: &str = "
-    SELECT 'run','galaris://processes/runs/'||r.id,d.label,r.status,false
-    FROM src JOIN process_runs r ON r.launcher_agent_id=$1 AND r.requester_user_id=$2
-    JOIN process_definitions d ON d.id=r.process_id AND d.deleted_at IS NULL AND d.code IS NOT NULL
-    JOIN share_configs c ON c.id=d.share_id AND c.deleted_at IS NULL AND c.resource_kind='process'
-    WHERE r.deleted_at IS NULL AND r.engine_code='galaris' AND r.status IN ('waiting','running','queued')
-      AND EXISTS (SELECT FROM share_effective_access e WHERE e.share_id=c.id AND e.agent_id=$1)
-      AND (src.room IS NULL OR EXISTS (SELECT FROM conversation_process_links l
-         JOIN conversation_rounds b ON b.id=l.round_id WHERE l.process_run_id=r.id AND b.room_id=src.room AND b.requester_user_id=$2))
-    ORDER BY (r.status='waiting') DESC,r.created_at DESC,r.id";
-
-pub const DISPATCH_DEFINITIONS: &str = "
-    SELECT 'workflow',d.engine_process_id,d.label,'',false
-    FROM src JOIN process_definitions d ON d.agent_id=$1
-    WHERE d.service_id=$4 AND d.deleted_at IS NULL AND NOT d.archived AND d.code IS NOT NULL
-      AND d.engine_process_id <> ''
-      AND NOT starts_with(d.engine_process_id,'agent_admin:')
-      AND NOT starts_with(d.engine_process_id,'service_admin:')
-      AND EXISTS (SELECT FROM share_effective_access e WHERE e.share_id=d.share_id AND e.agent_id=$1)
-    ORDER BY d.id DESC";
+pub use super::persistence::dispatch::dispatch_hints;

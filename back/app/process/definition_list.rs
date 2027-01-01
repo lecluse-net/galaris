@@ -1,5 +1,6 @@
 //! Native definition summaries for the Process picker. Include archived
 //! definitions and apply current sharing before both counting and paging.
+use crate::app::process::persistence::definition_list as statements;
 use axum::{
     Json, Router,
     extract::{Query, State, rejection::QueryRejection},
@@ -9,7 +10,6 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
 use crate::core::{
     http::{ApiError, AppState},
     user::Actor,
@@ -53,22 +53,9 @@ async fn list(
     let (global, admin) = super::run_access::Grants::require(&mut tx, &actor, &headers, READ)
         .await?
         .management();
-    sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
+    sqlx::query(crate::app::process::persistence::DISABLE_JIT).execute(&mut *tx).await?;
     // Count separately from the page so an out-of-range request retains the total.
-    let (total, items): (i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{PRINCIPALS}, visible AS (
-             SELECT d.id, d.code, d.label AS title, d.archived
-             FROM public.process_definitions d
-             {SHARE_CONFIG}
-             WHERE d.deleted_at IS NULL AND d.bpmn_xml IS NOT NULL
-               AND d.code IS NOT NULL AND {NATIVE_ACL}
-         ), entries AS (
-             SELECT * FROM visible ORDER BY title, id LIMIT $1 OFFSET $6
-         )
-         SELECT (SELECT count(*) FROM visible),
-                COALESCE(jsonb_agg(entries ORDER BY title, id), '[]'::jsonb)
-         FROM entries"
-    )))
+    let (total, items): (i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(statements::list_select_definitions()))
     .bind(limit)
     .bind(actor.user.id)
     .bind(global)

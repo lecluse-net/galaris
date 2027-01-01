@@ -1,4 +1,5 @@
 //! HTTP delivery to pending waits owned by the native Rust worker.
+use crate::app::process::persistence::run_events as statements;
 use axum::{
     Json, Router,
     extract::{Path, State, rejection::JsonRejection},
@@ -138,7 +139,7 @@ async fn accept(
 ) -> Result<Value, ApiError> {
     // Check delivery history under the run lock before consulting the current marking.
     if let Some(previous) = sqlx::query_scalar::<_, Value>(
-        "SELECT payload FROM public.process_run_events WHERE run_id=$1 AND event_id=$2",
+        statements::ACCEPT_SELECT_RUN_EVENTS,
     )
     .bind(id)
     .bind(key)
@@ -178,9 +179,7 @@ pub(super) async fn persist(
     (oid, mut context, wait): (Uuid, Value, Value),
 ) -> Result<Value, sqlx::Error> {
     if !native["wait_refresh_at"].is_null() {
-        sqlx::query("UPDATE public.process_runs
-            SET engine_metadata=jsonb_set(engine_metadata #- '{native,wait_refresh_at}' #- '{native,decision_poll_after}','{next_refresh_at}','null'::jsonb)
-            WHERE id=$1").bind(id).execute(&mut *db).await?;
+        sqlx::query(statements::PERSIST_UPDATE_RUNS).bind(id).execute(&mut *db).await?;
     }
     crate::core::websocket::notify(db, "process.wake", None, json!({"id":id})).await?;
     let receipt = json!({"run_id":id,"occurrence_id":oid,"node_key":wait["node_key"]});
@@ -190,8 +189,7 @@ pub(super) async fn persist(
         payload["received_at"] = context["wake_receipt"]["at"].clone();
     }
     let sequence: i64 = sqlx::query_scalar(
-        "INSERT INTO public.process_run_events(run_id,event_id,source,event_type,payload)
-         VALUES($1,$2,'native','run.signal.received',$3) RETURNING id::bigint",
+        statements::PERSIST_INSERT_RUN_EVENTS,
     )
     .bind(id)
     .bind(key)
@@ -204,7 +202,7 @@ pub(super) async fn persist(
             fields.insert("signal_tail".to_owned(), json!(sequence));
         }
     }
-    sqlx::query("UPDATE public.process_node_runs SET context=$2 WHERE id=$1")
+    sqlx::query(statements::PERSIST_UPDATE_NODE_RUNS)
         .bind(oid)
         .bind(context)
         .execute(&mut *db)
@@ -229,11 +227,7 @@ async fn select_wait(
         return Err(invalid(MISMATCH));
     }
     let rows: Vec<(Uuid, Value, bool)> = sqlx::query_as(
-        "SELECT n.id,n.context,EXISTS(SELECT 1 FROM public.process_signal_deliveries d
-          WHERE d.target_occurrence_id=n.id AND d.target_scope_key IS NULL
-          AND d.settled_at IS NULL AND d.emitted_at<$2)
-         FROM public.process_node_runs n WHERE n.run_id=$1 AND n.status='waiting'
-         AND n.context->>'pending_waits' IS NOT NULL FOR UPDATE OF n",
+        statements::MISMATCH,
     )
     .bind(id)
     .bind(at)

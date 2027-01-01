@@ -1,3 +1,4 @@
+use crate::app::process::persistence::external_admission as statements;
 use crate::{
     app::process::{external_callback, capabilities::work},
     core::{http::ApiError, params},
@@ -17,10 +18,7 @@ pub(in crate::app::process) async fn ensure(
     label: &str,
 ) -> Result<(), ApiError> {
     let (parent, child, external) = sqlx::query_as::<_, (Option<Uuid>, Option<Uuid>, bool)>(
-        "SELECT work_id,await_work_id,engine_code='n8n' FROM public.process_runs
-         WHERE id=$1 AND launcher_agent_id=$2 AND deleted_at IS NULL
-           AND (engine_code='n8n' OR (engine_code='galaris' AND launch_snapshot->>'mcp_dispatch_runtime'='rust'))
-         FOR UPDATE",
+        statements::ENSURE_SELECT_RUNS,
     )
     .bind(run)
     .bind(agent)
@@ -49,8 +47,7 @@ pub(in crate::app::process) async fn ensure(
                 _ => ApiError::new(StatusCode::CONFLICT, "Work cannot accept a process wait."),
             })?;
         sqlx::query(
-            "UPDATE public.process_runs
-             SET await_work_id=$2,await_resolved_at=NULL,updated_at=clock_timestamp() WHERE id=$1",
+            statements::ENSURE_UPDATE_RUNS,
         )
         .bind(run)
         .bind(child)

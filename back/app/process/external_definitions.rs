@@ -1,5 +1,5 @@
-//! Management reads for the external Process catalogue. The legacy detail
-//! endpoint also accepts native IDs, subject to the live definition ACL.
+//! External workflow definitions managed by numeric identifier.
+use crate::app::process::persistence::external_definitions as statements;
 use axum::{
     Json, Router,
     extract::{
@@ -13,7 +13,6 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
-use super::run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
 use crate::core::{
     http::{ApiError, AppState, localized},
     user::Actor,
@@ -88,15 +87,7 @@ async fn list(
     {
         return Err(missing_agent(&headers));
     }
-    let rows = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {FIELDS} FROM (
-             SELECT {FIELDS}, d.code FROM public.process_definitions d
-             WHERE d.deleted_at IS NULL AND ($1::int IS NULL OR d.agent_id=$1)
-               AND ($2 OR d.agent_id IS NULL OR d.agent_id IN
-                    (SELECT id FROM public.agents WHERE user_id=$3 AND deleted_at IS NULL))
-             ORDER BY d.label
-         ) d WHERE d.code IS NULL ORDER BY d.label"
-    )))
+    let rows = sqlx::query_as(sqlx::AssertSqlSafe(statements::list_select_definitions(&FIELDS)))
     .bind(agent_id)
     .bind(global)
     .bind(actor.user.id)
@@ -118,7 +109,7 @@ async fn detail(
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
-    let (global, admin) = super::run_access::Grants::require(&mut tx, &actor, &headers, READ)
+    let (global, _) = super::run_access::Grants::require(&mut tx, &actor, &headers, READ)
         .await?
         .management();
     #[derive(FromRow)]
@@ -127,19 +118,10 @@ async fn detail(
         definition: Definition,
         in_scope: bool,
     }
-    let row: Scoped = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{PRINCIPALS} SELECT {FIELDS},
-             (d.code IS NOT NULL OR d.agent_id IS NULL OR $3 OR d.agent_id IN
-                (SELECT id FROM principals)) AS in_scope
-         FROM public.process_definitions d {SHARE_CONFIG}
-         WHERE d.id=$1 AND d.deleted_at IS NULL
-           AND (d.code IS NULL OR (d.bpmn_xml IS NOT NULL AND {NATIVE_ACL}))"
-    )))
+    let row: Scoped = sqlx::query_as(sqlx::AssertSqlSafe(statements::detail(&FIELDS)))
     .bind(id)
     .bind(actor.user.id)
     .bind(global)
-    .bind(None::<i32>)
-    .bind(admin)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| {
@@ -249,6 +231,10 @@ pub(super) async fn verify(
             get(&suffix, editor).await.unwrap().status(),
             StatusCode::NOT_FOUND
         );
+        if id == ids[2] {
+            assert_eq!(get(&suffix, owner).await.unwrap().status(), StatusCode::NOT_FOUND);
+            continue;
+        }
         let result = get(&suffix, owner)
             .await
             .unwrap()

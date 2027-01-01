@@ -1,6 +1,7 @@
 //! Administrative diagnostic export. Use an allow-list for run columns and
 //! redact every nested payload before measuring its size or returning a preview.
 
+use crate::app::process::persistence::export as statements;
 use std::io::{self, Write};
 
 use axum::{
@@ -137,9 +138,7 @@ async fn export(
     let mut next = None;
     {
         let mut rows = sqlx::query_as::<_, Event>(
-            "SELECT id,run_id,event_id,source,event_type,payload,created_at
-             FROM public.process_run_events
-             WHERE run_id=$1 AND id>$2::bigint ORDER BY id LIMIT $3",
+            statements::EXPORT_SELECT_RUN_EVENTS,
         )
         .bind(id)
         .bind(after)

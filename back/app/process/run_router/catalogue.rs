@@ -1,6 +1,6 @@
 //! Reuse the public run projection only after applying both the local
 //! administration grant and, for personal scope, native Process sharing.
-use super::super::run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
+use crate::app::process::persistence::run_router as statements;
 use super::*;
 use crate::{app::process::capabilities::CapabilityError, core::params};
 use serde_json::json;
@@ -27,16 +27,7 @@ pub(in crate::app::process) async fn query(
     if limit < 1 {
         return Err(CapabilityError::InvalidRequest("Invalid Process limit"));
     }
-    let sql=format!("{PRINCIPALS} SELECT {RUN_FIELDS} FROM public.process_runs r
-          LEFT JOIN public.process_definitions d ON d.id=r.process_id {SHARE_CONFIG} {LAUNCHER}
-          WHERE r.deleted_at IS NULL AND ($1::uuid IS NULL OR r.id=$1)
-           AND ($6::int[] IS NULL OR r.launcher_agent_id=ANY($6))
-           AND ($7::int IS NULL OR r.launcher_agent_id=$7)
-           AND ($8::text IS NULL OR d.engine_process_id=$8)
-           AND ($9::text IS NULL OR r.status=$9)
-           AND ($1 IS NOT NULL OR d.deleted_at IS NULL)
-           AND (NOT $10::boolean OR r.engine_code<>'galaris' OR (d.deleted_at IS NULL AND {NATIVE_ACL}))
-           ORDER BY r.created_at DESC,r.id DESC LIMIT $11 FOR SHARE OF r");
+    let sql=statements::query_select_runs(&RUN_FIELDS, &LAUNCHER);
     let mut runs: Vec<Run> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(None::<i32>)

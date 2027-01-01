@@ -1,5 +1,6 @@
 //! A scheduled occurrence owns its continuation. The shared dispatcher
 //! owns only the durable transition from rest_ready to a returned receipt.
+use crate::app::process::persistence::rest_activities as statements;
 pub(in crate::app::process) use super::request::select;
 use super::*;
 use crate::app::process::{
@@ -98,24 +99,21 @@ pub(in crate::app::process) async fn launch(
     context["integration_baseline"] = data.clone();
     context["values"] = json!({"data":data,"results":{}});
     sqlx::query(
-        "UPDATE public.process_node_runs SET status='waiting',
-        started_at=coalesce(started_at,clock_timestamp()),context=$2 WHERE id=$1",
+        statements::LAUNCH_UPDATE_NODE_RUNS,
     )
     .bind(node)
     .bind(&*context)
     .execute(&mut *db)
     .await?;
     sqlx::query(
-        "UPDATE public.process_runs SET engine_metadata=jsonb_set(engine_metadata,'{native}',$2),
-        updated_at=clock_timestamp() WHERE id=$1",
+        statements::LAUNCH_UPDATE_RUNS,
     )
     .bind(run)
     .bind(native)
     .execute(&mut *db)
     .await?;
     sqlx::query(
-        "INSERT INTO public.process_node_attempts(id,node_run_id,number,status,input,receipt)
-        VALUES($1,$2,1,'rest_ready',$3,$4)",
+        statements::LAUNCH_INSERT_NODE_ATTEMPTS,
     )
     .bind(attempt)
     .bind(node)
@@ -144,8 +142,7 @@ pub(in crate::app::process) async fn result(
         return Ok(Err("invalid_rest_transition"));
     };
     let attempt: Option<(String, Value)> = sqlx::query_as(
-        "SELECT status,coalesce(receipt,'null'::jsonb)
-        FROM public.process_node_attempts WHERE id=$1 AND node_run_id=$2 FOR UPDATE",
+        statements::RESULT,
     )
     .bind(id)
     .bind(node)
@@ -170,8 +167,7 @@ pub(in crate::app::process) async fn complete(
     patch: &Map<String, Value>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE public.process_node_attempts SET status='completed',receipt=$2,
-        finished_at=clock_timestamp() WHERE node_run_id=$1 AND status='returned'",
+        statements::COMPLETE_UPDATE_NODE_ATTEMPTS,
     )
     .bind(node)
     .bind(json!(patch))

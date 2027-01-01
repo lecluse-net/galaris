@@ -1,5 +1,6 @@
 //! Recheck launch authority and input revision after streaming into an
 //! anonymous file. Publish only after all logical checks succeed.
+use crate::app::process::persistence::run_inputs as statements;
 use super::*;
 use crate::core::storage::{self, DiskError, DiskIdentity};
 use axum::{
@@ -146,9 +147,7 @@ impl Draft {
         let uri = format!("galaris://processes/runs/{id}/attachments/{file}");
         stage.register(tx, file, filename, media, None, Some(&uri)).await?;
         sqlx::query(
-            "INSERT INTO public.process_run_files(id,run_id,file_id,uri,name,position,created_by)
-             SELECT gen_random_uuid(),$1,$2,$3,$4,coalesce(max(position),-1)+1,$5
-             FROM public.process_run_files WHERE run_id=$1 AND deleted_at IS NULL",
+            statements::ATTACH_INSERT_RUN_FILES,
         )
         .bind(id)
         .bind(file)

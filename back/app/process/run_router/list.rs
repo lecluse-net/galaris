@@ -1,5 +1,6 @@
 //! Human administration page. The launcher must be managed even when a
 //! separate sharing grant permits direct inspection of a native run.
+use crate::app::process::persistence::run_router as statements;
 use std::collections::HashMap;
 
 use axum::extract::Query;
@@ -100,28 +101,9 @@ pub(super) async fn read(
     let visible = visible_run_projection(
         "r.id, r.status, r.launcher_agent_id, r.created_at, r.finished_at",
         "",
-        "d.deleted_at IS NULL AND ($3 OR r.launcher_agent_id IN (SELECT id FROM principals))
-         AND ($1::integer IS NULL OR r.launcher_agent_id = $1)
-         AND ($6::integer IS NULL OR r.process_id = $6)
-         AND ($7::text IS NULL OR d.engine_process_id = $7)
-         AND ($8::text IS NULL OR r.status = $8)
-         AND ($9::boolean IS NULL OR (r.status NOT IN ('success','error','cancelled')) = $9)
-         AND ($10::timestamptz IS NULL OR r.created_at >= $10)
-         AND ($11::timestamptz IS NULL OR r.created_at <= $11)
-         AND ($12::text IS NULL OR r.id::text ILIKE $12 OR r.status ILIKE $12
-              OR r.engine_run_id ILIKE $12 OR d.engine_process_id ILIKE $12 OR d.label ILIKE $12)",
+        statements::READ_SELECT_PRINCIPALS,
     );
-    let sql = format!(
-        "WITH visible AS ({visible}), selected AS (
-             SELECT id FROM visible ORDER BY {sort} {direction}, id {direction} OFFSET $13 LIMIT $14
-         ), summaries AS (
-             SELECT {RUN_FIELDS} FROM selected s JOIN public.process_runs r ON r.id=s.id
-             JOIN public.process_definitions d ON d.id=r.process_id {LAUNCHER}
-         )
-         SELECT (SELECT count(*) FROM visible),
-                coalesce(jsonb_agg(to_jsonb(row_data) ORDER BY {sort} {direction}, id {direction}), '[]'::jsonb)
-         FROM summaries row_data"
-    );
+    let sql = statements::read_select_visible(&visible, &sort, &direction, &RUN_FIELDS, &LAUNCHER);
     let (total, mut items): (i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(agent)
         .bind(actor.user.id)

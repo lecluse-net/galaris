@@ -1,4 +1,5 @@
 //! Shared retry preview and admission evidence.
+use crate::app::process::persistence::scheduled_run_router as statements;
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
@@ -183,37 +184,13 @@ pub(in crate::app::process) async fn checkpoint(
         return Ok(Value::Null);
     };
     let rows: Vec<Occurrence> = sqlx::query_as(
-        "SELECT n.node_key,n.status,
-                coalesce(jsonb_typeof(n.context#>'{values,data}')='object',false) AS has_input,
-                evidence.completed,evidence.rejected
-         FROM public.process_node_runs n
-         CROSS JOIN LATERAL (
-             SELECT count(*) FILTER(WHERE a.status='completed' AND a.receipt IS NOT NULL)>0 AS completed,
-                    count(*)=1 AND count(*) FILTER(WHERE a.status='failed' AND a.receipt->>'status'='rejected')=1 AS rejected
-             FROM public.process_node_attempts a WHERE a.node_run_id=n.id
-         ) evidence
-         WHERE n.run_id=$1 ORDER BY n.admission_order,n.id LIMIT $2"
+        statements::CHECKPOINT_SELECT_NODE_RUNS
     ).bind(run).bind(path.len() as i64).fetch_all(&mut *db).await?;
     let Some(index) = boundary(&path, &rows) else {
         return Ok(Value::Null);
     };
     let definition: Option<(i32,bool,String)> = sqlx::query_as(
-        "SELECT d.revision,
-                (r.launch_snapshot#>>'{definition,xml}'=d.bpmn_xml AND
-                 r.launch_snapshot#>'{definition,revision}'=to_jsonb(d.revision)) IS TRUE,
-                d.bpmn_xml
-         FROM public.process_runs r JOIN public.process_definitions d ON d.id=r.process_id
-         WHERE r.id=$1 AND r.engine_code='galaris' AND r.status='error' AND r.deleted_at IS NULL
-           AND r.parent_run_id IS NULL AND r.work_id IS NULL AND r.error_code IS DISTINCT FROM 'effect_outcome_unknown'
-           AND r.error_code IS DISTINCT FROM 'remote_python_stop_unconfirmed'
-           AND r.engine_metadata#>'{native,python,uncertain}' IS DISTINCT FROM 'true'::jsonb
-           AND d.deleted_at IS NULL AND NOT d.archived AND d.bpmn_xml IS NOT NULL
-           AND d.code=r.launch_snapshot->>'workflow_id'
-           AND NOT EXISTS(SELECT FROM public.process_run_files f WHERE f.run_id=r.id AND f.deleted_at IS NULL)
-           AND NOT EXISTS(SELECT FROM jsonb_each(r.launch_snapshot) AS s(k,v)
-                          WHERE k IN ('files','start_message','start_signal',
-                                      'parallel_start_receipts','called_process','compensation_source')
-                            AND v NOT IN ('null','false','[]','{}','0','\"\"'))"
+        statements::CHECKPOINT_SELECT_RUNS
     ).bind(run).fetch_optional(db).await?;
     let Some((revision, unchanged, xml)) = definition else {
         return Ok(Value::Null);
@@ -241,9 +218,7 @@ pub(super) async fn read(
     let mut repeated: Vec<&String> = vec![];
     if !names.is_empty() {
         let keys: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT node_key FROM public.process_node_runs
-             WHERE run_id=$1 AND status='success' AND node_key=ANY($2::text[])
-             ORDER BY node_key",
+            statements::READ_SELECT_NODE_RUNS,
         )
         .bind(run)
         .bind(names.keys().cloned().collect::<Vec<_>>())

@@ -12,8 +12,8 @@ visible AS (
     LEFT JOIN public.process_definitions d ON d.id=r.process_id
     /* sharing */
     WHERE $6::integer[] IS NULL OR r.launcher_agent_id=ANY($6)
-      OR (d.deleted_at IS NULL AND /* native ACL */)
-),
+      OR (d.deleted_at IS NULL AND /* native acl */)
+) /* end scope */,
 nodes AS (
     SELECT id,node_key,extract(epoch FROM coalesce(finished_at,$7::timestamptz)-started_at)::float8 AS duration
     FROM public.process_node_runs WHERE run_id=$1
@@ -30,9 +30,9 @@ linked(id,node) AS (
     SELECT v.id,linked.node FROM visible v JOIN linked ON linked.id=v.parent_run_id WHERE v.id<>$1
 ),
 charges AS (
-    SELECT l.id,l.process_run_id,l.work_id,l.cost,l.inference_cost,l.duration,l.total_tokens,l.cost_estimated,
+    SELECT row_number() OVER (ORDER BY l.run_id,l.work_id,l.correlation_ref) AS id,l.run_id AS process_run_id,l.work_id,l.cost,l.inference_cost,l.duration,l.total_tokens,l.calls,l.estimated_calls,
            coalesce(linked.node,local.node) AS node
-    FROM visible v JOIN public.llm_calls l ON l.process_run_id=v.id AND l.deleted_at IS NULL
+    FROM visible v JOIN /* consumption */ ON l.run_id=v.id
     LEFT JOIN linked ON linked.id=v.id AND v.id<>$1
     LEFT JOIN LATERAL (
         SELECT a.node FROM attempts a WHERE v.id=$1 AND (
@@ -50,9 +50,9 @@ buckets(kind,entry,charge) AS (
 ),
 totals AS (
     SELECT kind,entry,jsonb_build_object(
-        'calls',count(*),'cost',sum(cost ORDER BY c.id),'inference_cost',sum(inference_cost ORDER BY c.id),
+        'calls',sum(c.calls),'cost',sum(cost ORDER BY c.id),'inference_cost',sum(inference_cost ORDER BY c.id),
         'llm_duration_seconds',sum(duration ORDER BY c.id),'tokens',sum(total_tokens),
-        'estimated_calls',count(*) FILTER(WHERE cost_estimated)) AS receipt
+        'estimated_calls',sum(c.estimated_calls)) AS receipt
     FROM buckets g JOIN charges c ON c.id=g.charge GROUP BY kind,entry
 ),
 empty_summary(value) AS (

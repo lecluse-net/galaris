@@ -1,4 +1,5 @@
 //! Render an external Process result for the private Memory projection.
+use crate::app::process::persistence::memory_output as statements;
 use super::export::sanitize;
 use crate::core::util::redact_secrets;
 use serde_json::Value;
@@ -27,8 +28,7 @@ pub async fn memory_definition(
     id: i32,
 ) -> Result<Option<MemoryDefinition>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT CASE WHEN code IS NULL THEN agent_id END AS owner,label,description
-         FROM public.process_definitions WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
+        statements::MEMORY_DEFINITION_SELECT_DEFINITIONS,
     )
     .bind(id)
     .fetch_optional(db)
@@ -40,9 +40,7 @@ pub async fn memory_run(
     id: Uuid,
 ) -> Result<Option<MemoryRun>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT process_id,launcher_agent_id,launch_snapshot->>'process_label' AS label,output
-         FROM public.process_runs WHERE id=$1 AND deleted_at IS NULL AND status='success'
-         AND engine_code<>'galaris' AND output IS NOT NULL AND output<>'null'::jsonb FOR SHARE",
+        statements::MEMORY_RUN_SELECT_RUNS,
     )
     .bind(id)
     .fetch_optional(db)
@@ -51,8 +49,7 @@ pub async fn memory_run(
 
 /// Keep every successful source that still exists for this owner.
 pub const AVAILABLE_SUCCESSES: &str =
-    "SELECT 'process_run:'||id::text AS reference FROM public.process_runs
-     WHERE launcher_agent_id=$1 AND process_id=$2 AND status='success' AND deleted_at IS NULL";
+    statements::AVAILABLE_SUCCESSES;
 
 const OMITTED: &str = "[sensitive output omitted]";
 

@@ -1,5 +1,6 @@
 //! Attach an inbound Agent API call to its existing execution. A remote
 //! workflow identifier alone is never evidence that a Process is running.
+use crate::app::process::persistence::agent_call as statements;
 use crate::app::agent::openai::SystemContext;
 use crate::core::{authorize, http::ApiError, user::Actor};
 use axum::http::StatusCode;
@@ -73,24 +74,14 @@ impl AgentCorrelation {
         let manage_all =
             authorize::lock_any(tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
         let engines = crate::app::process::capabilities::engines::catalogue(tx, true).await?;
-        let matches=sqlx::query_scalar::<_,Uuid>("SELECT r.id
-            FROM public.process_runs r
-            JOIN public.process_definitions d ON d.id=r.process_id AND d.deleted_at IS NULL
-            JOIN public.agents target ON target.id=d.agent_id AND target.deleted_at IS NULL
-            JOIN public.agents launcher ON launcher.id=r.launcher_agent_id AND launcher.deleted_at IS NULL
-            WHERE $8::jsonb ? d.service_id::text AND r.deleted_at IS NULL AND (launcher.user_id=$1 OR $2)
-              AND target.id=$3 AND target.code=$4 AND (
-                r.id=$5 OR ($5 IS NULL AND d.engine_process_id=$6 AND r.engine_run_id=$7
-                    AND $8->d.service_id::text->>'code'=r.engine_code AND (target.user_id=$1 OR $2)))
-            ORDER BY r.id LIMIT 2 FOR UPDATE OF r FOR SHARE OF d,launcher,target")
+        let matches=sqlx::query_scalar::<_,Uuid>(statements::RECORD_SELECT_RUNS)
             .bind(actor.user.id).bind(manage_all).bind(agent).bind(code)
             .bind(self.run).bind(&self.workflow).bind(&self.engine).bind(engines).fetch_all(&mut **tx).await?;
         let [run] = matches.as_slice() else {
             return Err(invalid());
         };
         sqlx::query(
-            "INSERT INTO public.process_run_events(run_id,source,event_type,payload)
-            VALUES($1,'agent','agent.called',$2)",
+            statements::RECORD_INSERT_RUN_EVENTS,
         )
         .bind(run)
         .bind(json!({"target_code":code,"correlation_id":self.correlation}))

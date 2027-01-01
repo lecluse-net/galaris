@@ -1,5 +1,6 @@
 //! Submit typed results only from the active Work linked to the frozen task.
 //! The scheduler consumes the receipt when the Work completes.
+use crate::app::process::persistence::mcp as statements;
 pub mod question;
 use super::*;
 use sha2::{Digest, Sha256};
@@ -28,17 +29,7 @@ impl Activity {
         let assignment = crate::app::process::capabilities::work::ASSIGNMENT.emit((&mut *tx, work, agent))
             .await.map_err(|_| CapabilityError::Storage)?.map_err(storage)?.ok_or(DENIED)?;
         let rows:Vec<(Uuid,Uuid,Uuid,Value,Value,String,i32)>=sqlx::query_as(
- "SELECT r.id,n.id,a.id,r.launch_snapshot#>'{definition,graph}',coalesce(n.context->'activity_result','null'::jsonb),n.node_key,r.launcher_agent_id
- FROM public.process_node_attempts a JOIN public.process_node_runs n ON n.id=a.node_run_id
- JOIN public.process_runs r ON r.id=n.run_id
- WHERE a.work_id=$1 AND r.launcher_agent_id=$2 AND r.id::text=$3 AND n.id::text=$4
- AND r.work_id IS NOT DISTINCT FROM $5::uuid
- AND a.status='accepted' AND n.status='waiting' AND r.deleted_at IS NULL
- AND r.status IN ('running','waiting','queued') AND r.engine_code='galaris'
- AND coalesce(r.engine_metadata#>>'{native,cancel_requested}','false')='false'
- AND (n.context->>'activity_question' IS NULL OR ($6::boolean AND n.context#>>'{activity_question,status}' IN ('pending','answered') AND n.context#>'{activity_question,id}'=$7::jsonb))
- AND r.launch_snapshot#>>'{definition,graph,schema_version}'='galaris.bpmn/v2'
- LIMIT 2 FOR SHARE OF r,n,a").bind(work).bind(assignment.launcher)
+ statements::ADMIT_SELECT_NODE_ATTEMPTS).bind(work).bind(assignment.launcher)
         .bind(assignment.run).bind(assignment.node).bind(assignment.source).bind(assignment.native).bind(assignment.question).fetch_all(&mut **tx).await.map_err(storage)?;
         let [(run, node, attempt, graph, previous, key, launcher)] = rows.as_slice() else {
             return Err(DENIED);
@@ -178,7 +169,7 @@ impl Activity {
             {
                 return Err(INVALID);
             }
-            let updated=sqlx::query("UPDATE public.process_node_runs SET context=jsonb_set(context,'{activity_result}',$2) WHERE id=$1 AND context->>'activity_result' IS NULL AND context#>>'{activity_question,status}' IS DISTINCT FROM 'pending'")
+            let updated=sqlx::query(statements::COMPLETE_UPDATE_NODE_RUNS)
    .bind(self.node).bind(receipt).execute(&mut **tx).await.map_err(storage)?.rows_affected();
             if updated != 1 {
                 return Err(DENIED);

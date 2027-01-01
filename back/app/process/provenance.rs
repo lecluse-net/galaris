@@ -1,5 +1,6 @@
 //! Input audit data is read explicitly by the launcher's manager, even for
 //! shared definitions. An audit entry never confers access to its sources.
+use crate::app::process::persistence::provenance as statements;
 use std::collections::HashMap;
 
 use axum::{
@@ -99,10 +100,7 @@ async fn read(
     };
     let body = if history {
         let mut rows: Vec<(i32, Value)> = sqlx::query_as(
-            "SELECT id, payload->'changes'->$2::text FROM public.process_run_events
-             WHERE run_id=$1 AND event_type='run.inputs.provenance'
-               AND (payload->'changes') ? $2 AND ($3::bigint IS NULL OR id<$3)
-             ORDER BY id DESC LIMIT $4",
+            statements::READ_SELECT_RUN_EVENTS,
         )
         .bind(id)
         .bind(&name)
@@ -125,7 +123,7 @@ async fn read(
         json!({"name":name,"entries":entries,"next_before":next,"historical":true})
     } else {
         let (origin, input): (Option<Value>, Option<String>) = sqlx::query_as(
-            "SELECT input_provenance->$2::text, (input->$2::text)::text FROM public.process_runs WHERE id=$1",
+            statements::READ_SELECT_RUNS,
         )
         .bind(id).bind(&name)
         .fetch_one(&mut *tx).await?;

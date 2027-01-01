@@ -1,5 +1,6 @@
 //! Search Process references without exposing diagrams, inputs or run data.
 
+use crate::app::process::persistence::resource_options as statements;
 use axum::{
     Json, Router,
     extract::{Query, State, rejection::QueryRejection},
@@ -12,7 +13,7 @@ use uuid::Uuid;
 
 use super::{
     ProcessReference,
-    run_access::{Access, Grants, NATIVE_ACL, PRINCIPALS, SHARE_CONFIG, visible_run_projection},
+    run_access::{Access, Grants, visible_run_projection},
 };
 use crate::core::{
     http::{ApiError, AppState},
@@ -73,17 +74,10 @@ async fn search(
         .replace('%', "/%")
         .replace('_', "/_");
     let pattern = format!("%{term}%");
-    sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
+    sqlx::query(crate::app::process::persistence::DISABLE_JIT).execute(&mut *tx).await?;
     // Read both lists under one snapshot. A native run
     // can still be selected when a legacy definition has no inline diagram.
-    let definitions: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{PRINCIPALS}
-         SELECT d.code, d.label FROM public.process_definitions d
-         {SHARE_CONFIG}
-         WHERE d.deleted_at IS NULL AND d.code IS NOT NULL AND d.bpmn_xml IS NOT NULL
-           AND d.label ILIKE $1 ESCAPE '/' AND {NATIVE_ACL}
-         ORDER BY d.label, d.id"
-    )))
+    let definitions: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(statements::search_select_definitions()))
     .bind(&pattern)
     .bind(user)
     .bind(global)

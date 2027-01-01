@@ -1,5 +1,6 @@
 //! Access-controlled, version-checked saves. The definition and revision share
 //! one transaction with the one-action authorization and Work receipt.
+use crate::app::process::persistence::mcp as statements;
 use super::*;
 use crate::app::process::{
     bpmn_linear_compiler::validation::authoring,
@@ -42,8 +43,7 @@ async fn content(
     // Revisions own both their XML and the import map that resolved it.
     if op == Change::Restore {
         return sqlx::query_as(
-            "SELECT bpmn_xml,nullif(bpmn_sources,'null'::jsonb)
-            FROM public.process_definition_revisions WHERE process_id=$1 AND revision=$2 FOR SHARE",
+            statements::CONTENT_SELECT_DEFINITION_REVISIONS,
         )
         .bind(id.ok_or(DENIED)?)
         .bind(integer(&args["revision"])?)
@@ -58,9 +58,7 @@ async fn content(
     let mut namespace = None;
     if op == Change::Save {
         let (original, sources): Source = sqlx::query_as(
-            "SELECT d.bpmn_xml,nullif(r.bpmn_sources,'null'::jsonb)
-            FROM public.process_definitions d LEFT JOIN public.process_definition_revisions r
-              ON r.process_id=d.id AND r.revision=d.revision WHERE d.id=$1",
+            statements::CONTENT_SELECT_DEFINITIONS,
         )
         .bind(id.ok_or(DENIED)?)
         .fetch_one(&mut **tx)
@@ -136,7 +134,7 @@ pub(super) async fn snapshot(
 ) -> Result<Value, CapabilityError> {
     let code = code(op, args)?;
     title(args)?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('galaris-process-code:'||$1::text,0))")
+    sqlx::query(statements::SNAPSHOT_SELECT)
         .bind(code).execute(&mut **tx).await.map_err(storage)?;
     let service: i32 =
         crate::app::process::capabilities::engines::lock_by_code(tx, "galaris")
@@ -148,26 +146,18 @@ pub(super) async fn snapshot(
         .map_err(storage)?
         .ok_or(DENIED)?;
     let owner = json!({"kind":"agent","id":caller,"label":label,"has_avatar":has_avatar});
-    use crate::app::process::run_access::{LOCKED_NATIVE_WRITE_ACL, PRINCIPALS, SHARE_CONFIG};
     let scope = administrative(tx, caller, level).await?;
     // Wait for a concurrent saver and then read the current revision and
     // ACL in a fresh statement, including non-owner edit grants.
     sqlx::query(
-        "SELECT id FROM public.process_definitions
-        WHERE code=$1 AND service_id=$2 AND deleted_at IS NULL FOR UPDATE",
+        statements::SNAPSHOT_SELECT_DEFINITIONS_4,
     )
     .bind(code)
     .bind(service)
     .fetch_optional(&mut **tx)
     .await
     .map_err(database)?;
-    let query = format!(
-        "{PRINCIPALS} SELECT d.id,d.revision,
-        encode(sha256(convert_to(to_jsonb(d)::text,'UTF8')),'hex'),d.agent_id,d.owner_user_id
-        FROM public.process_definitions d {SHARE_CONFIG}
-        WHERE d.code=$1 AND d.service_id=$7 AND d.deleted_at IS NULL AND d.bpmn_xml IS NOT NULL AND
-          ($6::integer[] IS NULL OR d.agent_id=ANY($6) OR {LOCKED_NATIVE_WRITE_ACL})"
-    );
+    let query = statements::snapshot_select_definitions();
     let row: Option<(i32, i32, String, Option<i32>, Option<i32>)> = sqlx::query_as(sqlx::AssertSqlSafe(query.as_str()))
         .bind(code)
         .bind(None::<i32>)
@@ -205,7 +195,7 @@ pub(super) async fn snapshot(
         );
         Some(id)
     } else if op == Change::New {
-        image["eligible"]=json!(!sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM public.process_definitions WHERE code=$1 OR (service_id=$2 AND engine_process_id=$1))")
+        image["eligible"]=json!(!sqlx::query_scalar::<_,bool>(statements::SNAPSHOT_SELECT_DEFINITIONS_5)
             .bind(code).bind(service).fetch_one(&mut **tx).await.map_err(storage)?);
         None
     } else {
@@ -290,8 +280,7 @@ pub(super) async fn apply(
         }
         id
     };
-    let (meta,xml):(Value,String)=sqlx::query_as("SELECT jsonb_build_object('id',id,'code',code,'title',label,'description',description,'archived',archived,
-        'revision',revision,'lock_version',lock_version,'can_manage',true,'can_write',true),bpmn_xml FROM public.process_definitions WHERE id=$1")
+    let (meta,xml):(Value,String)=sqlx::query_as(statements::APPLY_SELECT_DEFINITIONS_2)
         .bind(id).fetch_one(&mut **tx).await.map_err(storage)?;
     let mut value = crate::app::process::definition_detail::compiled(&xml)
         .unwrap_or_else(|| json!({"graph":null,"diagnostics":[],"signal_definitions":[]}));

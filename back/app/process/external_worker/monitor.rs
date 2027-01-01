@@ -1,5 +1,6 @@
 //! Observe submitted n8n executions and recover terminal Work waits. Neither
 //! path starts executions. A lost observation can be read again after restart.
+use crate::app::process::persistence::external_worker as statements;
 use std::time::Duration;
 
 use futures_util::{StreamExt, stream};
@@ -25,10 +26,7 @@ const WAIT: &str = "r.status IN ('success','error','cancelled')
 
 async fn resolve(pool: &PgPool, id: Uuid) -> Result<(), ApiError> {
     let mut tx = pool.begin().await?;
-    if sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(format!(
-        "SELECT id FROM public.process_runs r WHERE r.id=$1 AND (({SCOPE}) OR ({NATIVE_WAIT})) AND {WAIT}
-         FOR UPDATE SKIP LOCKED"
-    )))
+    if sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(statements::resolve_select_runs(&SCOPE, &NATIVE_WAIT, &WAIT)))
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?
@@ -51,28 +49,7 @@ struct Batch {
 // Project only IDs and revision fences. The idle path obtains both queues
 // and their next deadline in a single snapshot, without retaining credentials.
 async fn discover(pool: &PgPool, stale: u64) -> Result<Batch, ApiError> {
-    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "WITH active AS (
-             SELECT r.id,r.xmin::text AS version,coalesce(r.updated_at,r.created_at) AS changed,
-                greatest(
-                    $1::float8 - extract(epoch FROM statement_timestamp()-coalesce(r.updated_at,r.created_at))::float8,
-                    CASE WHEN pg_input_is_valid(r.engine_metadata->>'next_refresh_at','timestamp with time zone')
-                         THEN extract(epoch FROM (r.engine_metadata->>'next_refresh_at')::timestamptz-statement_timestamp())::float8
-                         ELSE 0 END
-                ) AS delay
-             FROM public.process_runs r
-             WHERE {SCOPE} AND r.status IN ('running','waiting','unknown','cancelling')
-               AND nullif(r.engine_run_id,'') IS NOT NULL
-               AND NOT (r.status='waiting' AND coalesce(r.engine_metadata#>>'{{input_preparation,status}}','')
-                        IN ('collecting','ready'))
-         ), due AS (
-             SELECT id,version,changed FROM active WHERE delay<=0 ORDER BY changed,id LIMIT 4
-         )
-         SELECT ARRAY(SELECT id FROM public.process_runs r WHERE (({SCOPE}) OR ({NATIVE_WAIT})) AND {WAIT}
-                      ORDER BY finished_at,id LIMIT 100) AS waits,
-                coalesce((SELECT jsonb_agg(jsonb_build_array(id,version) ORDER BY changed,id) FROM due),'[]') AS polls,
-                (SELECT min(delay) FROM active WHERE delay>0) AS delay"
-    ))).bind(stale as f64).fetch_one(pool).await?)
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(statements::discover_select_statement_timestamp(&SCOPE, &NATIVE_WAIT, &WAIT))).bind(stale as f64).fetch_one(pool).await?)
 }
 
 async fn recover(pool: &PgPool, ids: Vec<Uuid>) {
@@ -111,9 +88,7 @@ async fn poll(state: &AppState, id: Uuid, version: String) -> Result<(), ApiErro
             Some(code)
         }
     };
-    let (status, pending): (String, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT status,({WAIT}) FROM public.process_runs r WHERE id=$1"
-    )))
+    let (status, pending): (String, bool) = sqlx::query_as(sqlx::AssertSqlSafe(statements::poll_select_runs(&WAIT)))
     .bind(id)
     .fetch_one(&mut *tx)
     .await?;

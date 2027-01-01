@@ -1,11 +1,12 @@
 //! Native definition persistence. The definition row serializes grants, edits,
 //! restores, archive operations and deletion of historical revisions.
+use crate::app::process::persistence::definition_store as statements;
 use axum::http::{HeaderMap, StatusCode};
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection, Postgres, Row, Transaction, postgres::PgRow};
 use uuid::Uuid;
 
-use super::run_access::{Grants, NATIVE_ACL, NATIVE_WRITE_ACL, PRINCIPALS, SHARE_CONFIG};
+use super::run_access::{Grants, NATIVE_ACL, NATIVE_WRITE_ACL};
 use crate::core::{
     http::{ApiError, AppState},
     user::Actor,
@@ -48,11 +49,7 @@ const METADATA: &str =
 const XML: &str = "d.id,d.revision,d.archived,CASE WHEN d.allowed THEN d.bpmn_xml END AS bpmn_xml,
                    NULL::jsonb AS sources";
 const BUNDLE: &str =
-    "d.id,d.revision,d.archived,CASE WHEN d.allowed THEN d.bpmn_xml END AS bpmn_xml,
-    CASE WHEN d.allowed THEN (
-        SELECT nullif(r.bpmn_sources,'null'::jsonb) FROM public.process_definition_revisions r
-        WHERE r.process_id=d.id AND r.revision=d.revision
-    ) END AS sources";
+    statements::BUNDLE;
 
 /// Choose only the projection needed by the consumer. Keep large XML and
 /// imports out of metadata reads and inaccessible responses.
@@ -64,16 +61,7 @@ async fn load<T: for<'r> FromRow<'r, PgRow>>(
     (global, admin): (bool, bool),
     columns: &'static str,
 ) -> Result<T, ApiError> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{PRINCIPALS}
-         SELECT d.allowed,{columns} FROM (
-             SELECT d.*,coalesce({acl},false) AS allowed,
-                    coalesce($5 OR d.owner_user_id=$2 OR d.agent_id IN
-                        (SELECT id FROM principals),false) AS can_manage
-             FROM public.process_definitions d {SHARE_CONFIG}
-             WHERE d.code=$1 AND d.bpmn_xml IS NOT NULL AND d.deleted_at IS NULL
-         ) d"
-    )))
+    let row = sqlx::query(sqlx::AssertSqlSafe(statements::load(&columns, &acl)))
     .bind(code)
     .bind(actor.user.id)
     .bind(global)
@@ -96,8 +84,7 @@ async fn reserve<T: for<'r> FromRow<'r, PgRow>>(
     columns: &'static str,
 ) -> Result<T, ApiError> {
     sqlx::query(
-        "SELECT id FROM public.process_definitions
-         WHERE code=$1 AND bpmn_xml IS NOT NULL AND deleted_at IS NULL FOR UPDATE",
+        statements::RESERVE,
     )
     .bind(code)
     .fetch_optional(&mut **tx)
@@ -155,7 +142,7 @@ impl Definition {
             ));
         }
         let removed = sqlx::query(
-            "DELETE FROM public.process_definition_revisions WHERE process_id=$1 AND revision=$2::bigint",
+            statements::REMOVE_REVISION_DELETE_DEFINITION_REVISIONS,
         )
         .bind(self.id)
         .bind(revision)
@@ -208,10 +195,7 @@ impl Current {
         };
         if saving {
             let pinned = sqlx::query_scalar::<_, bool>(
-                "SELECT true FROM public.process_definitions d
-                 JOIN public.share_configs c ON c.id=d.share_id
-                 WHERE d.id=$1 AND d.revision=$2 AND d.deleted_at IS NULL AND NOT d.archived
-                 FOR SHARE OF d,c SKIP LOCKED",
+                statements::CALL_TARGET_SELECT_DEFINITIONS,
             )
             .bind(current.id)
             .bind(current.revision)
@@ -269,8 +253,7 @@ impl Current {
         expected: i32,
     ) -> Result<(String, Option<Value>), ApiError> {
         let source = sqlx::query_as(
-            "SELECT bpmn_xml,bpmn_sources FROM public.process_definition_revisions
-             WHERE process_id=$1 AND revision=$2 FOR SHARE",
+            statements::RESTORE_SOURCE_SELECT_DEFINITION_REVISIONS,
         )
         .bind(self.id)
         .bind(revision)
@@ -311,19 +294,7 @@ impl New<'_> {
         user: i32,
     ) -> Result<Option<i32>, sqlx::Error> {
         sqlx::query_scalar(
-            "WITH config AS (
-                 INSERT INTO public.share_configs(id,resource_kind)
-                 VALUES(gen_random_uuid(),'process') RETURNING id
-             ), created AS (
-                 INSERT INTO public.process_definitions(
-                     agent_id,owner_user_id,service_id,engine_process_id,code,label,description,
-                     bpmn_xml,share_id,share_kind,created_by)
-                 SELECT $1,$2,$3,$4,$4,$5,$6,$7,config.id,'process',$8 FROM config
-                 ON CONFLICT DO NOTHING RETURNING id,agent_id,bpmn_xml
-             )
-             INSERT INTO public.process_definition_revisions(
-                 id,process_id,revision,bpmn_xml,bpmn_sources,author_agent_id)
-             SELECT gen_random_uuid(),id,1,bpmn_xml,$9,agent_id FROM created RETURNING process_id",
+            statements::INSERT_INSERT_SHARE_CONFIGS,
         )
         .bind(self.agent)
         .bind(self.owner)
@@ -360,30 +331,7 @@ impl Save<'_> {
     /// content writes history and invalidates incomplete parallel starts.
     pub(super) async fn apply(self, tx: &mut Tx<'_>, user: i32) -> Result<Changes, sqlx::Error> {
         sqlx::query_as(
-            "WITH content AS (
-                SELECT d.id,d.bpmn_xml IS DISTINCT FROM $2 OR
-                    coalesce(r.bpmn_sources,'null'::jsonb)<>coalesce($3::jsonb,'null'::jsonb) AS revised,
-                    d.label IS DISTINCT FROM coalesce($5,d.label) OR
-                    d.description IS DISTINCT FROM coalesce($6,d.description) AS renamed
-                FROM public.process_definitions d LEFT JOIN public.process_definition_revisions r
-                  ON r.process_id=d.id AND r.revision=d.revision
-                WHERE d.id=$1 AND d.revision=$7
-             ), updated AS (
-                UPDATE public.process_definitions d SET bpmn_xml=$2,
-                    revision=d.revision+content.revised::int,lock_version=d.lock_version+1,
-                    label=coalesce($5,d.label),description=coalesce($6,d.description),
-                    updated_by=$4,updated_at=clock_timestamp()
-                FROM content WHERE d.id=content.id AND d.revision=$7
-                RETURNING d.id,d.revision,content.revised,content.renamed
-             ), cleared AS (
-                DELETE FROM public.process_parallel_start_groups g USING updated u
-                WHERE g.process_id=u.id AND u.revised
-             ), history AS (
-                INSERT INTO public.process_definition_revisions(
-                    id,process_id,revision,bpmn_xml,bpmn_sources,author_agent_id)
-                SELECT gen_random_uuid(),id,revision,$2,$3,$8 FROM updated WHERE revised
-             )
-             SELECT revised,renamed FROM updated",
+            statements::APPLY_SELECT_COALESCE,
         )
         .bind(self.id)
         .bind(self.xml)
@@ -405,11 +353,7 @@ pub(super) async fn set_archived(
     user: i32,
 ) -> Result<bool, sqlx::Error> {
     let update = sqlx::query(
-        "WITH cleared AS (
-             DELETE FROM public.process_parallel_start_groups WHERE process_id=$1 AND $2
-         )
-         UPDATE public.process_definitions SET archived=$2,updated_at=clock_timestamp(),updated_by=$3
-         WHERE id=$1 AND archived<>$2",
+        statements::SET_ARCHIVED_DELETE_PARALLEL_START_GROUPS,
     )
     .bind(id)
     .bind(archived)

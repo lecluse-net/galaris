@@ -1,5 +1,6 @@
 //! Browser inspection of persisted native runs, including existing Calendar schedules.
 
+use crate::app::process::persistence::scheduled_run_router as statements;
 use axum::{
     Json, Router,
     extract::{Path, Query, State, rejection::{PathRejection, QueryRejection}},
@@ -13,7 +14,6 @@ use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 
 use super::{
-    run_access::{NATIVE_ACL, NATIVE_WRITE_ACL, PRINCIPALS, SHARE_CONFIG},
     scheduled_admission::PROFILE,
     scheduled_control::{CAN_CANCEL, CONTROL},
 };
@@ -132,49 +132,13 @@ async fn context(
 
     // Only the run, its parent and its immediate children participate. Each
     // link needs its own ACL or a delegation covering that run's launcher.
-    sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
+    sqlx::query(crate::app::process::persistence::DISABLE_JIT).execute(&mut *db).await?;
     let access = crate::app::process::capabilities::visibility(db, agent).await?;
     let local = "coalesce((r.launch_snapshot->>'calendar_dispatch_runtime'='rust'
                   OR r.launch_snapshot->>'mcp_dispatch_runtime'='rust'
                   OR r.launch_snapshot->>'http_dispatch_runtime'='rust' OR r.launch_snapshot->>'event_dispatch_runtime'='rust')
                   AND r.engine_metadata#>>'{native,execution_profile}'=$6, false)";
-    sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{PRINCIPALS}, scope AS (
-            SELECT r.id,r.parent_run_id,
-                   (d.deleted_at IS NULL AND d.code IS NOT NULL AND {NATIVE_ACL}) AS readable,
-                   (d.deleted_at IS NULL AND d.code IS NOT NULL AND {NATIVE_WRITE_ACL}) AS writable,
-                   ($4 IS NOT NULL AND ($7::integer[] IS NULL OR r.launcher_agent_id=ANY($7))) AS delegated
-            FROM public.process_runs r
-            LEFT JOIN public.process_definitions d ON d.id=r.process_id
-            {SHARE_CONFIG}
-
-            WHERE (r.id=$1 OR r.parent_run_id=$1 OR r.id=(
-                SELECT parent_run_id FROM public.process_runs WHERE id=$1
-            )) AND r.deleted_at IS NULL
-         )
-         SELECT r.status, $3 AS global, $5 AS admin, {local} AS local_runtime,
-           CASE WHEN {local} THEN coalesce(
-              ({CAN_CANCEL})
-              AND (r.engine_metadata#>'{{native,cancel_requested}}') IS DISTINCT FROM 'true'::jsonb,
-              false) ELSE false END AS local_control,
-           coalesce(s.writable OR s.delegated,false) AS writable,
-           coalesce(s.readable,false) AS can_read_definition,
-           ARRAY(SELECT id FROM scope WHERE parent_run_id=r.id AND (readable OR delegated)) AS children,
-           CASE WHEN s.readable OR s.delegated THEN jsonb_build_object(
-            'id',r.id,'status',r.status,'graph',r.launch_snapshot#>'{{definition,graph}}',
-            'label',coalesce(r.launch_snapshot->>'process_label',''),
-            'workflow_id',r.launch_snapshot->>'workflow_id','start_event_id',r.launch_snapshot->>'start_event_id',
-            'definition_revision',r.launch_snapshot#>'{{definition,revision}}','data',r.data,'data_revision',r.data_revision,
-            'output',r.output,'error',r.error_message,'error_code',r.error_code,
-            'paused',coalesce(r.engine_metadata#>'{{native,paused}}','false'),
-            'breakpoints',coalesce(r.engine_metadata#>'{{native,breakpoints}}','[]'),
-            'debugger_revision',coalesce(r.engine_metadata#>'{{native,debugger_revision}}','0'),
-            'parent_run_id',(SELECT id FROM scope WHERE id=r.parent_run_id AND (readable OR delegated)),
-            'duration_seconds',greatest(0,extract(epoch from coalesce(r.finished_at,now())-r.created_at))
-           ) END AS view
-         FROM public.process_runs r JOIN scope s ON s.id=r.id
-         WHERE r.id=$1 AND r.engine_code='galaris'"
-    )))
+    sqlx::query_as(sqlx::AssertSqlSafe(statements::context_select_runs(&local, &CAN_CANCEL)))
     .bind(id)
     .bind(actor.user.id)
     .bind(global)
@@ -219,23 +183,13 @@ async fn inspect(
     let can_control = run.writable && (!run.local_runtime ||
         (run.local_control && control));
     let (total, statuses): (i64, Value) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM public.process_node_runs WHERE run_id=$1),
-                coalesce(jsonb_object_agg(node_key,status),'{}'::jsonb)
-         FROM (
-             SELECT DISTINCT ON (node_key) node_key,status FROM public.process_node_runs
-             WHERE run_id=$1 AND NOT (context ? 'multi_instance_child')
-             ORDER BY node_key,admission_order DESC,id DESC
-         ) latest",
+        statements::INSPECT_SELECT_NODE_RUNS,
     )
     .bind(id)
     .fetch_one(&mut *tx)
     .await?;
     let nodes: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',id,'node_key',node_key,'status',status,'started_at',started_at,
-            'finished_at',finished_at,'output',output,'body_path',coalesce(context->'body_path','[]'),
-            'iteration',coalesce(context#>'{loop,index}',context->'foreach_index'))
-         FROM public.process_node_runs WHERE run_id=$1
-         ORDER BY admission_order,id LIMIT $2 OFFSET $3",
+        statements::INSPECT_SELECT_NODE_RUNS_2,
     )
     .bind(id)
     .bind(query.page_size)
@@ -243,9 +197,7 @@ async fn inspect(
     .fetch_all(&mut *tx)
     .await?;
     let events: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',id,'type',event_type,'payload',payload)
-         FROM public.process_run_events WHERE run_id=$1 AND id>$2 AND event_type<>'run.inputs.provenance'
-         ORDER BY id LIMIT $3",
+        statements::INSPECT_SELECT_RUN_EVENTS,
     )
     .bind(id)
     .bind(query.after_event)

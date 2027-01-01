@@ -1,5 +1,6 @@
 //! Prepare launch capabilities for files selected from authorized resources.
 //! The durable snapshot contains the URI and metadata, never file contents.
+use crate::app::process::persistence::external_admission as statements;
 use axum::http::StatusCode;
 use chrono::{TimeDelta, Utc};
 use serde_json::{Value, json};
@@ -56,12 +57,7 @@ pub(in crate::app::process) async fn actor(
         )
     };
     let (user,role,retry,definition,workflow) = sqlx::query_as::<_,(i32,Option<i32>,bool,i32,String)>(
-        "SELECT requester_user_id,(launch_snapshot->>'external_dispatch_role_id')::integer,
-                launch_snapshot->>'external_dispatch_retry_source' IS NOT NULL,
-                process_id,launch_snapshot->>'workflow_id' FROM public.process_runs
-         WHERE id=$1 AND launcher_agent_id=$2 AND requester_user_id IS NOT NULL AND deleted_at IS NULL
-           AND engine_code='n8n' AND launch_snapshot->>'external_dispatch_runtime'='rust'
-           AND launch_snapshot ? 'external_dispatch_role_id' FOR SHARE",
+        statements::ACTOR_SELECT_RUNS,
     ).bind(run).bind(agent).fetch_optional(&mut **tx).await?.ok_or_else(denied)?;
     let grants = super::super::run_access::Grants::lock_execution(tx, user, role).await?;
     if !grants.any(if retry {

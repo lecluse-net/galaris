@@ -1,3 +1,4 @@
+use crate::app::process::persistence::signal_deliveries as statements;
 use super::*;
 
 struct Selection {
@@ -34,13 +35,9 @@ impl Address<'_> {
             result.count = 2;
             return Ok(result);
         }
-        let query = "SELECT n.id,n.context,EXISTS(SELECT FROM public.process_signal_deliveries d
-            WHERE d.target_occurrence_id=n.id AND d.target_scope_key IS NULL
-              AND d.settled_at IS NULL AND d.emitted_at<$2)
-          FROM public.process_node_runs n WHERE n.run_id=$1 AND n.status='waiting'
-            AND n.context->>'pending_waits' IS NOT NULL AND ($3::uuid IS NULL OR n.id=$3)";
+        let query = statements::MATCHES_SELECT_SIGNAL_DELIVERIES;
         let query = if lock {
-            format!("{query} FOR UPDATE OF n")
+            statements::matches_update(&query)
         } else {
             query.to_owned()
         };
@@ -75,10 +72,9 @@ impl Address<'_> {
 }
 
 async fn active(tx: &mut Tx<'_>, run: Uuid, lock: bool) -> Result<Option<Value>> {
-    let query = "SELECT status,engine_metadata->'native' FROM public.process_runs
-        WHERE id=$1 AND engine_code='galaris' AND deleted_at IS NULL";
+    let query = statements::ACTIVE_SELECT_RUNS;
     let query = if lock {
-        format!("{query} FOR UPDATE")
+        statements::active_update(&query)
     } else {
         query.to_owned()
     };
@@ -151,7 +147,7 @@ pub(super) async fn accept(
     let native = active(tx, run, occurrence.is_none()).await?;
     let key = format!("signal:{event_id}");
     if let Some(previous) = sqlx::query_scalar::<_, Value>(
-        "SELECT payload FROM public.process_run_events WHERE run_id=$1 AND event_id=$2",
+        statements::ACCEPT_SELECT_RUN_EVENTS,
     )
     .bind(run)
     .bind(&key)

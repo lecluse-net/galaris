@@ -1,5 +1,6 @@
 //! Human admission into the native Process worker. The agent can be the
 //! execution identity of a human-owned definition without owning a share.
+use crate::app::process::persistence::native_launch as statements;
 use super::{
     execution_plan::Plan,
     metrics,
@@ -133,7 +134,7 @@ pub(super) async fn check_participant(
     selection: &Value,
 ) -> Result<(), ApiError> {
     let sources = sqlx::query_scalar::<_, Option<Value>>(
-        "SELECT bpmn_sources FROM public.process_definition_revisions WHERE process_id=$1 AND revision=$2",
+        statements::CHECK_PARTICIPANT_SELECT_DEFINITION_REVISIONS,
     ).bind(definition).bind(row.revision).fetch_optional(&mut **tx).await?.flatten();
     let xml = row
         .xml
@@ -175,7 +176,6 @@ async fn launch(
         req.start_event_id.as_deref(),
         None,
         archived,
-        Some(&state),
         None,
         req.actor_assignments.as_ref().filter(|roles| !roles.is_empty()),
         &req.files,
@@ -249,20 +249,7 @@ async fn replay(
     // advisory lock. A replay returns the committed receipt without changing
     // it. Taking the worker's row lock here would invert run -> identity.
     let prior:Option<Receipt>=sqlx::query_as(
-        "SELECT id,status,engine_run_id,true AS deduplicated,launch_snapshot->>'start_event_id' AS start_event_id,
-         coalesce(deleted_at IS NULL AND engine_code='galaris' AND requester_user_id=$3
-           AND launch_snapshot->>'http_dispatch_runtime'='rust'
-           AND (launch_snapshot->'http_actor_assignments') IS NOT DISTINCT FROM $9::jsonb
-           AND (launch_snapshot->'bpmn_participant') IS NOT DISTINCT FROM $10::jsonb
-           AND (launch_snapshot->>'http_retry_source') IS NOT DISTINCT FROM $7::text
-           AND (launch_snapshot#>>'{retry_checkpoint,revision}') IS NOT DISTINCT FROM $8::text,false) AS owned
-         FROM public.process_runs WHERE launcher_agent_id=$1 AND process_id=$2
-           AND (idempotency_key=$4 OR (content_fingerprint=$5 AND deleted_at IS NULL AND requester_user_id=$3
-                 AND NOT starts_with(coalesce(idempotency_key,''),'lab-process-case:')
-                 AND (launch_snapshot->>'http_retry_source') IS NOT DISTINCT FROM $7::text
-                 AND (launch_snapshot#>>'{retry_checkpoint,revision}') IS NOT DISTINCT FROM $8::text
-                 AND created_at>=clock_timestamp()-$6::integer*interval '1 second'))
-         ORDER BY created_at DESC,id DESC LIMIT 1"
+        statements::FIND_DUPLICATE_RUN
     ).bind(agent).bind(definition).bind(user).bind(key).bind(fingerprint).bind(window)
         .bind(retry.map(|id|id.to_string())).bind(revision.map(|n|n.to_string()))
         .bind(assignments.map(sqlx::types::Json)).bind(participant).fetch_optional(&mut **tx).await?;
@@ -286,7 +273,6 @@ pub(super) async fn admit_in(
     start: Option<&str>,
     retry: Option<Uuid>,
     archived: bool,
-    http: Option<&AppState>,
     review: Option<super::native_retry::Review<'_>>,
     assignments: Option<&Map<String, Value>>,
     requested_files: &[Value],
@@ -311,7 +297,7 @@ pub(super) async fn admit_in(
     {
         return Err(invalid("Reserved Process invocation identity"));
     }
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+    sqlx::query(statements::ADMIT_IN_SELECT)
         .bind(format!("galaris-process-admit:{agent}:{definition}"))
         .execute(&mut **tx)
         .await?;
@@ -345,8 +331,7 @@ pub(super) async fn admit_in(
         ));
     }
     let mut context = if let Some(id) = retry {
-        let source: Value = sqlx::query_scalar("SELECT launch_snapshot FROM public.process_runs
-            WHERE id=$1 AND process_id=$2 AND launcher_agent_id=$3 AND deleted_at IS NULL FOR SHARE")
+        let source: Value = sqlx::query_scalar(statements::ADMIT_IN_SELECT_RUNS)
             .bind(id).bind(definition).bind(agent).fetch_one(&mut **tx).await?;
         super::native_retry::restart_context(&source)
     } else {
@@ -455,11 +440,6 @@ pub(super) async fn admit_in(
         fingerprint: &fingerprint,
     };
     check_plan(tx, actor, agent, &plan).await?;
-    if let Some(http) = http {
-        super::rest_activities::preflight(
-            tx, http.encryption.as_deref(), agent, &graph, &supplied, origin.get("retry_checkpoint"),
-        ).await?;
-    }
     let id = scheduled_admission::enqueue(
         tx,
         agent,

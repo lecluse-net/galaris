@@ -1,6 +1,6 @@
-//! Adapt legacy REST port scripts to the existing isolated activity
-//! protocol. A phase has no handles. It cannot issue a service call.
+//! Execute REST preparation and result scripts through the isolated runner.
 //! The network operation remains owned by the durable REST attempt.
+use crate::app::process::persistence::scheduled_worker as statements;
 mod repetition;
 use super::{Next, Node, Uuid, Value, json, python};
 use crate::app::process::{
@@ -154,10 +154,8 @@ pub(super) async fn step(
             };
             job["digest"] = json!(hex::encode(Sha256::digest(bytes)));
             native["python"] = job;
-            sqlx::query("UPDATE public.process_node_runs SET started_at=coalesce(started_at,clock_timestamp()),
-                context=$2 WHERE id=$1").bind(node.id).bind(&*context).execute(&mut **tx).await?;
-            sqlx::query("UPDATE public.process_runs SET engine_metadata=jsonb_set(engine_metadata,'{native}',$2),
-                updated_at=clock_timestamp() WHERE id=$1")
+            sqlx::query(statements::STEP_UPDATE_NODE_RUNS).bind(node.id).bind(&*context).execute(&mut **tx).await?;
+            sqlx::query(statements::STEP_UPDATE_RUNS)
                 .bind(run).bind(&*native).execute(&mut **tx).await?;
             return Ok(Waiting(Next::Ready));
         } else {
@@ -220,12 +218,7 @@ pub(super) async fn step(
         return Ok(Failed("invalid_iteration_output"));
     }
     if !remove.is_empty() {
-        sqlx::query("WITH journal AS (
-            INSERT INTO public.process_variable_changes(run_id,occurrence_id,name,origin,previous)
-            SELECT r.id,$2,key,'run',r.data->key FROM public.process_runs r
-            CROSS JOIN unnest($3::text[]) AS names(key) WHERE r.id=$1 AND r.data ? key)
-            UPDATE public.process_runs SET data=data-$3::text[],execution_state=jsonb_set(execution_state,
-            '{data_writers}',coalesce(execution_state->'data_writers','{}')-$3::text[]) WHERE id=$1")
+        sqlx::query(statements::STEP_INSERT_VARIABLE_CHANGES)
             .bind(run).bind(node.id).bind(remove).execute(&mut **tx).await?;
     }
     super::super::decisions::apply(tx, run, node.id, baseline, &patch).await?;

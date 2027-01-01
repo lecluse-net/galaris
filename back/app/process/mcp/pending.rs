@@ -1,5 +1,6 @@
 //! List the assigned human's live requests. Closing an attempt, changing
 //! participant or cancelling the run invalidates the previously returned page.
+use crate::app::process::persistence::mcp as statements;
 use super::*;
 use crate::app::process::capabilities::answers::Participant;
 pub async fn read(
@@ -57,14 +58,7 @@ async fn active(
         };
         Some(q.to_string())
     };
-    let open=sqlx::query("SELECT a.id FROM public.process_node_attempts a
-        JOIN public.process_node_runs n ON n.id=a.node_run_id
-        JOIN public.process_runs r ON r.id=n.run_id
-        WHERE a.id=$1 AND n.status='waiting' AND n.context->'human_user_id'=to_jsonb($2::integer)
-          AND r.status IN ('waiting','running','queued') AND r.engine_code='galaris' AND r.deleted_at IS NULL
-          AND coalesce(r.engine_metadata#>>'{native,cancel_requested}','false')='false'
-          AND (($3::text IS NULL AND a.status='human_waiting') OR (a.status='accepted' AND n.context#>>'{activity_question,status}'='pending'
-              AND n.context#>>'{activity_question,id}'=$3)) FOR SHARE OF r,n,a")
+    let open=sqlx::query(statements::ACTIVE_SELECT_NODE_ATTEMPTS)
        .bind(attempt).bind(participant.user).bind(question).fetch_optional(&mut **tx).await.map_err(storage)?;
     Ok(open.is_some())
 }
@@ -128,19 +122,7 @@ pub async fn reminder_active(
     room: &str,
 ) -> Result<bool, sqlx::Error> {
     let active = sqlx::query_scalar::<_, uuid::Uuid>(
-        "SELECT a.work_id FROM public.process_node_attempts a
-         JOIN public.process_node_runs n ON n.id=a.node_run_id
-         JOIN public.process_runs r ON r.id=n.run_id
-         WHERE a.id=$4 AND to_jsonb(r.id)=$5 AND a.status='accepted' AND n.status='waiting' AND n.context->'human_user_id'=to_jsonb($3::integer)
-           AND n.context#>>'{activity_question,status}'='pending' AND n.context#>'{activity_question,id}'=to_jsonb($1::uuid)
-           AND n.context#>'{activity_question,user_id}'=to_jsonb($3::integer)
-           AND n.context#>>'{activity_question,question}'= $6
-           AND n.context#>>'{human_request_delivery,room_id}'= $7
-           AND r.status IN ('waiting','running','queued') AND r.engine_code='galaris' AND r.deleted_at IS NULL
-           AND r.launcher_agent_id=$2 AND r.requester_user_id=$3
-           AND coalesce(r.engine_metadata#>>'{native,cancel_requested}','false')='false'
-           AND n.context->'native_work'=to_jsonb(a.work_id)
-         FOR SHARE OF r,n,a",
+        statements::REMINDER_ACTIVE_SELECT_NODE_ATTEMPTS,
     )
     .bind(id)
     .bind(agent)

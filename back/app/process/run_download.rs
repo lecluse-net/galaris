@@ -1,4 +1,5 @@
 //! A machine capability identifies an input in one launch snapshot.
+use crate::app::process::persistence::run_download as statements;
 use std::path::PathBuf;
 
 use axum::{
@@ -130,16 +131,7 @@ impl Input {
         headers: &HeaderMap,
     ) -> Result<(i32, Self), ApiError> {
         let (agent, expected, raw): (i32, String, Option<serde_json::Value>) = sqlx::query_as(
-            "SELECT launcher_agent_id,callback_token,(
-                 SELECT item FROM jsonb_array_elements(
-                     CASE WHEN jsonb_typeof(launch_snapshot->'files')='array'
-                          THEN launch_snapshot->'files' ELSE '[]'::jsonb END
-                 ) AS files(item)
-                 WHERE coalesce(launch_snapshot->>'version','1')='1' AND item->>'id'=$2
-                   AND coalesce(item->>'kind','galaris_file_ref')='galaris_file_ref'
-                 LIMIT 1
-             )
-             FROM public.process_runs WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
+            statements::AUTHORIZED_SELECT_JSONB_ARRAY_ELEMENTS,
         )
         .bind(run)
         .bind(file_id)

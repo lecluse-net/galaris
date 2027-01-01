@@ -1,6 +1,7 @@
 //! Only the worker owns a transition. Keep runnable IDs and deadlines across
 //! ticks, outside sessions. Waiting runs keep their wake condition in SQL.
 //! Notifications are hints and can never bypass the transactional claim.
+use crate::app::process::persistence::scheduled_worker as statements;
 use super::{ELIGIBLE, Encryption, Next, PROFILE, transition};
 use crate::{
     app::signals::PROCESS,
@@ -33,12 +34,7 @@ type Loading = HashMap<tokio::task::Id, Import>;
 // together, independently of the provider and without locking their rows.
 async fn reconcile_imports(pool: &PgPool, loading: &Loading, ids: &[Uuid]) -> Result<(), sqlx::Error> {
     let rows = sqlx::query_as::<_, (Uuid, i64)>(
-        "SELECT id, coalesce((engine_metadata#>>'{native,imported}')::bigint,0)
-         FROM public.process_runs WHERE id=ANY($1) AND status IN ('queued','running')
-           AND deleted_at IS NULL AND finished_at IS NULL
-           AND engine_metadata#>'{native,cancel_requested}' IS DISTINCT FROM 'true'::jsonb
-           AND (engine_metadata#>'{native,paused}' IS DISTINCT FROM 'true'::jsonb
-             OR engine_metadata#>'{native,step_pending}'='true'::jsonb)",
+        statements::RECONCILE_IMPORTS_SELECT_RUNS,
     )
     .bind(ids)
     .fetch_all(pool)
@@ -212,20 +208,7 @@ impl Schedule {
             ("", 2)
         };
         let offset_param = excluded + 1;
-        let sql = format!(
-            "SELECT r.id,extract(epoch FROM greatest(
-                (r.engine_metadata#>>'{{native,lease_until}}')::timestamptz,
-                (r.engine_metadata#>>'{{native,decision_poll_after}}')::timestamptz,
-                (r.engine_metadata#>>'{{native,timer_after}}')::timestamptz,
-                (r.engine_metadata#>>'{{native,loop_after}}')::timestamptz,
-                CASE WHEN r.status='queued' THEN (SELECT min(j.available_at)
-                    FROM public.process_start_jobs j WHERE j.run_id=r.id AND j.status='pending') END,
-                now()) - now())::float8 AS delay
-             {ELIGIBLE} {filter} AND r.id <> ALL(${excluded}::uuid[])
-             AND (r.status='running' OR EXISTS (SELECT FROM public.process_start_jobs j
-                 WHERE j.run_id=r.id AND j.status='pending'))
-             ORDER BY delay, r.updated_at NULLS FIRST,r.created_at,r.id LIMIT {PAGE} OFFSET ${offset_param}"
-        );
+        let sql = statements::load_eligible_runs(&ELIGIBLE, &filter, &excluded, &PAGE, &offset_param);
         let mut runs = Vec::new();
         if let Some(hints) = changes {
             runs.extend_from_slice(&hints.runs);

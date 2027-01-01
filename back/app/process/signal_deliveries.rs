@@ -1,5 +1,6 @@
 //! Deliver already-addressed BPMN broadcasts; never create a new subscription.
 //! Interrupting scope subscriptions remain with the engine that owns their tokens.
+use crate::app::process::persistence::signal_deliveries as statements;
 use super::{
     bpmn_linear_compiler::call_profile,
     run_events::{self, waits},
@@ -67,13 +68,7 @@ async fn deliver(tx: &mut Tx<'_>, target: Option<Uuid>) -> Result<Option<bool>> 
     // Do not skip over an earlier emission for the same occurrence even if
     // another worker owns its lock, or if a scoped handler must run first.
     let delivery=sqlx::query_as::<_,Delivery>(
-        "SELECT d.* FROM public.process_signal_deliveries d
-          WHERE d.settled_at IS NULL AND d.target_scope_key IS NULL
-            AND ($1::uuid IS NULL OR d.target_occurrence_id=$1)
-            AND NOT EXISTS (SELECT FROM public.process_signal_deliveries older
-                WHERE older.target_occurrence_id=d.target_occurrence_id AND older.settled_at IS NULL
-                  AND (older.emitted_at,older.emission_index,older.id)<(d.emitted_at,d.emission_index,d.id))
-          ORDER BY d.emitted_at,d.emission_index,d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED")
+        statements::DELIVER_SELECT_SIGNAL_DELIVERIES)
       .bind(target).fetch_optional(&mut **tx).await?;
     let Some(delivery) = delivery else {
         return Ok(None);
@@ -81,16 +76,13 @@ async fn deliver(tx: &mut Tx<'_>, target: Option<Uuid>) -> Result<Option<bool>> 
     // A previous emission may have committed while this worker was waiting
     // for the target run. Re-read the head in a fresh statement snapshot.
     sqlx::query(
-        "SELECT FROM public.process_runs r JOIN public.process_node_runs n ON n.run_id=r.id
-        WHERE n.id=$1 FOR UPDATE OF r",
+        statements::DELIVER_SELECT_RUNS,
     )
     .bind(delivery.target_occurrence_id)
     .execute(&mut **tx)
     .await?;
     let first: Uuid = sqlx::query_scalar(
-        "SELECT id FROM public.process_signal_deliveries
-        WHERE target_occurrence_id=$1 AND settled_at IS NULL
-        ORDER BY emitted_at,emission_index,id LIMIT 1",
+        statements::DELIVER_SELECT_SIGNAL_DELIVERIES_2,
     )
     .bind(delivery.target_occurrence_id)
     .fetch_one(&mut **tx)
@@ -100,8 +92,7 @@ async fn deliver(tx: &mut Tx<'_>, target: Option<Uuid>) -> Result<Option<bool>> 
     }
     let accepted = delivery.apply(tx).await?;
     sqlx::query(
-        "UPDATE public.process_signal_deliveries SET accepted=$2,settled_at=clock_timestamp()
-        WHERE id=$1 AND settled_at IS NULL",
+        statements::DELIVER_UPDATE_SIGNAL_DELIVERIES,
     )
     .bind(delivery.id)
     .bind(accepted)
@@ -137,15 +128,7 @@ impl Delivery {
         // The sender may already have completed. Compare the requester and
         // launcher of the original runs, then lock both current owners in ID order.
         let pair: Option<(Uuid, i32, i32)> = sqlx::query_as(
-            "SELECT target.id,source.process_id,target.process_id
-             FROM public.process_node_runs receiver
-             JOIN public.process_runs target ON target.id=receiver.run_id
-             JOIN public.process_node_runs emitter ON emitter.id=$1
-             JOIN public.process_runs source ON source.id=emitter.run_id
-             WHERE receiver.id=$2 AND source.engine_code='galaris' AND target.engine_code='galaris'
-               AND source.launcher_agent_id=target.launcher_agent_id
-               AND source.requester_user_id IS NOT DISTINCT FROM target.requester_user_id
-               AND source.deleted_at IS NULL AND target.deleted_at IS NULL",
+            statements::APPLY_SELECT_NODE_RUNS,
         )
         .bind(self.source_occurrence_id)
         .bind(self.target_occurrence_id)
@@ -155,8 +138,7 @@ impl Delivery {
             return Ok(false);
         };
         let owners: Vec<(Option<i32>, Option<i32>)> = sqlx::query_as(
-            "SELECT owner_user_id,agent_id FROM public.process_definitions
-             WHERE id IN ($1,$2) AND deleted_at IS NULL ORDER BY id FOR SHARE",
+            statements::APPLY_SELECT_DEFINITIONS,
         )
         .bind(source)
         .bind(target)

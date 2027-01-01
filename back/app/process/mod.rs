@@ -1,3 +1,5 @@
+use crate::app::process::persistence::definitions as statements;
+mod persistence;
 pub mod capabilities;
 mod agent_call;
 pub use agent_call::{AgentCorrelation,ExecutionLookup};
@@ -37,6 +39,7 @@ mod privileges;
 pub mod realtime;
 mod references;
 pub use references::{ProcessReference, data_usages, reference_titles};
+#[path = "persistence/run_access.rs"]
 mod run_access;
 pub mod replacement;
 mod run_router;
@@ -107,11 +110,7 @@ pub use sharing_router::chat_readers;
 /// Dataset reference discovery uses definition access for both definitions
 /// and runs. Bind viewer, global agent management, acting agent and admin as $2–$5.
 pub fn definition_read_sql() -> String {
-    format!(
-        "{} SELECT d.id,d.label,d.code,d.bpmn_xml,{} AS can_write FROM public.process_definitions d {}
-         WHERE d.deleted_at IS NULL AND d.code IS NOT NULL AND {}",
-        run_access::PRINCIPALS, run_access::NATIVE_WRITE_ACL, run_access::SHARE_CONFIG, run_access::NATIVE_ACL
-    )
+    statements::definition_read_sql_select_definitions()
 }
 
 pub fn routes() -> axum::Router<crate::core::http::AppState> {
@@ -186,8 +185,7 @@ pub fn active_round_runs_sql() -> String {
     let human = candidate.replace("$4", "NULL::integer").replace("$5", "$4");
     let agent = candidate.replace("$2", "NULL::integer").replace("$3", "false")
         .replace("$4", "$1").replace("$5", "false");
-    format!("SELECT h.* FROM ({human}) h WHERE h.engine_code <> 'galaris'
-             OR h.id IN (SELECT a.id FROM ({agent}) a)")
+    statements::active_round_runs_sql_select(&human, &agent)
 }
 
 /// Process runs launched from visible Work items, with the same live policy

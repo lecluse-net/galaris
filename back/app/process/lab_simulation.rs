@@ -1,7 +1,7 @@
 //! Saved Process evaluations. Synthetic responses never enter launch or effect dispatch.
+use crate::app::process::persistence::lab_simulation as statements;
 use super::{
     bpmn_linear_compiler::validation,
-    run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG},
 };
 use crate::core::{http::ApiError, user::Actor};
 use axum::http::StatusCode;
@@ -37,14 +37,7 @@ impl Scope {
     /// Fetch one dependency level per query. Never return an inaccessible
     /// definition's source, even if a draft refers to it by its exact code.
     async fn load(&self, tx: &mut Tx<'_>, codes: &[String]) -> Result<Vec<Saved>, ApiError> {
-        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "{PRINCIPALS}
-             SELECT d.code, d.archived, d.revision,
-                    CASE WHEN {NATIVE_ACL} THEN d.bpmn_xml END AS xml
-             FROM public.process_definitions d {SHARE_CONFIG}
-             WHERE d.code=ANY($1) AND d.deleted_at IS NULL AND d.bpmn_xml IS NOT NULL
-               AND EXISTS (SELECT FROM public.users u WHERE u.id=$2 AND u.is_active)"
-        )))
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(statements::load_select_definitions()))
         .bind(codes)
         .bind(self.viewer)
         .bind(self.global)

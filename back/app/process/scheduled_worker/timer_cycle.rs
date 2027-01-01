@@ -1,5 +1,6 @@
 //! The scope is the sole waiting occurrence. Each due boundary updates its
 //! frontier and any resulting join/split in the same locked run transaction.
+use crate::app::process::persistence::scheduled_worker as statements;
 use super::*;
 use super::super::bpmn_linear_compiler::timer_cycle::Schedule;
 use chrono::{DateTime, Utc};
@@ -94,9 +95,7 @@ pub(super) async fn complete(
 
 async fn record(db: &mut PgConnection, run: Uuid, key:&str, order:&mut i64, context: Value, id: Uuid) -> Result<Uuid,sqlx::Error> {
     *order = order.checked_add(1).ok_or_else(|| sqlx::Error::Protocol("Process admission order exceeds bigint".into()))?;
-    sqlx::query("INSERT INTO public.process_node_runs
-        (id,run_id,node_key,occurrence,admission_order,status,context,started_at,finished_at)
-        VALUES ($1,$2,$3,$4,$5,'success',$6,statement_timestamp(),statement_timestamp())")
+    sqlx::query(statements::RECORD_INSERT_NODE_RUNS)
         .bind(id).bind(run).bind(key).bind(id.to_string()).bind(*order).bind(context)
         .execute(&mut *db).await?;
     event(db, run, &format!("node:{id}:success"), "native","node.completed",
@@ -126,8 +125,7 @@ pub(super) async fn advance(
         return Ok(Progress::Invalid)
     };
     let (anchor, now): (DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
-        "SELECT coalesce(started_at,statement_timestamp()), statement_timestamp()
-         FROM public.process_node_runs WHERE id=$1")
+        statements::ADVANCE_SELECT_NODE_RUNS_2)
         .bind(node.id).fetch_one(&mut *db).await?;
     if cursor.restore(schedule).is_none() {
         return Ok(Progress::Invalid);
@@ -253,7 +251,7 @@ async fn arm(
     context["pending_waits"] = json!([{"node_key":node.node_key,"due_at":due}]);
     native["timer_after"] = json!(due);
     sqlx::query(
-        "UPDATE public.process_node_runs SET status='waiting',started_at=$2,context=$3 WHERE id=$1",
+        statements::ARM_UPDATE_NODE_RUNS_2,
     )
     .bind(node.id)
     .bind(anchor)
@@ -261,8 +259,7 @@ async fn arm(
     .execute(&mut *db)
     .await?;
     sqlx::query(
-        "UPDATE public.process_runs SET engine_metadata=jsonb_set(engine_metadata,'{native}',$2),
-        updated_at=clock_timestamp() WHERE id=$1",
+        statements::ARM_UPDATE_RUNS,
     )
     .bind(run)
     .bind(&*native)
@@ -283,7 +280,7 @@ pub(super) async fn single(
     if node.started != node.waiting || !context["wake_receipt"].is_null() {
         return Ok(Progress::Invalid);
     }
-    let now: DateTime<Utc> = sqlx::query_scalar("SELECT statement_timestamp()")
+    let now: DateTime<Utc> = sqlx::query_scalar(statements::SINGLE_SELECT)
         .fetch_one(&mut *db)
         .await?;
     // Persist the first deadline. Reopening or resuming a suspended run

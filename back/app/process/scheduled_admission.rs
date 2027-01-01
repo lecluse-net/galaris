@@ -1,5 +1,6 @@
 //! Durable native Process admission in the caller's transaction.
 
+use crate::app::process::persistence::scheduled_admission as statements;
 use chrono::Utc;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -71,7 +72,7 @@ pub async fn admit_calendar(
     scheduled_by_agent: bool,
 ) -> Result<Uuid, Error> {
     let key = format!("calendar-trigger:{trigger}");
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+    sqlx::query(statements::ADMIT_CALENDAR_SELECT)
         .bind(format!("galaris-process-admit:{agent}:{definition}"))
         .execute(&mut *db)
         .await?;
@@ -79,8 +80,7 @@ pub async fn admit_calendar(
         .await?
         .ok_or(Error::Unavailable)?;
     let existing: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM public.process_runs
-         WHERE launcher_agent_id=$1 AND process_id=$2 AND idempotency_key=$3 AND deleted_at IS NULL",
+        statements::ADMIT_CALENDAR_SELECT_RUNS,
     )
     .bind(agent)
     .bind(definition)
@@ -203,8 +203,7 @@ pub(super) async fn record(
         || snapshot["calendar_dispatch_runtime"] == "rust"
     {
         let bundle = sqlx::query_scalar::<_, Option<Value>>(
-            "SELECT bpmn_sources FROM public.process_definition_revisions
-             WHERE process_id=$1 AND revision=$2",
+            statements::RECORD_SELECT_DEFINITION_REVISIONS,
         )
         .bind(definition)
         .bind(definition_row.revision)
@@ -220,10 +219,7 @@ pub(super) async fn record(
         }
     }
     sqlx::query(
-        "INSERT INTO public.process_runs (id,process_id,launcher_agent_id,engine_code,correlation_id,
-               callback_token,launch_snapshot,input,idempotency_key,engine_metadata,input_provenance,work_id,
-               requester_user_id,content_fingerprint)
-         VALUES ($1,$2,$3,'galaris',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+        statements::RECORD_INSERT_RUNS,
     )
     .bind(run)
     .bind(definition)
@@ -275,8 +271,7 @@ pub async fn scheduled_target(
     code: &str,
 ) -> Result<Option<(i32, i32, String)>, sqlx::Error> {
     let rows: Vec<i32> = sqlx::query_scalar(
-        "SELECT id FROM public.process_definitions
-         WHERE code=$1 AND deleted_at IS NULL AND NOT archived ORDER BY id LIMIT 2 FOR SHARE",
+        statements::SCHEDULED_TARGET_SELECT_DEFINITIONS,
     )
     .bind(code)
     .fetch_all(&mut *db)
@@ -300,11 +295,7 @@ pub(super) async fn visible_definition(
     }
     let engines = crate::app::process::capabilities::engines::catalogue(db, false).await?;
     let row = sqlx::query_as(
-        "SELECT d.engine_process_id AS workflow,d.label,d.bpmn_xml AS xml,d.revision,$3::jsonb->d.service_id::text->>'code' AS engine
-         FROM public.process_definitions d
-         WHERE $3::jsonb ? d.service_id::text AND d.id=$1 AND d.deleted_at IS NULL AND NOT d.archived
-           AND EXISTS (SELECT FROM public.agents a WHERE a.id=$2 AND a.deleted_at IS NULL)
-         FOR SHARE OF d",
+        statements::VISIBLE_DEFINITION_SELECT_DEFINITIONS,
     ).bind(definition).bind(agent).bind(engines).fetch_optional(&mut *db).await?;
     if row.is_some()
         && scheduled_definition::options(db, agent, Some(definition))
@@ -327,15 +318,7 @@ pub(super) async fn queue_start(
     provenance: Option<Value>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "WITH job AS (
-             INSERT INTO public.process_start_jobs(run_id) VALUES($1) RETURNING run_id
-         )
-         INSERT INTO public.process_run_events(run_id,event_id,source,event_type,payload)
-         SELECT job.run_id,e.key,e.source,e.kind,e.payload FROM job CROSS JOIN (VALUES
-             (1,CASE WHEN $2 THEN 'run:created' END,'galaris','run.created',$3::jsonb),
-             (2,CASE WHEN $2 THEN 'engine:start:requested' END,'galaris','engine.start.requested',$4::jsonb),
-             (3,'run:inputs:origins','native','run.inputs.provenance',$5::jsonb)
-         ) e(ordinal,key,source,kind,payload) WHERE e.payload IS NOT NULL ORDER BY e.ordinal",
+        statements::QUEUE_START_INSERT_START_JOBS,
     )
     .bind(run)
     .bind(native)
@@ -356,8 +339,7 @@ pub(super) async fn event(
     payload: Value,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO public.process_run_events (run_id,event_id,source,event_type,payload)
-         VALUES ($1,$2,$3,$4,$5) ON CONFLICT (run_id,event_id) DO NOTHING",
+        statements::EVENT_INSERT_RUN_EVENTS,
     )
     .bind(run)
     .bind(id)

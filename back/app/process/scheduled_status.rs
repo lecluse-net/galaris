@@ -1,5 +1,6 @@
 //! The minimal read contract for processes launched by a scheduler.
 
+use crate::app::process::persistence::scheduled_status as statements;
 use std::collections::BTreeMap;
 
 use sqlx::{FromRow, PgConnection};
@@ -36,8 +37,7 @@ pub async fn inspect(
         return Ok(BTreeMap::new());
     }
     let rows = sqlx::query_as::<_, Status>(
-        "SELECT id,engine_code AS engine,status AS state FROM public.process_runs
-         WHERE id=ANY($1) AND launcher_agent_id=$2 AND deleted_at IS NULL",
+        statements::INSPECT_SELECT_RUNS,
     )
     .bind(ids)
     .bind(agent)

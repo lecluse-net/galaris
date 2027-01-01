@@ -366,3 +366,29 @@ pub static LINKED_RUNS: Request<
 pub static DOSSIER_LINK: Request<
     for<'a> fn((&'a mut PgConnection, Uuid, Uuid, Uuid)) -> DbReply<'a, bool>,
 > = Request::new("process.dossier_link_requested");
+
+pub static ROOM_RUNS: Request<
+    for<'a> fn((&'a mut PgConnection, Uuid, i32)) -> DbReply<'a, Vec<Uuid>>,
+> = Request::new("process.room_runs_requested");
+
+type Protected = Request<for<'a> fn((&'a mut PgConnection, &'a [Uuid])) -> DbReply<'a, Vec<Uuid>>>;
+pub static PROTECTED_WORK: Protected = Request::new("process.protected_work_requested");
+pub static PENDING_NOTIFICATIONS: Protected = Request::new("process.pending_notifications_requested");
+pub static LAB_RUNS: Protected = Request::new("process.lab_runs_requested");
+
+#[derive(sqlx::FromRow, serde::Serialize)]
+pub struct Consumption {
+    pub run_id: Uuid,
+    pub work_id: Option<Uuid>,
+    pub correlation_ref: Option<String>,
+    pub calls: i64,
+    pub estimated_calls: i64,
+    pub cost: f64,
+    pub inference_cost: f64,
+    pub duration: f64,
+    pub total_tokens: i64,
+}
+
+pub static CONSUMPTION: Request<
+    for<'a> fn((&'a mut PgConnection, &'a [Uuid], bool)) -> DbReply<'a, Vec<Consumption>>,
+> = Request::new("process.consumption_requested");

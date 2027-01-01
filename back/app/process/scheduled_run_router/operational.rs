@@ -1,5 +1,6 @@
 //! Evidence for a previously authorized native run, independent of the page
 //! of occurrences currently displayed. No execution or refresh is triggered.
+use crate::app::process::persistence::scheduled_run_router as statements;
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
@@ -45,34 +46,7 @@ pub(super) async fn read(
     visible_children: &[Uuid],
 ) -> Result<Value, sqlx::Error> {
     let now = Utc::now();
-    let row: Observation = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT r.status,coalesce(r.launch_snapshot#>'{{definition,graph}}','{{}}') AS graph,
-             coalesce(r.engine_metadata->'native','{{}}') AS state,
-             CASE WHEN r.status='waiting' AND r.engine_metadata#>>'{{input_preparation,status}}'
-                  IN ('collecting','ready') THEN r.engine_metadata->'input_preparation' END AS preparation,
-             CASE WHEN (r.launch_snapshot->>'calendar_dispatch_runtime'='rust'
-                       OR r.launch_snapshot->>'mcp_dispatch_runtime'='rust'
-                       OR r.launch_snapshot->>'http_dispatch_runtime'='rust' OR r.launch_snapshot->>'event_dispatch_runtime'='rust')
-                       AND r.engine_metadata#>>'{{native,execution_profile}}'=$2
-                  THEN coalesce(({CAN_CANCEL}),false) END AS rust_cancel,
-             coalesce(nodes.counts,'{{}}') AS counts,
-             greatest(r.created_at,r.started_at,r.finished_at,nodes.last_at,e.created_at) AS last_activity,
-             CASE WHEN e.id IS NOT NULL THEN jsonb_build_object('type',e.event_type,'at',e.created_at) END AS last_event,
-             CASE WHEN j.id IS NOT NULL THEN jsonb_build_object(
-                 'status',j.status,'attempts',j.attempts,'available_at',j.available_at) END AS startup
-         FROM public.process_runs r
-         LEFT JOIN public.process_start_jobs j ON j.run_id=r.id AND r.status='queued'
-         LEFT JOIN LATERAL (
-            SELECT id,event_type,created_at FROM public.process_run_events
-            WHERE run_id=r.id AND event_type<>'run.inputs.provenance' ORDER BY id DESC LIMIT 1
-         ) e ON true
-         CROSS JOIN (
-            SELECT jsonb_object_agg(status,total) AS counts,max(last_at) AS last_at
-            FROM (SELECT status,count(*) AS total,max(coalesce(finished_at,started_at)) AS last_at
-                  FROM public.process_node_runs WHERE run_id=$1 GROUP BY status) totals
-         ) nodes
-         WHERE r.id=$1 AND r.deleted_at IS NULL"
-    )))
+    let row: Observation = sqlx::query_as(sqlx::AssertSqlSafe(statements::read_select_runs(&CAN_CANCEL)))
     .bind(run).bind(PROFILE).fetch_one(&mut *db).await?;
     let status = row.status.as_str();
     let terminal = matches!(status, "success" | "error" | "cancelled");
@@ -185,25 +159,7 @@ async fn active_nodes(
     viewer: i32,
 ) -> Result<Vec<Active>, sqlx::Error> {
     let mut nodes: Vec<Active> = sqlx::query_as(
-        "WITH active AS (
-           SELECT id,node_key,status,context,started_at,admission_order
-           FROM public.process_node_runs WHERE run_id=$1 AND status IN ('ready','waiting')
-           ORDER BY admission_order,id
-         ), names AS (
-           SELECT id,display_name FROM public.users WHERE to_jsonb(id) IN (
-              SELECT context->'human_user_id' FROM active)
-         )
-         SELECT n.id,n.node_key,n.status,n.context,coalesce(n.started_at,a.created_at) AS since,
-                a.status AS attempt,a.prompt,a.work_id,a.child_run_id,
-                names.display_name AS assignee,NULL::uuid AS room
-         FROM active n
-         LEFT JOIN LATERAL (
-           SELECT status,prompt,work_id,child_run_id,created_at FROM public.process_node_attempts
-           WHERE node_run_id=n.id ORDER BY number DESC,id DESC LIMIT 1
-         ) a ON true
-         LEFT JOIN names ON to_jsonb(names.id)=coalesce(
-             nullif(n.context#>'{activity_question,user_id}','null'::jsonb),n.context->'human_user_id')
-         ORDER BY n.admission_order,n.id",
+        statements::ACTIVE_NODES_SELECT_NODE_RUNS,
     )
     .bind(run).fetch_all(&mut *db).await?;
     let ids = nodes.iter().filter_map(|node| node.context["human_request_delivery"]["room_id"].as_str())
@@ -248,11 +204,7 @@ async fn last_milestone(
         return Ok(Value::Null);
     }
     let latest: Option<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('node_key',node_key,'occurrence_id',id,'reached_at',finished_at,
-            'body_path',coalesce(context->'body_path','[]'))
-         FROM public.process_node_runs WHERE run_id=$1 AND node_key=ANY($2)
-           AND status='success' AND finished_at IS NOT NULL
-         ORDER BY finished_at DESC,admission_order DESC,id DESC LIMIT 1",
+        statements::LAST_MILESTONE_SELECT_NODE_RUNS,
     )
     .bind(run)
     .bind(titles.keys().copied().collect::<Vec<_>>())

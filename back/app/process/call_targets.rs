@@ -1,7 +1,7 @@
 //! Editor discovery only. A compatible output contract grants no launch authority.
+use crate::app::process::persistence::call_targets as statements;
 use super::{
     bpmn_linear_compiler,
-    run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG},
 };
 use crate::core::{
     http::{ApiError, AppState},
@@ -100,17 +100,10 @@ async fn list(
     let (global, admin) = super::run_access::Grants::require(&mut tx, &actor, &headers, READ)
         .await?
         .management();
-    sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
+    sqlx::query(crate::app::process::persistence::DISABLE_JIT).execute(&mut *tx).await?;
     // Stream candidate XML in label order. An archived selection can reveal
     // its title under the same ACL, but never needs to load its XML.
-    let sql = format!(
-        "{PRINCIPALS}
-        SELECT d.code,d.label,CASE WHEN NOT d.archived THEN d.bpmn_xml END
-        FROM public.process_definitions d {SHARE_CONFIG}
-        WHERE d.deleted_at IS NULL AND d.bpmn_xml IS NOT NULL AND d.code IS NOT NULL
-          AND (NOT d.archived OR d.code=$1) AND {NATIVE_ACL}
-        ORDER BY d.label,d.id"
-    );
+    let sql = statements::read();
     let mut rows = sqlx::query_as::<_, (String, String, Option<String>)>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(&selected_code)
         .bind(actor.user.id)

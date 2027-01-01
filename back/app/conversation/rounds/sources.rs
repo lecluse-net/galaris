@@ -347,6 +347,17 @@ pub(crate) async fn round_sources(
 use crate::app::process::capabilities::{LINK, PREPARE, Preparation, SAVE};
 
 pub(crate) fn subscribe_to_process() {
+    use crate::app::process::capabilities::{PENDING_NOTIFICATIONS, ROOM_RUNS};
+    ROOM_RUNS.subscribe(|(db, room, user)| Box::pin(async move {
+        sqlx::query_scalar("SELECT DISTINCT l.process_run_id FROM public.conversation_process_links l
+            JOIN public.conversation_rounds b ON b.id=l.round_id
+            WHERE b.room_id=$1 AND b.requester_user_id=$2").bind(room).bind(user).fetch_all(db).await
+    })).expect("unique room run responder");
+    PENDING_NOTIFICATIONS.subscribe(|(db, runs)| Box::pin(async move {
+        sqlx::query_scalar("SELECT DISTINCT process_run_id FROM public.conversation_process_links
+            WHERE process_run_id=ANY($1) AND notification_state NOT IN ('DELIVERED','SKIPPED')")
+            .bind(runs).fetch_all(db).await
+    })).expect("unique notification retention responder");
     use crate::app::process::capabilities::{LINKED_RUNS, DOSSIER_LINK};
     LINKED_RUNS.subscribe(|(db, rounds)| Box::pin(async move {
         sqlx::query_scalar("SELECT DISTINCT process_run_id FROM public.conversation_process_links

@@ -1,5 +1,6 @@
 //! External n8n starts. Only retry failures known to precede the webhook.
 //! Once a delivery may have happened, a callback or observation must settle it.
+use crate::app::process::persistence::external_dispatch as statements;
 use std::{collections::BTreeMap, time::Instant};
 
 use chrono::{DateTime, Utc};
@@ -27,11 +28,7 @@ mod files;
 #[path = "tests/external_dispatch/mod.rs"]
 pub(super) mod tests;
 
-const JOB: &str = "SELECT j.id,j.run_id,j.created_at,j.locked_at,r.status,r.launcher_agent_id,
-          r.requester_user_id,r.process_id,r.correlation_id,r.callback_token,r.engine_run_id,
-          r.work_id,r.await_work_id,r.parent_run_id,r.root_run_id,r.caller_node_attempt_id,
-          r.launch_snapshot,coalesce(r.launch_snapshot->>'workflow_id','') AS workflow
-         FROM public.process_start_jobs j JOIN public.process_runs r ON r.id=j.run_id";
+const JOB: &str = statements::JOB;
 
 #[derive(FromRow, PartialEq)]
 struct Job {
@@ -170,7 +167,7 @@ async fn authorized(
 }
 
 async fn close(db: &mut PgConnection, id: i32, status: &str) -> Result<(), ApiError> {
-    sqlx::query("UPDATE public.process_start_jobs SET status=$2,locked_at=NULL WHERE id=$1")
+    sqlx::query(statements::CLOSE_UPDATE_START_JOBS)
         .bind(id)
         .bind(status)
         .execute(db)
@@ -205,10 +202,7 @@ async fn authorize_delivery(
     resources_available: bool,
 ) -> Result<bool, ApiError> {
     let mut tx = state.pool.begin().await?;
-    let current = sqlx::query_as::<_, Job>(sqlx::AssertSqlSafe(format!(
-        "{JOB} WHERE {SCOPE} AND j.id=$1 AND j.run_id=$2 AND j.status='pending'
-            AND j.attempts=$3 AND j.locked_at=$4 FOR UPDATE OF j,r"
-    )))
+    let current = sqlx::query_as::<_, Job>(sqlx::AssertSqlSafe(statements::authorize_delivery_update(&JOB, &SCOPE)))
     .bind(job.id)
     .bind(job.run_id)
     .bind(attempt)
@@ -253,9 +247,7 @@ pub(super) async fn dispatch(
     let mut tx = state.pool.begin().await?;
     // Discovery can use the cached timeout. Recheck before expiring a claim.
     let seconds = timeout(params::stored_value_in(&mut *tx, START_TIMEOUT).await?)?;
-    let Some(mut job) = sqlx::query_as::<_, Job>(sqlx::AssertSqlSafe(format!(
-        "{JOB} WHERE j.id=$2 AND {SCOPE} AND {PENDING} FOR UPDATE OF j,r SKIP LOCKED"
-    )))
+    let Some(mut job) = sqlx::query_as::<_, Job>(sqlx::AssertSqlSafe(statements::dispatch_update(&JOB, &SCOPE, &PENDING)))
     .bind(seconds)
     .bind(job_id)
     .fetch_optional(&mut *tx)
@@ -284,8 +276,7 @@ pub(super) async fn dispatch(
         return commit_outcome(tx, state, &job).await;
     }
     let (attempt, locked): (i32, DateTime<Utc>) = sqlx::query_as(
-        "UPDATE public.process_start_jobs SET attempts=attempts+1,locked_at=clock_timestamp()
-         WHERE id=$1 RETURNING attempts,locked_at",
+        statements::DISPATCH_UPDATE_START_JOBS,
     )
     .bind(job.id)
     .fetch_one(&mut *tx)
@@ -335,12 +326,7 @@ pub(super) async fn dispatch(
     };
     let elapsed = started.elapsed();
     let mut tx = state.pool.begin().await?;
-    let current: Option<(String, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT r.status,r.engine_run_id FROM public.process_start_jobs j
-         JOIN public.process_runs r ON r.id=j.run_id
-         WHERE {SCOPE} AND j.id=$1 AND j.run_id=$2 AND j.status='pending'
-           AND j.attempts=$3 AND j.locked_at=$4 FOR UPDATE OF j,r"
-    )))
+    let current: Option<(String, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(statements::dispatch_select_start_jobs(&SCOPE)))
     .bind(job.id)
     .bind(job.run_id)
     .bind(attempt)
@@ -363,8 +349,7 @@ pub(super) async fn dispatch(
                     "running" | "waiting" | "unknown" | "cancelling"
                 ) && remote.is_none()
                 {
-                    sqlx::query("UPDATE public.process_runs SET engine_run_id=$2,updated_at=clock_timestamp()
-                         WHERE id=$1 AND engine_run_id IS NULL")
+                    sqlx::query(statements::DISPATCH_UPDATE_RUNS)
                         .bind(job.run_id).bind(&receipt.engine_run_id).execute(&mut *tx).await?;
                     callback::notify(&mut tx, job.run_id, &status).await?;
                 }
@@ -409,7 +394,7 @@ async fn accept(
     receipt: n8n::StartReceipt,
 ) -> Result<(), ApiError> {
     let raw = callback::clean(receipt.raw, callback::limit(tx).await?)?;
-    sqlx::query("UPDATE public.process_runs SET engine_run_id=$2,raw_snapshot=$3 WHERE id=$1")
+    sqlx::query(statements::ACCEPT_UPDATE_RUNS)
         .bind(job.run_id)
         .bind(&receipt.engine_run_id)
         .bind(raw)
@@ -445,7 +430,7 @@ async fn fail(
     let (status, kind) = if uncertain {
         ("unknown", "run.outcome_unknown")
     } else {
-        sqlx::query("UPDATE public.process_runs SET error_code=$2,error_message=$2 WHERE id=$1")
+        sqlx::query(statements::FAIL_UPDATE_RUNS)
             .bind(job.run_id)
             .bind(code)
             .execute(&mut **tx)
@@ -486,8 +471,7 @@ async fn retry(
     }
     let delay = (number(BASE)? * 2f64.powi((attempt - 1).clamp(0, 16))).min(3600.);
     sqlx::query(
-        "UPDATE public.process_start_jobs SET locked_at=NULL,
-        available_at=clock_timestamp()+make_interval(secs=>$2::float8) WHERE id=$1",
+        statements::BASE,
     )
     .bind(job.id)
     .bind(delay)

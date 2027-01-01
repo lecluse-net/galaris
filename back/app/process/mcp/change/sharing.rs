@@ -1,3 +1,4 @@
+use crate::app::process::persistence::mcp as statements;
 use super::*;
 use crate::app::{
     share::{Kind, Policy, UpdateError, directory},
@@ -14,12 +15,7 @@ pub(super) async fn snapshot(
     }
     let code = args["process_code"].as_str().ok_or(INVALID)?;
     // Bind both the revision of the shared policy and the parent definition.
-    sqlx::query_scalar("SELECT jsonb_build_object('eligible',true,'id',d.id,'owner',d.agent_id,'share',d.share_id,
-        'lock',d.lock_version,'revision',c.revision,'recipient',a.id,'generation',a.authorization_version)
-        FROM public.process_definitions d JOIN public.share_configs c ON c.id=d.share_id AND c.deleted_at IS NULL AND c.resource_kind='process'
-        JOIN public.agents a ON a.id=$3 AND a.deleted_at IS NULL
-        WHERE d.code=$1 AND d.agent_id=$2 AND d.bpmn_xml IS NOT NULL AND d.deleted_at IS NULL
-        FOR UPDATE OF d,c FOR SHARE OF a")
+    sqlx::query_scalar(statements::SNAPSHOT_SELECT_DEFINITIONS_6)
         .bind(code).bind(agent).bind(target).fetch_optional(&mut **tx).await.map_err(database)?.ok_or(DENIED)
 }
 pub(super) async fn apply(
@@ -52,8 +48,7 @@ pub(super) async fn apply(
             UpdateError::Database(cause) => database(cause),
             _ => DENIED,
         })?;
-    if sqlx::query("UPDATE public.process_definitions SET lock_version=lock_version+1,updated_by=$2,updated_at=clock_timestamp()
-        WHERE id=$1 AND agent_id=$3 AND lock_version=$4 AND deleted_at IS NULL")
+    if sqlx::query(statements::APPLY_UPDATE_DEFINITIONS_3)
         .bind(id).bind(manager).bind(owner).bind(lock).execute(&mut **tx).await.map_err(storage)?.rows_affected()!=1{return Err(DENIED)}
     Ok(
         json!({"process_code":args["process_code"],"agent_id":target,"can_write":access==Some(true),"revoked":access.is_none()}),

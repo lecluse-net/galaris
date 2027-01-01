@@ -15,7 +15,7 @@
     /* sharing */
     WHERE (d.deleted_at IS NULL AND d.code IS NOT NULL AND /* native acl */)
        OR ($4 IS NOT NULL AND ($6::integer[] IS NULL OR r.launcher_agent_id=ANY($6)))
-), nodes AS (
+) /* end scope */, nodes AS (
     SELECT id, node_key, extract(epoch FROM coalesce(finished_at,now())-started_at) AS elapsed
     FROM public.process_node_runs WHERE run_id=$1
 ), attempts AS (
@@ -33,10 +33,10 @@
     SELECT id,occurrence FROM callers
 ), calls AS (
     -- Accounting retains physical calls even after soft deletion.
-    SELECT l.process_run_id=$1 AS direct, l.work_id, l.correlation_ref,
-           l.cost, l.inference_cost, l.duration, l.total_tokens, l.cost_estimated,
+    SELECT l.run_id=$1 AS direct, l.work_id, l.correlation_ref,
+           l.cost, l.inference_cost, l.duration, l.total_tokens, l.calls, l.estimated_calls,
            linked.occurrence AS caller
-    FROM visible v JOIN public.llm_calls l ON l.process_run_id=v.id
+    FROM visible v JOIN /* consumption */ ON l.run_id=v.id
     LEFT JOIN linked ON linked.id=v.id
 ), attributed AS (
     SELECT c.*,coalesce(w.occurrence,m.occurrence,c.caller) AS occurrence
@@ -46,7 +46,7 @@
     LEFT JOIN attempts m ON c.direct AND m.work_id IS NULL
                          AND c.correlation_ref='process-attempt:'||m.id::text
 ), buckets AS (
-    SELECT group_key.kind,group_key.key,c.cost,c.inference_cost,c.duration,c.total_tokens,c.cost_estimated
+    SELECT group_key.kind,group_key.key,c.cost,c.inference_cost,c.duration,c.total_tokens,c.calls,c.estimated_calls
     FROM attributed c CROSS JOIN LATERAL (VALUES
         ('inclusive','run'), ('direct', CASE WHEN c.direct THEN 'run' END),
         ('work', CASE WHEN c.direct THEN c.work_id::text END),
@@ -55,17 +55,17 @@
     ) group_key(kind,key)
     WHERE group_key.key IS NOT NULL
     UNION ALL
-    SELECT 'node',a.node_key,c.cost,c.inference_cost,c.duration,c.total_tokens,c.cost_estimated
+    SELECT 'node',a.node_key,c.cost,c.inference_cost,c.duration,c.total_tokens,c.calls,c.estimated_calls
     FROM attempts a JOIN calls c ON c.direct AND a.work_id=c.work_id
     UNION ALL
-    SELECT 'node',a.node_key,c.cost,c.inference_cost,c.duration,c.total_tokens,c.cost_estimated
+    SELECT 'node',a.node_key,c.cost,c.inference_cost,c.duration,c.total_tokens,c.calls,c.estimated_calls
     FROM attempts a JOIN calls c ON c.direct AND a.work_id IS NULL
         AND c.correlation_ref='process-attempt:'||a.id::text
 ), totals AS (
     SELECT kind,key,jsonb_build_object(
-        'calls',count(*),'cost',sum(cost),'inference_cost',sum(inference_cost),
+        'calls',sum(calls),'cost',sum(cost),'inference_cost',sum(inference_cost),
         'llm_duration_seconds',sum(duration),'tokens',sum(total_tokens),
-        'estimated_calls',count(*) FILTER (WHERE cost_estimated)
+        'estimated_calls',sum(estimated_calls)
     ) AS amount
     FROM buckets GROUP BY kind,key
 ), durations AS (

@@ -1,5 +1,6 @@
 //! Process owns its authorization and commits sharing through the common grant policy.
 
+use crate::app::process::persistence::sharing_router as statements;
 use axum::{
     Json, Router,
     extract::{Path, State as AxumState, rejection::JsonRejection},
@@ -121,8 +122,7 @@ impl Definition {
             .await
             .map_err(update_error)?;
         let lock_version = sqlx::query_scalar(
-            "UPDATE public.process_definitions SET lock_version=lock_version+1, updated_at=now(),updated_by=$2
-             WHERE id=$1 RETURNING lock_version",
+            statements::REPLACE_UPDATE_DEFINITIONS,
         ).bind(self.id).bind(user).fetch_one(&mut **tx).await?;
         let response = self
             .policy(tx)

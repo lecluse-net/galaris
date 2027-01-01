@@ -1,5 +1,6 @@
 //! Derive a report solely from the visible Process projection. No callback
 //! credential, raw snapshot, request body or private provenance is an input.
+use crate::app::process::persistence::mcp as statements;
 use super::*;
 use crate::app::process::run_router::catalogue;
 use sha2::{Digest, Sha256};
@@ -14,17 +15,7 @@ async fn detail(
     // Active remote runs need the engine protocol. Do not silently substitute
     // stale database contents. The native worker owns its paused/queued states.
     let (launcher,engine,previous,duration):(i32,String,Option<Value>,Option<f64>)=sqlx::query_as(
-        "SELECT launcher_agent_id,engine_code,analysis,
-             CASE WHEN started_at IS NOT NULL THEN
-               greatest(0,extract(epoch FROM coalesce(finished_at,statement_timestamp())-started_at))::float8
-             END
-         FROM public.process_runs
-         WHERE id=$1 AND deleted_at IS NULL AND await_work_id IS NULL
-           AND engine_code IN ('galaris','n8n','fake') AND
-           (status IN ('success','error','cancelled') OR (engine_code='galaris' AND $2
-               AND (launch_snapshot->>'mcp_dispatch_runtime'='rust' OR launch_snapshot->>'calendar_dispatch_runtime'='rust')
-               AND ((status='queued' AND engine_run_id IS NULL) OR engine_metadata#>>'{native,paused}'='true')))
-         FOR UPDATE").bind(id).bind(op==Change::Refresh)
+        statements::DETAIL_SELECT_COALESCE).bind(id).bind(op==Change::Refresh)
        .fetch_optional(&mut **tx).await.map_err(database)?.ok_or(DENIED)?;
     let owner = op == Change::Analyze;
     if !owner || engine != "galaris" && launcher != agent {
@@ -104,7 +95,7 @@ pub(super) async fn apply(
     )
     .ok_or(DENIED)?;
     sqlx::query(
-        "UPDATE public.process_runs SET analysis=$2,updated_at=clock_timestamp() WHERE id=$1",
+        statements::APPLY_UPDATE_RUNS,
     )
     .bind(id)
     .bind(&report)

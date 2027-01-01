@@ -1,5 +1,6 @@
 //! Closed BPMN signal profile. Preserve the original XML and its namespace
 //! bindings when editing the interruption mode of an existing subscription.
+use crate::app::process::persistence::signal_deliveries as statements;
 use roxmltree::Node;
 use serde_json::{Value, json};
 
@@ -409,18 +410,7 @@ pub(in crate::app::process) async fn emit(
     // Pin the exact waiting occurrence in the sender's commit. Delivery
     // rechecks the launcher, requester and owners under the recipient lock.
     sqlx::query(
-        "INSERT INTO public.process_signal_deliveries
-        (id,source_occurrence_id,target_occurrence_id,target_node_key,reference,emitted_at)
-        SELECT gen_random_uuid(),$1,n.id,n.node_key,$2,statement_timestamp()
-        FROM public.process_node_runs sender
-        JOIN public.process_runs source ON source.id=sender.run_id
-        JOIN public.process_runs target ON target.launcher_agent_id=source.launcher_agent_id
-          AND target.requester_user_id=source.requester_user_id
-          AND target.status='running' AND target.engine_code='galaris' AND target.deleted_at IS NULL
-        JOIN public.process_node_runs n ON n.run_id=target.id AND n.status='waiting'
-        WHERE sender.id=$1 AND n.context#>'{pending_waits,0,signal_ref}'=$2
-          AND NOT n.context ? 'wake_receipt'
-        ON CONFLICT DO NOTHING",
+        statements::EMIT_INSERT_SIGNAL_DELIVERIES,
     )
     .bind(occurrence)
     .bind(reference)

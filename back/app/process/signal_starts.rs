@@ -1,8 +1,8 @@
 //! Consume addressed BPMN starts. The delivery, launch and receipt commit as
 //! one transaction. Profiles without native execution support stay pending.
+use crate::app::process::persistence::signal_starts as statements;
 use super::{
     definition_owner::manages_agent,
-    run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG},
     scheduled_admission::{self, Definition, Error},
 };
 use chrono::{DateTime, Utc};
@@ -56,10 +56,7 @@ async fn batch(pool: &PgPool, cursor: &mut Option<Cursor>) -> Result<usize, sqlx
     for _ in 0..16 {
         let mut tx = pool.begin().await?;
         let Some(row)=sqlx::query_as::<_,Delivery>(
-            "SELECT id,source_occurrence_id,target_process_id,target_node_key,reference,payload,emitted_at,emission_index
-             FROM public.process_signal_start_deliveries WHERE settled_at IS NULL
-             AND ($1::timestamptz IS NULL OR (emitted_at,emission_index,id)>($1,$2,$3))
-             ORDER BY emitted_at,emission_index,id LIMIT 1 FOR UPDATE SKIP LOCKED"
+            statements::BATCH_SELECT_SIGNAL_START_DELIVERIES
         ).bind(cursor.map(|c|c.0)).bind(cursor.map(|c|c.1)).bind(cursor.map(|c|c.2)).fetch_optional(&mut *tx).await?
         else{*cursor=None;break};
         *cursor = Some((row.emitted_at, row.emission_index, row.id));
@@ -72,7 +69,7 @@ async fn batch(pool: &PgPool, cursor: &mut Option<Cursor>) -> Result<usize, sqlx
                 continue;
             }
         };
-        sqlx::query("UPDATE public.process_signal_start_deliveries SET settled_at=clock_timestamp(),target_run_id=$2 WHERE id=$1")
+        sqlx::query(statements::BATCH_UPDATE_SIGNAL_START_DELIVERIES)
             .bind(row.id).bind(target).execute(&mut *tx).await?;
         tx.commit().await?;
         accepted += usize::from(target.is_some());
@@ -82,14 +79,11 @@ async fn batch(pool: &PgPool, cursor: &mut Option<Cursor>) -> Result<usize, sqlx
 
 async fn start(db: &mut PgConnection, row: &Delivery) -> Result<Option<Uuid>, Error> {
     let Some((source,agent,requester))=sqlx::query_as::<_,(i32,i32,Option<i32>)>(
-        "SELECT r.process_id,r.launcher_agent_id,r.requester_user_id FROM public.process_node_runs n
-         JOIN public.process_runs r ON r.id=n.run_id WHERE n.id=$1 AND r.deleted_at IS NULL
-         AND r.engine_code='galaris' FOR SHARE OF r"
+        statements::START_SELECT_NODE_RUNS
     ).bind(row.source_occurrence_id).fetch_optional(&mut *db).await? else{return Ok(None)};
     let target = row.target_process_id;
     let definitions = sqlx::query_as::<_, (i32, Option<i32>, Option<i32>)>(
-        "SELECT id,owner_user_id,agent_id FROM public.process_definitions
-         WHERE id IN ($1,$2) AND deleted_at IS NULL ORDER BY id FOR SHARE",
+        statements::START_SELECT_DEFINITIONS,
     )
     .bind(source)
     .bind(target)
@@ -136,7 +130,7 @@ async fn definition(
         let visible = scheduled_admission::visible_definition(db, agent, target, false).await?;
         if visible.is_some()
             && sqlx::query_scalar::<_, bool>(
-                "SELECT code IS NOT NULL FROM public.process_definitions WHERE id=$1",
+                statements::DEFINITION_SELECT_DEFINITIONS,
             )
             .bind(target)
             .fetch_one(db)
@@ -155,9 +149,7 @@ async fn definition(
         return Ok(None);
     }
     let engines = crate::app::process::capabilities::engines::catalogue(&mut tx, true).await?;
-    let sql=format!("{PRINCIPALS} SELECT d.engine_process_id AS workflow,d.label,d.bpmn_xml AS xml,d.revision,$6::jsonb->d.service_id::text->>'code' AS engine
-         FROM public.process_definitions d  {SHARE_CONFIG}
-         WHERE $6::jsonb ? d.service_id::text AND d.id=$1 AND d.code IS NOT NULL AND d.deleted_at IS NULL AND NOT d.archived AND {NATIVE_ACL} FOR SHARE OF d");
+    let sql=statements::definition_select_definitions();
     let row = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(target)
         .bind(user)
@@ -172,7 +164,7 @@ async fn definition(
 
 pub(super) async fn still_allowed(db: &mut PgConnection, run: Uuid) -> Result<bool, sqlx::Error> {
     let (agent,user,target,workflow)=sqlx::query_as::<_,(i32,Option<i32>,i32,String)>(
-        "SELECT launcher_agent_id,requester_user_id,process_id,launch_snapshot->>'workflow_id' FROM public.process_runs WHERE id=$1"
+        statements::STILL_ALLOWED_SELECT_RUNS
     ).bind(run).fetch_one(&mut *db).await?;
     Ok(definition(db, agent, user, target)
         .await?
@@ -201,13 +193,12 @@ pub(super) async fn admit(
     } else {
         ("start_message", "run.message.started")
     };
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+    sqlx::query(statements::ADMIT_SELECT)
         .bind(format!("galaris-process-admit:{agent}:{target}"))
         .execute(&mut *db)
         .await?;
     if let Some((id,snapshot,user,deleted))=sqlx::query_as::<_,(Uuid,Value,Option<i32>,bool)>(
-        "SELECT id,launch_snapshot,requester_user_id,deleted_at IS NOT NULL FROM public.process_runs
-         WHERE launcher_agent_id=$1 AND process_id=$2 AND idempotency_key=$3 FOR SHARE"
+        statements::ADMIT_SELECT_RUNS
     ).bind(agent).bind(target).bind(key).fetch_optional(&mut *db).await? {
         return Ok((!deleted && requester==user && snapshot["start_event_id"]==start && snapshot[field]==event &&
             snapshot["start_message_route"]==route.unwrap_or(Value::Null)).then_some(id));
@@ -228,7 +219,7 @@ pub(super) async fn admit(
     };
     let graph = selection.graph().ok_or(Error::Unsupported)?;
     let sources = sqlx::query_scalar::<_,Option<Value>>(
-        "SELECT bpmn_sources FROM public.process_definition_revisions WHERE process_id=$1 AND revision=$2",
+        statements::ADMIT_SELECT_DEFINITION_REVISIONS,
     ).bind(target).bind(def.revision).fetch_optional(&mut *db).await?.flatten();
     super::collaborations::validate_xml(xml, sources.as_ref())
         .await
@@ -261,7 +252,7 @@ pub(super) async fn admit(
     )
     .await?;
     if let Some(user) = requester {
-        sqlx::query("UPDATE public.process_runs SET requester_user_id=$2 WHERE id=$1")
+        sqlx::query(statements::ADMIT_UPDATE_RUNS)
             .bind(run)
             .bind(user)
             .execute(&mut *db)

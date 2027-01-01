@@ -1,4 +1,4 @@
-//! Accounting for the native run panel, including historical Python runs.
+//! Accounting for the native run panel.
 use axum::{
     Json, Router,
     extract::{
@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
+use super::persistence::metrics as accounting;
 use crate::core::{
     http::{ApiError, AppState},
     user::Actor,
@@ -58,22 +58,9 @@ async fn metrics(
     )
     .await?;
     let access = super::capabilities::visibility(&mut tx, agent_id).await?;
-    let result: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(accounting_query()))
-        .bind(id)
-        .bind(actor.user.id)
-        .bind(global)
-        .bind(agent_id)
-        .bind(admin).bind(access.launchers)
-        .fetch_one(&mut *tx)
-        .await?;
+    let result: Value = accounting::run_metrics(
+        &mut tx, id, actor.user.id, global, agent_id, admin, access.launchers.as_deref(),
+    ).await?;
     tx.commit().await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(result)))
-}
-
-pub(super) fn accounting_query() -> String {
-    include_str!("internal_metrics/accounting.sql")
-        .replace("/* principals */", PRINCIPALS)
-        .replace("/* sharing */", SHARE_CONFIG)
-        .replace("/* native acl */", NATIVE_ACL)
-
 }

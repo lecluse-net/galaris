@@ -1,5 +1,6 @@
 //! Poll n8n without holding a database connection. Recheck both the caller
 //! and the exact local execution version before applying an observation.
+use crate::app::process::persistence::external_refresh as statements;
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -117,14 +118,7 @@ async fn load_locked(
     owner: Option<i32>,
 ) -> Result<Option<Current>, ApiError> {
     let Some(mut run) = sqlx::query_as::<_, Current>(
-        "SELECT r.id,r.engine_run_id,r.callback_token,r.correlation_id,r.status,r.engine_metadata,
-                coalesce(nullif(r.launch_snapshot->>'workflow_id',''),d.engine_process_id) AS workflow_id,
-                r.xmin::text AS version
-         FROM public.process_runs r JOIN public.agents a ON a.id=r.launcher_agent_id
-         JOIN public.process_definitions d ON d.id=r.process_id
-         WHERE r.id=$1 AND r.deleted_at IS NULL AND r.engine_code='n8n'
-           AND ($2::integer IS NULL OR (a.user_id=$2 AND a.deleted_at IS NULL))
-         FOR UPDATE OF r FOR SHARE OF a,d",
+        statements::LOAD_LOCKED_SELECT_RUNS,
     )
     .bind(id)
     .bind(owner)
@@ -144,11 +138,7 @@ pub(super) async fn read(
     id: Uuid,
     headers: &HeaderMap,
 ) -> Result<Value, ApiError> {
-    let mut row: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT to_jsonb(item) FROM (SELECT {RUN_FIELDS}
-         FROM public.process_runs r LEFT JOIN public.process_definitions d ON d.id=r.process_id
-         {LAUNCHER} WHERE r.id=$1) item"
-    )))
+    let mut row: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(statements::read_select_runs(&RUN_FIELDS, &LAUNCHER)))
     .bind(id)
     .fetch_one(db)
     .await?;
@@ -318,11 +308,7 @@ pub(super) async fn apply(
         metadata["failed_node"] = error["node_name"].clone();
     }
     sqlx::query(
-        "UPDATE public.process_runs SET engine_run_id=coalesce($2,engine_run_id),
-         output=coalesce($3,output),raw_snapshot=$4,engine_metadata=engine_metadata||$5,
-         error_code=coalesce($6,CASE WHEN error_code<>'observation_unavailable' THEN error_code END),
-         error_message=coalesce($7,CASE WHEN error_code IS DISTINCT FROM 'observation_unavailable' THEN error_message END),
-         updated_at=clock_timestamp() WHERE id=$1"
+        statements::APPLY_UPDATE_RUNS
     ).bind(id).bind(snapshot.engine_run_id).bind(output).bind(raw).bind(metadata)
         .bind(error["code"].as_str()).bind(message.as_str()).execute(db).await?;
     Ok(())
@@ -357,10 +343,7 @@ pub(super) async fn failed(
     let metadata = json!({"refresh_failures":failures,"last_refresh_error":code,"last_refresh_error_code":code,
         "last_refresh_failed_at":now,"next_refresh_at":now+chrono::Duration::seconds(delay as i64),"observation_degraded":degraded});
     sqlx::query(
-        "UPDATE public.process_runs SET engine_metadata=engine_metadata||$2,
-         error_code=CASE WHEN $3 THEN 'observation_unavailable' ELSE error_code END,
-         error_message=CASE WHEN $3 THEN $4 ELSE error_message END,
-         updated_at=clock_timestamp() WHERE id=$1",
+        statements::FAILED_UPDATE_RUNS,
     )
     .bind(run.id)
     .bind(metadata)

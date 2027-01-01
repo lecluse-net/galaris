@@ -1,5 +1,6 @@
 //! Persist and replay controls for the worker's local BPMN profile.
 
+use crate::app::process::persistence::scheduled_control as statements;
 use axum::{
     Json, Router,
     extract::{Path, State, rejection::JsonRejection},
@@ -19,7 +20,6 @@ use crate::core::{
 
 use super::{
     realtime::{self, Status},
-    run_access::{NATIVE_WRITE_ACL, PRINCIPALS, SHARE_CONFIG},
     scheduled_admission::PROFILE,
 };
 
@@ -91,8 +91,7 @@ pub(super) async fn locked_run(
     // Lock the definition before reading ACL facts, just as the scheduler
     // locks it after the run. The Process sharing editor serializes on it.
     sqlx::query_scalar::<_, i32>(
-        "SELECT id FROM public.process_definitions
-         WHERE id=$1 AND deleted_at IS NULL AND code IS NOT NULL FOR SHARE",
+        statements::LOCKED_RUN_SELECT_DEFINITIONS,
     )
     .bind(run.process_id)
     .fetch_optional(&mut **tx)
@@ -109,14 +108,7 @@ async fn load(
     include_graph: bool,
 ) -> Result<Run, ApiError> {
     let run: Run = sqlx::query_as(
-        "SELECT process_id,launcher_agent_id,status,engine_metadata,
-                CASE WHEN $3::boolean THEN launch_snapshot #- '{definition,xml}' END AS snapshot
-         FROM public.process_runs
-         WHERE id=$1 AND deleted_at IS NULL AND engine_code='galaris'
-           AND (launch_snapshot->>'calendar_dispatch_runtime'='rust' OR launch_snapshot->>'mcp_dispatch_runtime'='rust'
-                OR launch_snapshot->>'http_dispatch_runtime'='rust' OR launch_snapshot->>'event_dispatch_runtime'='rust')
-           AND engine_metadata#>>'{native,execution_profile}'=$2
-         FOR UPDATE",
+        statements::LOAD_SELECT_RUNS,
     )
     .bind(id)
     .bind(PROFILE)
@@ -164,7 +156,7 @@ async fn execute_control(
     let event_id = command.command_key.map(|key| format!("debugger:{key}"));
     if let Some(key) = &event_id
         && let Some((previous_kind, payload)) = sqlx::query_as::<_, (String, Value)>(
-            "SELECT event_type,payload FROM public.process_run_events WHERE run_id=$1 AND event_id=$2",
+            statements::EXECUTE_CONTROL_SELECT_RUN_EVENTS,
         )
         .bind(id)
         .bind(key)
@@ -279,13 +271,7 @@ async fn execute_control(
         debugger_revision: next,
     };
     let result = sqlx::query(
-        "WITH recorded AS (
-             INSERT INTO public.process_run_events(run_id,event_id,source,event_type,payload)
-             VALUES ($1,$3,'native',$4,$5) ON CONFLICT(run_id,event_id) DO NOTHING
-             RETURNING run_id
-         )
-         UPDATE public.process_runs r SET engine_metadata=$2,updated_at=clock_timestamp()
-         FROM recorded WHERE r.id=recorded.run_id",
+        statements::EXECUTE_CONTROL_INSERT_RUN_EVENTS,
     )
     .bind(id)
     .bind(metadata)
@@ -332,10 +318,7 @@ pub async fn cancel_lab_run(
     }
     let receipt = execute_cancel(tx, id, run).await.map_err(lab_conflict)?;
     Ok(sqlx::query_scalar(
-        "SELECT $2::jsonb || jsonb_build_object(
-            'definition_revision',launch_snapshot#>'{definition,revision}',
-            'duration_seconds',extract(epoch FROM finished_at-started_at))
-         FROM public.process_runs WHERE id=$1",
+        statements::CANCEL_LAB_RUN_SELECT_FINISHED_AT,
     )
     .bind(id)
     .bind(receipt)
@@ -387,29 +370,21 @@ async fn execute_cancel(
         // A DELETE also fences an in-flight PUT. Keep the occurrence live
         // until the original supervisor confirms physical removal.
         if job["stop"] != "cancelled" {
-            sqlx::query("UPDATE public.process_runs SET engine_metadata=jsonb_set(engine_metadata,
-                '{native}', ((engine_metadata->'native') - 'decision_poll_after') ||
-                jsonb_build_object('paused',false,'step_pending',false,'python',
-                    (engine_metadata#>'{native,python}') || '{\"stop\":\"cancelled\"}'::jsonb)),
-                updated_at=clock_timestamp() WHERE id=$1")
+            sqlx::query(statements::EXECUTE_CANCEL_UPDATE_RUNS)
                 .bind(id).execute(&mut *tx).await?;
             crate::core::websocket::notify(tx, "process.wake", None, json!({"id":id})).await?;
         }
         return Ok(json!({"id":id,"status":"cancelling"}));
     }
 
-    sqlx::query("UPDATE public.process_node_attempts a SET status='cancelled',finished_at=clock_timestamp()
-       FROM public.process_node_runs n WHERE n.run_id=$1 AND n.id=a.node_run_id AND n.status='waiting'
-         AND a.status='human_waiting' AND n.context->'native_human'=to_jsonb(a.id)")
+    sqlx::query(statements::EXECUTE_CANCEL_UPDATE_NODE_ATTEMPTS)
        .bind(id).execute(&mut *tx).await?;
-    let activity:Option<(Uuid,Uuid,Uuid)>=sqlx::query_as("SELECT n.id,a.id,a.work_id FROM public.process_node_runs n
-       JOIN public.process_node_attempts a ON a.node_run_id=n.id WHERE n.run_id=$1 AND n.status='waiting' AND a.status='accepted'
-       AND a.work_id::text=n.context->>'native_work' FOR UPDATE OF n,a").bind(id).fetch_optional(&mut *tx).await?;
+    let activity:Option<(Uuid,Uuid,Uuid)>=sqlx::query_as(statements::EXECUTE_CANCEL_SELECT_NODE_RUNS).bind(id).fetch_optional(&mut *tx).await?;
     let stopping = if let Some((node, attempt, work)) = activity {
         let stop = super::capabilities::work::stop(transaction, work, id, node)
             .await
             .map_err(|_| invalid("This Process activity is busy"))?;
-        sqlx::query("UPDATE public.process_node_attempts SET status='cancelled',finished_at=clock_timestamp() WHERE id=$1").bind(attempt).execute(&mut **transaction).await?;
+        sqlx::query(statements::EXECUTE_CANCEL_UPDATE_NODE_ATTEMPTS_2).bind(attempt).execute(&mut **transaction).await?;
         stop
     } else {
         false
@@ -418,9 +393,7 @@ async fn execute_cancel(
     // Admission and cancellation share the run lock. An already dispatched
     // provider may still charge the call but cannot advance a successor.
     let pending: Option<(Uuid, Uuid, Uuid)> = sqlx::query_as(
-        "SELECT n.id,a.id,(n.context->>'llm_inference_id')::uuid
-        FROM public.process_node_runs n JOIN public.process_node_attempts a ON a.node_run_id=n.id
-        WHERE n.run_id=$1 AND n.status='ready' AND a.status='llm_waiting' FOR UPDATE OF n,a",
+        statements::EXECUTE_CANCEL_SELECT_NODE_RUNS_2,
     )
     .bind(id)
     .fetch_optional(&mut *tx)
@@ -429,24 +402,19 @@ async fn execute_cancel(
         let running =
             super::capabilities::STOP_INFERENCE.emit((&mut *tx, id, node, attempt, inference))
                 .await.map_err(|_| ApiError::internal())??;
-        sqlx::query("UPDATE public.process_node_attempts SET status='cancelled',finished_at=clock_timestamp() WHERE id=$1")
+        sqlx::query(statements::EXECUTE_CANCEL_UPDATE_NODE_ATTEMPTS_2)
             .bind(attempt).execute(&mut *tx).await?;
         running
     } else {
         stopping
     };
     let in_flight: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM public.process_node_runs n
-        JOIN public.process_node_attempts a ON a.node_run_id=n.id
-        WHERE n.run_id=$1 AND n.status='waiting' AND a.status='started'
-        AND a.work_id IS NULL AND a.child_run_id IS NULL)",
+        statements::EXECUTE_CANCEL_SELECT_NODE_RUNS_3,
     )
     .bind(id)
     .fetch_one(&mut *tx)
     .await?;
-    sqlx::query("UPDATE public.process_node_attempts a SET status='cancelled',finished_at=clock_timestamp()
-        FROM public.process_node_runs n WHERE n.run_id=$1 AND n.id=a.node_run_id AND n.status='waiting'
-        AND a.status='rest_ready'")
+    sqlx::query(statements::EXECUTE_CANCEL_UPDATE_NODE_ATTEMPTS_3)
         .bind(id).execute(&mut *tx).await?;
     remote |= unresolved || in_flight
         || stopping
@@ -456,8 +424,7 @@ async fn execute_cancel(
             .is_some_and(|until| until > chrono::Utc::now());
     if queued || run.status == "waiting" {
         sqlx::query(
-            "UPDATE public.process_start_jobs SET status='cancelled',locked_at=NULL
-             WHERE run_id=$1 AND status='pending'",
+            statements::EXECUTE_CANCEL_UPDATE_START_JOBS,
         )
         .bind(id)
         .execute(&mut *tx)
@@ -495,22 +462,7 @@ async fn execute_cancel(
     let requested = (run.status == "running")
         .then(|| json!({"from":"running","to":"cancelling","accepted":true}));
     sqlx::query(
-        "WITH cancelled AS (
-             UPDATE public.process_runs SET status='cancelled',finished_at=clock_timestamp(),
-                 updated_at=clock_timestamp(),engine_metadata=$2,
-                 error_code=CASE WHEN $6 THEN 'effect_outcome_unknown' ELSE error_code END WHERE id=$1
-             RETURNING id,finished_at
-         ), nodes AS (
-             UPDATE public.process_node_runs n SET status='cancelled',finished_at=r.finished_at
-             FROM cancelled r WHERE n.run_id=r.id AND n.status IN ('ready','waiting')
-         )
-         INSERT INTO public.process_run_events(run_id,event_id,source,event_type,payload)
-         SELECT r.id,e.key,'galaris',e.kind,e.payload FROM cancelled r CROSS JOIN (VALUES
-             (1,'engine:cancel:requested','engine.cancel.requested',$3::jsonb),
-             (2,'engine:cancel:confirmed',$4::text,$5::jsonb)
-         ) e(ordinal,key,kind,payload)
-         WHERE e.payload IS NOT NULL ORDER BY e.ordinal
-         ON CONFLICT(run_id,event_id) DO NOTHING",
+        statements::EXECUTE_CANCEL_UPDATE_RUNS_2,
     )
     .bind(id)
     .bind(metadata)
@@ -532,13 +484,7 @@ async fn writable(
     global: bool,
     admin: bool,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "{PRINCIPALS}
-         SELECT COALESCE({NATIVE_WRITE_ACL},false)
-         FROM public.process_definitions d
-         {SHARE_CONFIG}
-         WHERE d.id=$1 AND d.code IS NOT NULL AND d.deleted_at IS NULL",
-    )))
+    sqlx::query_scalar(sqlx::AssertSqlSafe(statements::writable_select_definitions()))
     .bind(definition)
     .bind(user)
     .bind(global)

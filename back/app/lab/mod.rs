@@ -10,6 +10,7 @@ mod models;
 pub(crate) mod operations;
 mod privileges;
 mod process_campaign;
+pub(crate) mod process_retention;
 #[cfg(test)]
 pub(crate) use process_campaign::worker::step as step_campaign;
 mod repeatability;

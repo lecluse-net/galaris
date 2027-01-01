@@ -1,6 +1,7 @@
 //! An attachment is a resource of its native run. Neither a known file UUID
 //! nor the source URI stored on an import grants access to the underlying file.
 
+use crate::app::process::persistence::resources as statements;
 use crate::{app::process::capabilities::CapabilityError, core::storage};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
@@ -26,7 +27,6 @@ pub async fn reply_names(
     user: i32,
     files: &[Uuid],
 ) -> Result<Vec<(String, String)>, CapabilityError> {
-    use super::{LOCKED_NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
     if files.is_empty() {
         return Ok(Vec::new());
     }
@@ -36,14 +36,7 @@ pub async fn reply_names(
     if !["PROCESS_READ","PROCESS_EDIT","PROCESS_ADMIN"].iter().any(|key| rights.contains(*key)) {
         return Ok(Vec::new());
     }
-    let allowed = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-        "{PRINCIPALS}
-         SELECT {LOCKED_NATIVE_ACL} FROM public.process_runs r
-         JOIN public.process_definitions d ON d.id=r.process_id {SHARE_CONFIG}
-         WHERE r.id=$1 AND r.requester_user_id=$2 AND r.deleted_at IS NULL
-           AND r.launcher_agent_id=$6 AND r.engine_code='galaris' AND r.status='success'
-           AND d.deleted_at IS NULL AND d.code IS NOT NULL FOR SHARE OF r,d"
-    ))).bind(run).bind(user).bind(rights.contains("AGENT_MANAGE_ALL"))
+    let allowed = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(statements::reply_names_select_runs())).bind(run).bind(user).bind(rights.contains("AGENT_MANAGE_ALL"))
         .bind(None::<i32>).bind(rights.contains("PROCESS_ADMIN")).bind(agent)
         .fetch_optional(&mut **tx).await.map_err(super::storage)?;
     if allowed != Some(true) {

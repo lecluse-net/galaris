@@ -1,3 +1,4 @@
+use crate::app::process::persistence::capabilities as statements;
 use super::{ApiError, DbReply, PgConnection, PgPool, Reply, Request, Tx, Uuid, Value, unavailable};
 use crate::{app::process::capabilities::CapabilityError, core::crypto::Encryption};
 
@@ -54,7 +55,7 @@ pub async fn references_in(db: &mut PgConnection, codes: &[&str]) -> Result<Vec<
 
 pub async fn catalogue(db: &mut PgConnection, lock: bool) -> Result<Value, sqlx::Error> {
     // Existing definitions may name engines outside the creation picker.
-    let ids = sqlx::query_scalar("SELECT DISTINCT service_id FROM public.process_definitions")
+    let ids = sqlx::query_scalar(statements::CATALOGUE_SELECT_DEFINITIONS)
         .fetch_all(&mut *db).await?;
     let source = Catalogue::Assigned(db, ids, lock);
     let engines = LIST.emit((source, &[] as &[&str])).await.map_err(unavailable)??;

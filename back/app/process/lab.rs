@@ -1,25 +1,23 @@
 //! Human-owned live Lab campaigns use the same Process admission and current
 //! definition visibility as an interactive launch. Lab owns the transaction.
-use std::sync::LazyLock;
+use crate::app::process::persistence::lab as statements;
 
 use axum::http::{HeaderMap, StatusCode};
 use serde_json::Value;
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{internal_metrics, native_launch, run_access};
+use super::{persistence::metrics as accounting, native_launch, run_access};
 use crate::core::{authorize, http::ApiError, user::Actor};
 
 /// Scheduler hint only. The operator must still authorize each run when
 /// collecting its evidence or requesting a cancellation.
 pub const TERMINAL_RUN_IDS: &str =
-    "SELECT id FROM public.process_runs WHERE status IN ('success','error','cancelled')";
+    statements::TERMINAL_RUN_IDS;
 
 pub(super) async fn lock_definition(db: &mut PgConnection, code: &str) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "SELECT d.id FROM public.process_definitions d
-         JOIN public.share_configs c ON c.id=d.share_id
-         WHERE d.code=$1 AND d.deleted_at IS NULL FOR SHARE OF d,c",
+        statements::LOCK_DEFINITION_SELECT_DEFINITIONS,
     )
     .bind(code)
     .fetch_optional(db)
@@ -44,12 +42,7 @@ pub async fn lab_source(
     } else {
         authorize::check_any_in(&mut **tx, actor, &["PROCESS_ADMIN"]).await?
     };
-    let (id, revision, xml, writable): (i32, i32, Option<String>, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT d.id,d.revision,v.bpmn_xml,coalesce(v.can_write,false)
-         FROM public.process_definitions d LEFT JOIN ({}) v ON v.id=d.id
-         WHERE d.code=$1 AND d.deleted_at IS NULL AND d.bpmn_xml IS NOT NULL",
-        super::definition_read_sql()
-    )))
+    let (id, revision, xml, writable): (i32, i32, Option<String>, bool) = sqlx::query_as(sqlx::AssertSqlSafe(statements::lab_source_select_definitions(&super::definition_read_sql())))
     .bind(code)
     .bind(actor.user.id)
     .bind(global)
@@ -81,10 +74,7 @@ pub async fn agent_can_read_native(
     agent: i32,
     id: i32,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT EXISTS(SELECT FROM ({}) v WHERE v.id=$1 AND v.bpmn_xml IS NOT NULL)",
-        super::definition_read_sql()
-    )))
+    sqlx::query_scalar(sqlx::AssertSqlSafe(statements::agent_can_read_native_select(&super::definition_read_sql())))
     .bind(id)
     .bind(None::<i32>)
     .bind(false)
@@ -103,11 +93,7 @@ pub async fn lock_visible_revision(
     id: i32,
     revision: i32,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT EXISTS(SELECT FROM public.process_definitions d JOIN ({}) v ON v.id=d.id
-         WHERE d.id=$1 AND d.revision=$6 AND v.bpmn_xml IS NOT NULL FOR SHARE OF d)",
-        super::definition_read_sql()
-    )))
+    sqlx::query_scalar(sqlx::AssertSqlSafe(statements::lock_visible_revision_select_definitions(&super::definition_read_sql())))
     .bind(id)
     .bind(user)
     .bind(global)
@@ -125,8 +111,7 @@ pub async fn lock_native_source(
     code: &str,
 ) -> Result<Option<(i32, i32, String)>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT id,revision,bpmn_xml FROM public.process_definitions
-         WHERE code=$1 AND deleted_at IS NULL AND bpmn_xml IS NOT NULL AND NOT archived FOR SHARE",
+        statements::LOCK_NATIVE_SOURCE_SELECT_DEFINITIONS,
     )
     .bind(code)
     .fetch_optional(db)
@@ -181,7 +166,6 @@ pub async fn launch_lab_case(
         archived,
         None,
         None,
-        None,
         files,
         None,
     )
@@ -189,23 +173,6 @@ pub async fn launch_lab_case(
     Ok(receipt.id)
 }
 
-// Evaluate run visibility, the snapshot and accounting in one statement. The
-// scheduler only consumes the status until the run actually reaches a terminal
-// state, so avoid traversing its descendants on each poll.
-static EVIDENCE: LazyLock<String> = LazyLock::new(|| {
-    run_access::visible_run_projection(
-        "CASE WHEN r.status IN ('success','error','cancelled') THEN jsonb_build_object(
-            'id',r.id,'status',r.status,'output',r.output,'error',r.error_message,
-            'definition_revision',r.launch_snapshot#>'{definition,revision}',
-            'data',r.data,'data_uri','galaris://processes/runs/'||r.id::text||'/data',
-            'duration_seconds',extract(epoch FROM r.finished_at-r.started_at),
-            'metrics',(/* accounting */))
-         ELSE jsonb_build_object('id',r.id,'status',r.status) END",
-        "",
-        "r.id=$1 AND r.engine_code='galaris' AND r.launcher_agent_id=$6",
-    )
-    .replace("/* accounting */", &internal_metrics::accounting_query().replace("$6", "ARRAY[]::integer[]"))
-});
 
 pub async fn lab_run_evidence(
     tx: &mut Transaction<'_, Postgres>,
@@ -214,7 +181,7 @@ pub async fn lab_run_evidence(
     run: Uuid,
 ) -> Result<Value, ApiError> {
     let (global, admin) = run_access::lock_management(tx, actor.user.id, actor.role_id).await?;
-    sqlx::query_scalar(EVIDENCE.as_str())
+    let mut evidence: Value = sqlx::query_scalar(statements::EVIDENCE.as_str())
         .bind(run)
         .bind(actor.user.id)
         .bind(global)
@@ -223,7 +190,13 @@ pub async fn lab_run_evidence(
         .bind(agent)
         .fetch_optional(&mut **tx)
         .await?
-        .ok_or_else(|| ApiError::new(StatusCode::FORBIDDEN, "Run access denied"))
+        .ok_or_else(|| ApiError::new(StatusCode::FORBIDDEN, "Run access denied"))?;
+    if matches!(evidence["status"].as_str(), Some("success" | "error" | "cancelled")) {
+        evidence["metrics"] = accounting::run_metrics(
+            tx, run, actor.user.id, global, None, admin, Some(&[]),
+        ).await?;
+    }
+    Ok(evidence)
 }
 
 #[cfg(test)]

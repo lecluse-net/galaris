@@ -1,5 +1,6 @@
 //! HTTP-owned fixed-assignee user tasks and human gateways. The wait is
 //! durable even if Chat is unavailable, and a response wakes only its token.
+use crate::app::process::persistence::human_requests as statements;
 use super::{
     execution_plan::{HumanDecision, Plan},
     native_launch,
@@ -23,16 +24,7 @@ pub(super) async fn arm(
 ) -> Result<(), sqlx::Error> {
     let id = Uuid::new_v4();
     sqlx::query(
-        r#"WITH admitted AS (
-             INSERT INTO public.process_node_attempts(id,node_run_id,number,status,prompt,input)
-             VALUES($1,$2,1,'human_waiting',$3,$4) RETURNING node_run_id
-           ), waiting AS (
-             UPDATE public.process_node_runs n SET status='waiting',started_at=clock_timestamp(),
-                 context=n.context||$5 FROM admitted WHERE n.id=admitted.node_run_id RETURNING n.run_id
-           )
-           UPDATE public.process_runs r SET engine_metadata=jsonb_set(r.engine_metadata,
-              '{native,wait_refresh_at}','"infinity"'::jsonb),updated_at=clock_timestamp()
-           FROM waiting WHERE r.id=$6 AND r.id=waiting.run_id"#,
+        statements::ARM_INSERT_NODE_ATTEMPTS,
     )
     .bind(id)
     .bind(node)
@@ -47,8 +39,7 @@ pub(super) async fn arm(
 }
 
 pub(super) async fn wake(tx: &mut Tx<'_>, run: Uuid) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE public.process_runs SET engine_metadata=engine_metadata#-'{native,wait_refresh_at}',
-          updated_at=clock_timestamp() WHERE id=$1 AND status='running'")
+    sqlx::query(statements::WAKE_UPDATE_RUNS)
         .bind(run).execute(&mut **tx).await?;
     realtime::updated(tx, run, Status::Running).await
 }
@@ -61,25 +52,7 @@ pub(super) async fn current(
     binary: bool,
 ) -> Result<bool, sqlx::Error> {
     let Some((run,snapshot,key,data,room)) = sqlx::query_as::<_,(Uuid,Value,String,Value,Option<String>)>(
-        "SELECT r.id,r.launch_snapshot,n.node_key,r.data || coalesce(r.engine_metadata->'native'->'iteration_inputs',jsonb_build_object()) AS data,n.context#>>'{human_request_delivery,room_id}'
-         FROM public.process_node_attempts a JOIN public.process_node_runs n ON n.id=a.node_run_id
-         JOIN public.process_runs r ON r.id=n.run_id
-         WHERE a.id=$1 AND a.status='human_waiting' AND n.status='waiting' AND n.context->'native_human'=to_jsonb(a.id)
-          AND n.context->'human_user_id'=to_jsonb($3::integer) AND r.launcher_agent_id=$2
-          AND r.engine_code='galaris' AND r.deleted_at IS NULL AND r.status='running'
-          AND r.engine_metadata#>>'{native,wait_refresh_at}'='infinity'
-          AND r.engine_metadata#>>'{native,execution_profile}'=$4
-          AND (r.launch_snapshot->>'http_dispatch_runtime'='rust'
-               OR ((r.launch_snapshot->>'event_dispatch_runtime'='rust' OR r.launch_snapshot->>'calendar_dispatch_runtime'='rust')
-                      AND r.launch_snapshot->'native_scheduled_requester'=to_jsonb(r.requester_user_id)
-                      AND r.launch_snapshot->'native_work_requester'=to_jsonb(r.requester_user_id))
-               OR (r.launch_snapshot->>'mcp_dispatch_runtime'='rust' AND r.launch_snapshot ? 'mcp_request'
-                      AND r.launch_snapshot->'native_mcp_requester'=to_jsonb(r.requester_user_id)
-                      AND r.launch_snapshot->'native_work_requester'=to_jsonb(r.requester_user_id))
-               OR (r.launch_snapshot->>'mcp_dispatch_runtime'='rust' AND r.launch_snapshot ? 'native_dossier'
-                   AND r.launch_snapshot->'native_participant'=to_jsonb(r.requester_user_id)))
-          AND coalesce(r.engine_metadata#>>'{native,cancel_requested}','false')='false'
-          FOR UPDATE OF r,n,a")
+        statements::CURRENT_SELECT_NODE_ATTEMPTS)
         .bind(id).bind(agent).bind(user).bind(PROFILE).fetch_optional(&mut **tx).await? else{return Ok(false)};
     if !super::capabilities::answers::PENDING.emit((&mut *tx, id, agent, user, binary, run, room))
         .await.map_err(super::capabilities::unavailable)?? { return Ok(false); }
@@ -101,9 +74,7 @@ pub async fn answer_decision(
         return Ok(false);
     }
     let run: Uuid = sqlx::query_scalar(
-        "UPDATE public.process_node_attempts a SET status='completed',
-        receipt=$2,finished_at=clock_timestamp() FROM public.process_node_runs n
-        WHERE a.id=$1 AND a.node_run_id=n.id AND a.status='human_waiting' RETURNING n.run_id",
+        statements::ANSWER_DECISION_UPDATE_NODE_ATTEMPTS,
     )
     .bind(interaction)
     .bind(json!({"decision":{"type":"bool","value":decision}}))
@@ -118,11 +89,7 @@ pub(super) async fn receipt(
     node: Uuid,
     spec: &HumanDecision<'_>,
 ) -> Result<Option<Value>, sqlx::Error> {
-    let row: Option<(Uuid, Uuid, Value)> = sqlx::query_as("SELECT a.id,n.run_id,a.receipt
-        FROM public.process_node_runs n JOIN public.process_node_attempts a ON a.node_run_id=n.id
-        WHERE n.id=$1 AND n.status='waiting' AND n.context->'native_human'=to_jsonb(a.id)
-          AND a.status='completed' AND a.finished_at IS NOT NULL AND a.receipt IS NOT NULL
-          FOR SHARE OF a")
+    let row: Option<(Uuid, Uuid, Value)> = sqlx::query_as(statements::RECEIPT_SELECT_NODE_RUNS)
         .bind(node).fetch_optional(&mut *db).await?;
     let Some((id, run, result)) = row else { return Ok(None); };
     let resolution = super::capabilities::answers::RESOLUTION.emit((db, id, spec.assigned_user_id, spec.binary, run))
@@ -194,8 +161,7 @@ pub(super) async fn batch(
         // on every pass and starve other cancellations. Keep the retry
         // durable so another owner also respects the same deadline.
         if !deferred.is_empty() {
-            sqlx::query("UPDATE public.process_node_runs SET context=context||jsonb_build_object(
-                'human_request_retry_at',clock_timestamp()+interval '1 minute') WHERE id=ANY($1)")
+            sqlx::query(statements::BATCH_UPDATE_NODE_RUNS)
                 .bind(&deferred).execute(&mut *tx).await?;
         }
         tx.commit().await?;

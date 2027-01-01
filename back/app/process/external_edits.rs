@@ -1,5 +1,5 @@
 //! Administrative links to a remote workflow. Edits never contact the engine.
-//! Native definitions can only be archived through this legacy HTTP surface.
+use crate::app::process::persistence::external_edits as statements;
 use axum::{
     Json, Router,
     extract::{
@@ -10,7 +10,7 @@ use axum::{
     routing::{post, put},
 };
 use serde::Deserialize;
-use sqlx::{FromRow, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::external_definitions::{Definition, FIELDS, Link, missing_agent};
@@ -180,21 +180,9 @@ fn write_error(error: sqlx::Error, headers: &HeaderMap) -> ApiError {
     }
 }
 
-#[derive(FromRow)]
-struct Current {
-    #[sqlx(flatten)]
-    definition: Definition,
-    native: bool,
-}
-
 impl Edit<'_> {
-    async fn current(&mut self, id: i32) -> Result<Current, ApiError> {
-        let record: Current = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT {FIELDS},d.code IS NOT NULL AS native
-             FROM public.process_definitions d
-             WHERE d.id=$1 AND d.deleted_at IS NULL
-               AND (d.code IS NULL OR d.bpmn_xml IS NOT NULL) FOR UPDATE"
-        )))
+    async fn current(&mut self, id: i32) -> Result<Definition, ApiError> {
+        let record: Definition = sqlx::query_as(sqlx::AssertSqlSafe(statements::current_select_definitions(&FIELDS)))
         .bind(id)
         .fetch_optional(&mut *self.tx)
         .await?
@@ -204,10 +192,7 @@ impl Edit<'_> {
                 localized(self.headers, ["Process not found", "Processus introuvable", "未找到流程"]),
             )
         })?;
-        // PROCESS_ADMIN also manages native orphan definitions.
-        if !record.native {
-            self.agent_scope(record.definition.link.agent_id, false).await?;
-        }
+        self.agent_scope(record.link.agent_id, false).await?;
         Ok(record)
     }
 }
@@ -230,15 +215,7 @@ impl Edit<'_> {
     async fn insert(&mut self, link: Link) -> Result<Definition, ApiError> {
         self.agent_scope(link.agent_id, true).await?;
         service(&mut self.tx, link.service_id, self.headers, true).await?;
-        sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "WITH config AS (
-                INSERT INTO public.share_configs(id,resource_kind,created_by,updated_by)
-                VALUES($1,'process',$2,$2) RETURNING id
-             )
-             INSERT INTO public.process_definitions AS d
-               (share_id,share_kind,created_by,updated_by,agent_id,service_id,engine_process_id,label,description)
-             SELECT id,'process',$2,$2,$3,$4,$5,$6,$7 FROM config RETURNING {FIELDS}"
-        )))
+        sqlx::query_as(sqlx::AssertSqlSafe(statements::insert_insert_share_configs(&FIELDS)))
         .bind(Uuid::new_v4())
         .bind(self.user)
         .bind(link.agent_id)
@@ -271,12 +248,7 @@ async fn update(
 impl Edit<'_> {
     async fn update(&mut self, id: i32, changes: Changes) -> Result<(Definition, bool), ApiError> {
         let record = self.current(id).await?;
-        if record.native {
-            return Err(invalid(
-                "Internal definitions are edited through their Process contract",
-            ));
-        }
-        let mut link = record.definition.link.clone();
+        let mut link = record.link.clone();
         if let Some(agent) = changes.agent_id {
             if agent.is_some_and(|id| id <= 0) {
                 return Err(invalid("Invalid agent_id"));
@@ -302,13 +274,10 @@ impl Edit<'_> {
             link.description = value;
         }
         validate(&link)?;
-        if link == record.definition.link {
-            return Ok((record.definition, false));
+        if link == record.link {
+            return Ok((record, false));
         }
-        let result = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "UPDATE public.process_definitions d SET agent_id=$2,service_id=$3,engine_process_id=$4,
-             label=$5,description=$6,updated_by=$7,updated_at=now() WHERE id=$1 RETURNING {FIELDS}"
-        )))
+        let result = sqlx::query_as(sqlx::AssertSqlSafe(statements::update_update_definitions(&FIELDS)))
         .bind(id)
         .bind(link.agent_id)
         .bind(link.service_id)
@@ -323,19 +292,12 @@ impl Edit<'_> {
     }
 
     async fn remove(&mut self, id: i32) -> Result<(), ApiError> {
-        let record = self.current(id).await?;
-        if record.native {
-            super::definition_store::set_archived(&mut self.tx, id, true, self.user).await?;
-        } else {
-            sqlx::query(
-                "UPDATE public.process_definitions
-                 SET deleted_by=$2,deleted_at=now(),updated_at=coalesce(updated_at,now()) WHERE id=$1",
-            )
+        self.current(id).await?;
+        sqlx::query(statements::REMOVE_UPDATE_DEFINITIONS)
             .bind(id)
             .bind(self.user)
             .execute(&mut *self.tx)
             .await?;
-        }
         Ok(())
     }
 }
@@ -468,7 +430,7 @@ pub(super) async fn verify(
             .await
             .unwrap()
             .status(),
-        StatusCode::UNPROCESSABLE_ENTITY
+        StatusCode::NOT_FOUND
     );
     assert_eq!(
         client
@@ -478,8 +440,8 @@ pub(super) async fn verify(
             .await
             .unwrap()
             .status(),
-        StatusCode::NO_CONTENT
+        StatusCode::NOT_FOUND
     );
-    assert!(sqlx::query_scalar::<_,bool>("SELECT archived AND deleted_at IS NULL AND label='Synthetic native' AND bpmn_xml='<fixture/>' FROM public.process_definitions WHERE id=$1")
+    assert!(sqlx::query_scalar::<_,bool>("SELECT NOT archived AND deleted_at IS NULL AND label='Synthetic native' AND bpmn_xml='<fixture/>' FROM public.process_definitions WHERE id=$1")
         .bind(native).fetch_one(pool).await.unwrap());
 }

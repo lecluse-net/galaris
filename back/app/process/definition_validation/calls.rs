@@ -1,5 +1,6 @@
 //! Reuse the picker permissions and the same output check as the impact
 //! review. Each target is resolved once per request, never across revisions.
+use crate::app::process::persistence::definition_validation as statements;
 use super::*;
 use crate::app::process::{
     definition_archive::impact, definition_detail, definition_store::Current,
@@ -88,12 +89,7 @@ impl Caller<'_> {
                 Current::call_target(db, target, actor, *scope, saving).await
             }
             Self::Agent(agent, scope) => {
-                use crate::app::process::run_access::{
-                    LOCKED_NATIVE_ACL, PRINCIPALS, SHARE_CONFIG,
-                };
-                let query=format!("{PRINCIPALS} SELECT d.bpmn_xml FROM public.process_definitions d {SHARE_CONFIG}
-                    WHERE d.code=$1 AND d.bpmn_xml IS NOT NULL AND d.deleted_at IS NULL AND NOT d.archived
-                    AND ($6::integer[] IS NULL OR d.agent_id=ANY($6) OR {LOCKED_NATIVE_ACL}) FOR SHARE OF d");
+                let query=statements::target_select_definitions();
                 Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
                     .bind(target)
                     .bind(None::<i32>)

@@ -1,3 +1,4 @@
+use crate::app::process::persistence::run_router as statements;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::capabilities::{ProcessCall, CALLS, unavailable};
@@ -124,7 +125,7 @@ pub(super) const RUN_FIELDS: &str = "r.id, r.process_id,
            r.started_at, r.finished_at, r.created_at, r.updated_at,
            (r.status IN ('success', 'error', 'cancelled')
             OR COALESCE(r.engine_metadata->>'last_refresh_error', '') = '') AS fresh";
-pub(super) const LAUNCHER: &str = "LEFT JOIN public.agents launcher ON launcher.id = r.launcher_agent_id AND launcher.deleted_at IS NULL";
+pub(super) const LAUNCHER: &str = statements::LAUNCHER;
 
 async fn read_detail(
     db: &mut PgConnection,
@@ -218,10 +219,7 @@ async fn histories(
     external: &[Uuid],
 ) -> Result<(Vec<Event>, Vec<ProcessCall>), sqlx::Error> {
     let events = sqlx::query_as::<_, Event>(
-        "SELECT id,run_id,event_id,source,event_type,payload,created_at
-         FROM public.process_run_events
-         WHERE run_id=ANY($1) AND (run_id=ANY($2) OR event_type <> 'run.inputs.provenance')
-         ORDER BY run_id,created_at,id",
+        statements::HISTORIES_SELECT_RUN_EVENTS,
     )
     .bind(ids)
     .bind(external)

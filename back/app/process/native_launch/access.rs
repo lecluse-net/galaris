@@ -1,8 +1,9 @@
+use crate::app::process::persistence::native_launch as statements;
 use super::*;
 use crate::app::process::{
     definition_owner::manages_agent,
     definition_store, mcp,
-    run_access::{Grants, NATIVE_ACL, NATIVE_WRITE_ACL, PRINCIPALS, SHARE_CONFIG},
+    run_access::{Grants, NATIVE_ACL, NATIVE_WRITE_ACL},
 };
 use sqlx::{Acquire, PgConnection};
 
@@ -29,8 +30,7 @@ pub(in crate::app::process) async fn authorize_launch(
         return Err(denied());
     }
     let archived: bool = sqlx::query_scalar(
-        "SELECT archived FROM public.process_definitions
-         WHERE code=$1 AND deleted_at IS NULL AND bpmn_xml IS NOT NULL FOR SHARE",
+        statements::AUTHORIZE_LAUNCH_SELECT_DEFINITIONS,
     )
     .bind(code)
     .fetch_optional(&mut **tx)
@@ -41,9 +41,7 @@ pub(in crate::app::process) async fn authorize_launch(
         .id;
     let engine = crate::app::process::capabilities::engines::lock_by_code(tx, "galaris").await?;
     let row:Definition=sqlx::query_as(
-        "SELECT d.engine_process_id AS workflow,d.label,d.bpmn_xml AS xml,d.revision,'galaris'::text AS engine
-         FROM public.process_definitions d
-         WHERE d.id=$1 AND d.service_id=$2")
+        statements::AUTHORIZE_LAUNCH_SELECT_DEFINITIONS_2)
         .bind(id).bind(engine).fetch_optional(&mut **tx).await?.ok_or_else(denied)?;
     Ok((id, row, archived))
 }
@@ -115,12 +113,7 @@ pub(in crate::app::process) async fn still_allowed(
     let mut tx = db.begin().await?;
     let engine = crate::app::process::capabilities::engines::lock_by_code(&mut tx, "galaris").await?;
     let Some((id,agent,user))=sqlx::query_as::<_,(i32,i32,i32)>(
-        "SELECT d.id,r.launcher_agent_id,r.requester_user_id
-         FROM public.process_runs r JOIN public.process_definitions d ON d.id=r.process_id
-
-         WHERE d.service_id=$2 AND r.id=$1 AND r.requester_user_id IS NOT NULL AND d.deleted_at IS NULL AND NOT d.archived
-           AND d.code IS NOT NULL AND d.bpmn_xml IS NOT NULL
-           AND d.engine_process_id=r.launch_snapshot->>'workflow_id' FOR SHARE OF d")
+        statements::STILL_ALLOWED_SELECT_RUNS)
         .bind(run).bind(engine).fetch_optional(&mut *tx).await? else{return Ok(false)};
     let Ok(role) = serde_json::from_value::<Option<i32>>(snapshot["http_role_id"].clone()) else {
         return Ok(false);
@@ -155,10 +148,7 @@ pub(in crate::app::process) async fn still_allowed(
     } else {
         NATIVE_ACL
     };
-    let visible = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-        "{PRINCIPALS} SELECT coalesce({acl},false)
-         FROM public.process_definitions d {SHARE_CONFIG} WHERE d.id=$1"
-    )))
+    let visible = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(statements::still_allowed_select_definitions(&acl)))
     .bind(id)
     .bind(user)
     .bind(global)

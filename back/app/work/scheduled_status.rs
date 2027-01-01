@@ -8,6 +8,19 @@ use uuid::Uuid;
 
 /// Resolve a notice and the current assignment under Work's own locks.
 pub(crate) fn subscribe_process_links() {
+    crate::app::process::capabilities::PROTECTED_WORK.subscribe(|(db, ids)| Box::pin(async move {
+        // Trace only the connected components of candidate work items.
+        sqlx::query_scalar("WITH RECURSIVE related(root,id,parent_id,source_work_id,status) AS (
+            SELECT id,id,parent_id,source_work_id,status FROM public.work
+            WHERE id=ANY($1) AND deleted_at IS NULL
+            UNION
+            SELECT p.root,w.id,w.parent_id,w.source_work_id,w.status
+            FROM public.work w JOIN related p ON w.id IN (p.parent_id,p.source_work_id)
+                OR w.parent_id=p.id OR w.source_work_id=p.id
+            WHERE w.deleted_at IS NULL
+        ) SELECT DISTINCT root FROM related WHERE status NOT IN ('SUCCESS','ERROR')")
+            .bind(ids).fetch_all(db).await
+    })).expect("unique Work retention responder");
     use crate::app::process::capabilities::work::{
         ACTIVITY_RUNS, ROOM_LINKS, RoomLinks, ASSIGNMENT, RESPONDENT, REMINDER,
     };

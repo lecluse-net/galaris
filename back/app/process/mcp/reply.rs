@@ -1,5 +1,6 @@
 //! A free-form reply is committed atomically with the Messenger receipt.
 //! Button decisions and nested workflows have distinct owners.
+use crate::app::process::persistence::mcp as statements;
 use super::*;
 use crate::app::process::capabilities::answers::Participant;
 use sqlx::Row;
@@ -203,28 +204,18 @@ pub async fn evaluate(
     // the run and needs the same Chat room for the next activity.
     let state_query = |query: &'static str| {
         if request.status == "PENDING" {
-            std::borrow::Cow::Owned(format!("{query} FOR UPDATE"))
+            std::borrow::Cow::Owned(statements::evaluate(&query))
         } else {
             std::borrow::Cow::Borrowed(query)
         }
     };
-    let (graph,previous,launcher):(Value,Value,i32)=sqlx::query_as(sqlx::AssertSqlSafe(state_query("SELECT launch_snapshot#>'{definition,graph}',
- CASE WHEN $3 THEN data ELSE '{}'::jsonb END, launcher_agent_id FROM public.process_runs
- WHERE id=$1 AND engine_code='galaris' AND deleted_at IS NULL AND launch_snapshot#>'{definition,graph}' IS NOT NULL
- AND ($2 OR (status IN ('waiting','running','queued') AND coalesce(engine_metadata#>>'{native,cancel_requested}','false')='false'))")))
+    let (graph,previous,launcher):(Value,Value,i32)=sqlx::query_as(sqlx::AssertSqlSafe(state_query(statements::EVALUATE)))
  .bind(run).bind(request.status=="RESOLVED").bind(meta["partial"]==true)
  .fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
     if !meta["question_id"].is_null() {
         let qid = parse("question_id")?;
         let (work,node,key,current,node_status,attempt_status):(Uuid,Uuid,String,Value,String,String)=sqlx::query_as(
-        sqlx::AssertSqlSafe(state_query("SELECT a.work_id,n.id,n.node_key,
-        CASE WHEN n.context#>'{activity_question,id}'=to_jsonb($4::uuid) THEN n.context->'activity_question'
-             ELSE (SELECT answer FROM jsonb_array_elements(n.context->'activity_questions') answer
-                   WHERE answer->'id'=to_jsonb($4::uuid) AND answer->>'status'='answered') END,n.status,a.status FROM public.process_node_attempts a
-        JOIN public.process_node_runs n ON n.id=a.node_run_id
-        WHERE a.id=$1 AND n.run_id=$2 AND n.context->'human_user_id'=to_jsonb($3::integer)
-        AND a.work_id IS NOT NULL AND n.context->'native_work'=to_jsonb(a.work_id)
-        AND ($5 OR n.context#>'{activity_question,id}'=to_jsonb($4::uuid))")))
+        sqlx::AssertSqlSafe(state_query(statements::EVALUATE_2)))
         .bind(id).bind(run).bind(participant.user).bind(qid).bind(request.status=="RESOLVED").fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
         let pending = (request.status != "RESOLVED").then_some(qid);
         let agent = crate::app::process::capabilities::work::RESPONDENT
@@ -251,7 +242,7 @@ pub async fn evaluate(
                 &mut *tx, work, agent, qid, current["question"].as_str().ok_or(DENIED)?, &data,
             )).await.map_err(|_| CapabilityError::Storage)??;
             participant.resolve(tx, &request, &data).await?;
-            sqlx::query("UPDATE public.process_node_runs SET context=jsonb_set(context,'{activity_question}',(context->'activity_question')||jsonb_build_object('response',$2::jsonb,'status','answered','answered_at',clock_timestamp())) WHERE id=$1")
+            sqlx::query(statements::EVALUATE_3)
         .bind(node).bind(&data).execute(&mut **tx).await.map_err(storage)?;
         } else if current["status"] != "answered"
             || current["response"] != data
@@ -261,9 +252,7 @@ pub async fn evaluate(
         }
         return Ok(json!({"completed":true,"reference":reference,"applied":applied}));
     }
-    let state=sqlx::query(sqlx::AssertSqlSafe(state_query("SELECT n.node_key, n.status AS node_status, a.status,a.receipt FROM public.process_node_attempts a
- JOIN public.process_node_runs n ON n.id=a.node_run_id WHERE a.id=$1 AND n.run_id=$2 AND n.context->'human_user_id'=to_jsonb($3::integer)
- AND coalesce(n.context->'body_path','[]'::jsonb)='[]' AND a.work_id IS NULL AND a.child_run_id IS NULL")))
+    let state=sqlx::query(sqlx::AssertSqlSafe(state_query(statements::EVALUATE_4)))
  .bind(id).bind(run).bind(participant.user).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
     let data = output(&graph, state.get("node_key"), meta, args)?;
     let applied = request.status == "PENDING";
@@ -369,7 +358,7 @@ pub async fn evaluate(
             return Err(DENIED);
         }
         participant.resolve(tx, &request, &data).await?;
-        sqlx::query("UPDATE public.process_node_attempts SET status='completed',receipt=$2,finished_at=clock_timestamp() WHERE id=$1")
+        sqlx::query(statements::EVALUATE_5)
    .bind(id).bind(&data).execute(&mut **tx).await.map_err(storage)?;
         if meta["native_human"] == true {
             super::super::human_requests::wake(tx, run)

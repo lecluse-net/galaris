@@ -111,7 +111,7 @@ async fn postgres_process_http_launch_executes_frozen_plan_and_replays() {
             authorize_launch(&mut replay, &actor, &Default::default(), &code, agent)
                 .await.unwrap();
         let receipt = Box::pin(admit_in(&mut replay, &actor, agent, id, row, input.as_object().unwrap(),
-            Some("explicit"), Some("Start"), None, archived, None, None, None, &[], None)).await.unwrap();
+            Some("explicit"), Some("Start"), None, archived, None, None, &[], None)).await.unwrap();
         assert!(receipt.deduplicated);
         assert_eq!(receipt.id, run);
         let mut worker = pool.begin().await.unwrap();

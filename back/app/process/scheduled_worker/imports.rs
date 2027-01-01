@@ -1,6 +1,7 @@
 //! Copy one selected source at a time. Never hold a Process transaction
 //! during a provider transfer. A second worker may observe the same pending
 //! cursor, but only the owner of the locked current position can publish.
+use crate::app::process::persistence::scheduled_worker as statements;
 use super::{Next, Run};
 use crate::{
     app::{
@@ -138,14 +139,7 @@ pub(super) async fn import(
     };
     let mut tx = pool.begin().await?;
     let current = sqlx::query_scalar::<_, bool>(
-        "SELECT launch_snapshot=$2 AND launcher_agent_id=$3 AND process_id=$4
-                 AND coalesce(engine_metadata#>>'{native,imported}','0')=$5
-         FROM public.process_runs WHERE id=$1 AND status IN ('queued','running')
-           AND deleted_at IS NULL AND finished_at IS NULL
-           AND engine_metadata#>'{native,cancel_requested}' IS DISTINCT FROM 'true'::jsonb
-           AND (engine_metadata#>'{native,paused}' IS DISTINCT FROM 'true'::jsonb
-             OR engine_metadata#>'{native,step_pending}'='true'::jsonb)
-         FOR UPDATE",
+        statements::IMPORT_SELECT_RUNS,
     )
     .bind(run.id)
     .bind(&run.launch_snapshot)
@@ -187,14 +181,11 @@ pub(super) async fn import(
             )
             .await?;
         sqlx::query(
-            "INSERT INTO public.process_run_files(id,run_id,file_id,uri,name,description,origin_uri,position,created_by)
-             VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,$6,$7,$8)"
+            statements::IMPORT_INSERT_RUN_FILES
         ).bind(run.id).bind(file).bind(uri).bind(&transfer.name).bind(reference["description"].as_str())
             .bind(source).bind(index).bind(user).execute(&mut *tx).await?;
         sqlx::query(
-            "UPDATE public.process_runs
-            SET engine_metadata=jsonb_set(engine_metadata,'{native,imported}',to_jsonb($2::bigint)),
-                updated_at=clock_timestamp() WHERE id=$1",
+            statements::IMPORT_UPDATE_RUNS,
         )
         .bind(run.id)
         .bind(i64::from(index) + 1)

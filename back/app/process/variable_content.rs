@@ -1,5 +1,6 @@
 //! A variable name is the only resource selector accepted from the browser.
 //! Authorize the parent run, then let its launcher resolve the frozen reference.
+use crate::app::process::persistence::variable_content as statements;
 use axum::{
     Router,
     extract::{
@@ -141,8 +142,7 @@ async fn resolve(
     let graph =
         super::variable_history::read_graph(&mut tx, actor, headers, run, filters.agent_id).await?;
     let (agent, value): (i32, Option<Value>) = sqlx::query_as(
-        "SELECT launcher_agent_id,data->$2::text FROM public.process_runs
-         WHERE id=$1 AND deleted_at IS NULL",
+        statements::RESOLVE_SELECT_RUNS,
     )
     .bind(run)
     .bind(&filters.name)

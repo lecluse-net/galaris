@@ -1,5 +1,6 @@
 //! Permanent erasure requires a live, global Process delegation. Once the row
 //! is gone, a team membership can no longer be proved on receipt replay.
+use crate::app::process::persistence::mcp as statements;
 use super::*;
 use crate::app::process::run_delete;
 
@@ -13,11 +14,7 @@ pub(super) async fn snapshot(
     }
     let run = run_id(&args["run_id"])?;
     let Some((launcher,engine,digest,terminal))=sqlx::query_as::<_,(i32,String,String,bool)>(
-        "SELECT launcher_agent_id,engine_code,encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex'),
-         status IN ('success','error','cancelled') AND deleted_at IS NULL AND parent_run_id IS NULL
-           AND root_run_id IS NULL AND caller_node_attempt_id IS NULL AND await_work_id IS NULL
-           AND coalesce(engine_metadata->>'remote_may_continue','false')<>'true'
-         FROM public.process_runs r WHERE r.id=$1 FOR UPDATE").bind(run).fetch_optional(&mut **tx).await.map_err(database)? else{
+        statements::SNAPSHOT_SELECT_RUNS_2).bind(run).fetch_optional(&mut **tx).await.map_err(database)? else{
         return Ok(json!({"id":run,"eligible":false}));
     };
     if !terminal || !matches!(engine.as_str(), "galaris" | "n8n" | "fake") {

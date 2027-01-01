@@ -1,4 +1,5 @@
 //! Goal's cycle identity is the only replay key. Stage in the scheduler transaction.
+use crate::app::process::persistence::scheduled_admission as statements;
 use super::{Definition, Error, enqueue, event, visible_definition};
 use crate::app::process::{external_admission, realtime};
 use serde_json::{Map, Value, json};
@@ -13,7 +14,7 @@ pub async fn admit_goal(
     requester: Option<i32>,
 ) -> Result<(Uuid, String), Error> {
     let key = format!("goal-cycle:{cycle}");
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+    sqlx::query(statements::ADMIT_GOAL_SELECT)
         .bind(format!("galaris-process-admit:{agent}:{definition}"))
         .execute(&mut *db)
         .await?;
@@ -22,10 +23,7 @@ pub async fn admit_goal(
         .ok_or(Error::Unavailable)?;
     let engine = row.engine.clone();
     if let Some((id,bound)) = sqlx::query_as::<_,(Uuid,bool)>(
-        "SELECT id,coalesce(deleted_at IS NULL AND engine_code=$4
-           AND launch_snapshot->'goal_cycle'='true'::jsonb AND (CASE WHEN launch_snapshot ? 'goal_requester'
-          THEN (launch_snapshot->>'goal_requester')::integer ELSE requester_user_id END) IS NOT DISTINCT FROM $5,false)
-         FROM public.process_runs WHERE launcher_agent_id=$1 AND process_id=$2 AND idempotency_key=$3",
+        statements::ADMIT_GOAL_SELECT_RUNS,
     ).bind(agent).bind(definition).bind(&key).bind(&engine).bind(requester)
         .fetch_optional(&mut *db).await? {
         return bound.then_some((id,engine)).ok_or(Error::Unavailable);
@@ -56,7 +54,7 @@ pub async fn admit_goal(
             )
             .await?;
             if let Some(user) = requester {
-                sqlx::query("UPDATE public.process_runs SET requester_user_id=$2 WHERE id=$1")
+                sqlx::query(statements::ADMIT_GOAL_UPDATE_RUNS)
                     .bind(id)
                     .bind(user)
                     .execute(&mut *db)
@@ -106,9 +104,7 @@ pub(super) async fn external(
         .ok_or(Error::Unavailable)?
         .extend(origin.as_object().cloned().ok_or(Error::Unsupported)?);
     sqlx::query(
-        "INSERT INTO public.process_runs (id,process_id,launcher_agent_id,requester_user_id,
-         engine_code,correlation_id,callback_token,launch_snapshot,input,idempotency_key)
-         VALUES ($1,$2,$3,$4,'n8n',$5,$6,$7,'{}',$8)",
+        statements::EXTERNAL_INSERT_RUNS,
     )
     .bind(id)
     .bind(definition)
@@ -124,7 +120,7 @@ pub(super) async fn external(
     .bind(key)
     .execute(&mut *db)
     .await?;
-    sqlx::query("INSERT INTO public.process_start_jobs (run_id) VALUES ($1)")
+    sqlx::query(statements::EXTERNAL_INSERT_START_JOBS)
         .bind(id)
         .execute(&mut *db)
         .await?;

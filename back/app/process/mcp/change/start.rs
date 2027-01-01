@@ -1,4 +1,5 @@
 //! Local and REST launches share the engine's frozen definition and replay key.
+use crate::app::process::persistence::mcp as statements;
 use super::*;
 use crate::app::process::{
     execution_plan::Plan, native_retry, scheduled_admission,
@@ -81,11 +82,7 @@ pub(super) async fn snapshot(
     key(args)?;
     let engine = crate::app::process::capabilities::engines::lock_by_code(tx, "galaris").await.map_err(database)?;
     let (definition,version,generation):(i32,i32,i32)=sqlx::query_as(
-        "SELECT d.id,d.lock_version,a.authorization_version FROM public.process_definitions d
-         JOIN public.agents a ON a.id=$2 AND a.deleted_at IS NULL
-
-         WHERE d.service_id=$3 AND d.engine_process_id=$1 AND d.deleted_at IS NULL AND d.code IS NOT NULL AND NOT d.archived
-         FOR SHARE OF d,a")
+        statements::SNAPSHOT_SELECT_DEFINITIONS_7)
         .bind(workflow).bind(target).bind(engine).fetch_optional(&mut **tx).await.map_err(database)?.ok_or(DENIED)?;
     let mut row = scheduled_admission::visible_definition(tx, target, definition, false)
         .await
@@ -231,7 +228,7 @@ pub(super) async fn apply(
         None
     };
     let key = key(args)?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+    sqlx::query(statements::APPLY_SELECT)
             .bind(format!("galaris-process-admit:{agent}:{definition}"))
         .execute(&mut **tx)
         .await
@@ -308,7 +305,7 @@ pub(super) async fn apply(
                 _ => DENIED,
             })?;
             if let Some(user) = before["activity_owner"].as_i64() {
-                sqlx::query("UPDATE public.process_runs SET requester_user_id=$2 WHERE id=$1")
+                sqlx::query(statements::APPLY_UPDATE_RUNS_3)
                     .bind(run)
                     .bind(i32::try_from(user).map_err(|_| DENIED)?)
                     .execute(&mut **tx)

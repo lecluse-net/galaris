@@ -485,6 +485,16 @@ pub(crate) async fn profiles(db: &mut PgConnection) -> Result<Value, sqlx::Error
 }
 
 pub(crate) fn subscribe() {
+    capabilities::CONSUMPTION.subscribe(|(db, runs, include_deleted)| Box::pin(async move {
+        sqlx::query_as("SELECT process_run_id AS run_id, work_id,
+            CASE WHEN correlation_ref LIKE 'process-attempt:%' THEN correlation_ref END AS correlation_ref,
+            count(*) AS calls, count(*) FILTER (WHERE cost_estimated) AS estimated_calls,
+            sum(cost ORDER BY id)::float8 AS cost, sum(inference_cost ORDER BY id)::float8 AS inference_cost,
+            sum(duration ORDER BY id)::float8 AS duration, sum(total_tokens) AS total_tokens
+            FROM public.llm_calls WHERE process_run_id=ANY($1) AND ($2 OR deleted_at IS NULL)
+            GROUP BY 1,2,3")
+            .bind(runs).bind(include_deleted).fetch_all(db).await
+    })).expect("unique Process consumption responder");
     capabilities::WAITING_MODELS.subscribe(|(db, ids)| Box::pin(async move {
         sqlx::query_scalar("SELECT id FROM public.llm_inferences WHERE id=ANY($1) AND status IN ('queued','running')")
             .bind(ids).fetch_all(db).await

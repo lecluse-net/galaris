@@ -1,5 +1,6 @@
 //! A retry launches the latest saved local definition. Only explicit start
 //! variables from the old frozen graph are eligible as caller inputs.
+use crate::app::process::persistence::mcp as statements;
 use super::*;
 use crate::app::process::{native_retry, scheduled_admission};
 use crate::core::crypto::Encryption;
@@ -17,17 +18,7 @@ async fn resolve(
     let id = run_id(&args["run_id"])?;
     let admin = op == Change::AdminRetry;
     let (definition,launcher,workflow,status,input,frozen):(i32,i32,String,String,Value,Value)=sqlx::query_as(
-        "SELECT r.process_id,r.launcher_agent_id,d.engine_process_id,r.status,r.input,r.launch_snapshot
-          FROM public.process_runs r JOIN public.process_definitions d ON d.id=r.process_id
-          WHERE r.id=$1 AND r.deleted_at IS NULL AND r.engine_code='galaris'
-          AND (r.status IN ('error','cancelled') OR (NOT $2 AND r.status='success'))
-          AND d.deleted_at IS NULL AND NOT d.archived AND d.code IS NOT NULL
-          AND r.error_code IS DISTINCT FROM 'effect_outcome_unknown'
-          AND r.error_code IS DISTINCT FROM 'remote_python_stop_unconfirmed'
-          AND r.engine_metadata#>'{native,python,uncertain}' IS DISTINCT FROM 'true'::jsonb
-          AND NOT EXISTS (SELECT FROM process_node_runs n JOIN process_node_attempts a ON a.node_run_id=n.id
-                          WHERE n.run_id=r.id AND (n.status='unknown' OR a.status='started'))
-          FOR UPDATE OF r")
+        statements::RESOLVE_SELECT_RUNS)
         .bind(id).bind(admin).fetch_optional(&mut **tx).await.map_err(database)?.ok_or(DENIED)?;
     if (!admin && agent != launcher)
         || frozen["input"] != input

@@ -1,5 +1,6 @@
 //! Committed Process invalidations with live access to the persisted run.
 
+use crate::app::process::persistence::realtime as statements;
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -103,8 +104,7 @@ fn event<'a>(
             else {
                 return Ok(None);
             };
-            let allowed:bool=sqlx::query_scalar("SELECT NOT EXISTS(SELECT FROM public.process_runs WHERE id=$1)
-               AND EXISTS(SELECT FROM public.agents WHERE id=$2 AND deleted_at IS NULL AND (user_id=$3 OR $4))")
+            let allowed:bool=sqlx::query_scalar(statements::EVENT_SELECT_RUNS)
                .bind(id).bind(launcher_agent_id).bind(actor.user.id).bind(global).fetch_one(&mut *tx).await?;
             tx.commit().await?;
             return Ok(allowed.then(|| json!({"id":id,"launcher_agent_id":launcher_agent_id})));

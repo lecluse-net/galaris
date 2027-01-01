@@ -1,5 +1,6 @@
 //! Validate the entire durable file list before contacting n8n. Only the
 //! download capability and public file metadata cross the webhook boundary.
+use crate::app::process::persistence::external_dispatch as statements;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::Value;
@@ -129,10 +130,7 @@ pub(super) async fn describe(
                     },
                     _ = beat.tick() => {
                         let stamp = sqlx::query_scalar(
-                            "UPDATE public.process_start_jobs j SET locked_at=clock_timestamp()
-                             FROM public.process_runs r WHERE r.id=j.run_id AND j.id=$1 AND j.run_id=$2
-                               AND j.status='pending' AND j.attempts=$3 AND j.locked_at=$4
-                               AND r.status='queued' AND r.deleted_at IS NULL RETURNING j.locked_at"
+                            statements::DESCRIBE_UPDATE_START_JOBS
                         ).bind(job.id).bind(job.run_id).bind(attempt).bind(job.locked_at)
                             .fetch_optional(&state.pool).await?;
                         if stamp.is_none() { return Ok(false); }
