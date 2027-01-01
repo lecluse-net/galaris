@@ -13,7 +13,7 @@ impl PendingBatch {
         shutdown: &CancellationToken,
     ) -> Result<Box<Chain>, InferenceError> {
         if self.human_reply {
-            return Box::pin(self.await_answer(store,pool,key,parent,request,shutdown)).await;
+            return Box::pin(self.await_answer(pool,key,parent,request)).await;
         }
         let pending: Vec<_> = self
             .batch

@@ -1,4 +1,34 @@
 use super::*;
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
+async fn postgres_work_ask_question_reopens_claude_after_worker_restart() {
+    Box::pin(explicit_journey(Journey::ClaudeQuestion)).await;
+}
+
+pub(super) async fn claude(Json(request): Json<Value>) -> axum::response::Response {
+    use crate::app::inference::embedded_anthropic::fixture;
+    let document = request["messages"]
+        .to_string()
+        .contains("Ask for a document");
+    let last = request["messages"].as_array().unwrap().last().unwrap();
+    if let Some(result) = last["content"]
+        .as_array()
+        .and_then(|blocks| blocks.iter().find(|b| b["type"] == "tool_result"))
+    {
+        assert!(
+            result
+                .to_string()
+                .contains(if document { "chat://" } else { "blue" })
+        );
+        return fixture::answer(STANDARD, 2, ANSWER_BODY);
+    }
+    let args = if document {
+        json!({"question":"Please attach the document","type":"attachment"})
+    } else {
+        json!({"question":"Which color?","type":"choice","options":["blue","red"]})
+    };
+    fixture::propose(STANDARD, 1, "mcp__galaris__ask_question", args)
+}
 
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL and local HTTP"]

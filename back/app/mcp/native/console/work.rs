@@ -143,8 +143,7 @@ impl Grant {
                 d.policy == EffectPolicy::Read
             });
         }
-        // Only the owning Goal or Process can admit a human question. Its
-        // receipt must go through the worker's durable input handoff.
+        // Human questions use the worker's durable input handoff.
         entries.retain(|entry| match entry.name.as_str() {
             "chat_screenshot" => false,
             crate::app::messenger::questions::TOOL | "goal_ask_referrer" | "process_activity_question" => !entry.binding.ask,
@@ -428,15 +427,38 @@ impl WorkTools {
         let mut tx = pool.begin().await.map_err(|_| STORAGE)?;
         let predecessor = checkpoint::resume_markers(&mut tx, claim.work_id, claim.attempt_id)
             .await?.and_then(|(_, from)| from);
+        let question=crate::app::work::questions::sdk(&mut tx,claim.attempt_id,lease).await.map_err(|_|STORAGE)?;
+        let restoring=question.is_some() || predecessor.is_some();
         let (grant, entries) = match Grant::resolve_in(Some(pool), &mut tx, &context, key).await {
             Ok((_, entries)) if entries.is_empty() => {
-                return if predecessor.is_some() { Err(DENIED) } else { Ok(None) };
+                return if restoring { Err(DENIED) } else { Ok(None) };
             }
             Ok(pair) => pair,
-            Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) if predecessor.is_none() => return Ok(None),
+            Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) if !restoring => return Ok(None),
             Err(error) => return Err(error),
         };
-        let restored = if let Some(previous) = predecessor {
+        let restored = if let Some((id,sealed))=question {
+            // The old SDK process has exited. Rebuild only the attested exchanges
+            // and finish the reserved effect before the new gateway can run.
+            execution::check_in_flight_in(&mut tx,parent.lease.inference_id,&request,&parent.authority).await?;
+            let (call,binding):(EffectCall,Binding)=serde_json::from_str(&key.decrypt(&sealed).map_err(|_|DENIED)?)
+                .map_err(|_|DENIED)?;
+            if call.operation_id!=id || call.tool_name!=crate::app::messenger::questions::TOOL {
+                return Err(DENIED);
+            }
+            let mut receipts=Box::pin(verified(&mut tx,&context,key)).await?;
+            let content=crate::app::work::questions::take(&mut tx,claim.attempt_id,id).await
+                .map_err(|_|STORAGE)?.ok_or(DENIED)?;
+            Box::pin(crate::app::mcp::native::verify(&mut tx,&context,&binding,&call)).await?;
+            tool_effects::finish(&mut tx,claim,&call,&binding,&content).await?;
+            let receipt=ToolReceipt {call,binding,content,rejected:false,approval:None,
+                catalogue_change:None,observed_references:None,memory_query:None,attachment:None};
+            Box::pin(receipt.verify(&mut tx,&context,key)).await?;
+            complete(&mut tx,&receipt.call,false).await?;
+            receipts.push(receipt);
+            checkpoint::save_tools(&mut tx,claim,lease,&receipts,key, |_| Ok(None)).await?;
+            Some(receipts.len())
+        } else if let Some(previous) = predecessor {
             let proof = checkpoint::recovery_proof(&mut tx, claim, lease, previous, claim.run_id, true)
                 .await?.ok_or(DENIED)?;
             let receipts = checkpoint::open_tools(

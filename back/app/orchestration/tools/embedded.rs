@@ -91,6 +91,15 @@ pub(crate) async fn execute(
             shutdown.cancel();
             return Err(InferenceError::Cancelled);
         }
+        Progress::Question(id) => {
+            store.park_question_in(&mut tx, &parent.lease, id).await.map_err(|_| STORAGE)?;
+            if !crate::app::work::questions::park(&mut tx, inference, id).await.map_err(|_| STORAGE)? {
+                return Err(DENIED);
+            }
+            tx.commit().await.map_err(|_| STORAGE)?;
+            shutdown.cancel();
+            return Err(InferenceError::Cancelled);
+        }
         Progress::Waiting(_) => return Err(DENIED),
         _ => (),
     }

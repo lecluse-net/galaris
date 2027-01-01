@@ -55,18 +55,38 @@ pub(crate) async fn answer(
     Ok(work.is_some())
 }
 
-pub(crate) async fn ready(
-    pool: &sqlx::PgPool,
+pub(crate) async fn seal_sdk(
+    tx: &mut Transaction<'_, Postgres>,
     attempt: Uuid,
     id: Uuid,
-) -> Result<Option<bool>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT data ? 'question_answer' FROM work_attempts
-        WHERE id=$1 AND data->'pending_question'=to_jsonb($2::uuid) AND status='CLAIMED'",
+    sealed: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query_scalar::<_, Uuid>(
+        "UPDATE work_attempts SET data=data||jsonb_build_object('sdk_question',$3::text)
+        WHERE id=$1 AND data->'pending_question'=to_jsonb($2::uuid) AND status='CLAIMED'
+        AND NOT data ? 'sdk_question' RETURNING id",
     )
     .bind(attempt)
     .bind(id)
-    .fetch_optional(pool)
+    .bind(sealed)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn sdk(
+    tx: &mut Transaction<'_, Postgres>,
+    attempt: Uuid,
+    lease: Uuid,
+) -> Result<Option<(Uuid, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT (data->>'pending_question')::uuid,data->>'sdk_question'
+        FROM work_attempts WHERE id=$1 AND lease_token=$2 AND status='CLAIMED'
+        AND data ? 'sdk_question' FOR UPDATE",
+    )
+    .bind(attempt)
+    .bind(lease)
+    .fetch_optional(&mut **tx)
     .await
 }
 
@@ -86,7 +106,7 @@ pub(crate) async fn take(
     .await?;
     if answer.is_some() {
         sqlx::query(
-            "UPDATE work_attempts SET data=data-'question_answer'-'pending_question' WHERE id=$1",
+            "UPDATE work_attempts SET data=data-'question_answer'-'pending_question'-'sdk_question' WHERE id=$1",
         )
         .bind(attempt)
         .execute(&mut **tx)

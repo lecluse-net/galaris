@@ -958,7 +958,12 @@ impl Turn {
                     let pending = Box::new(PendingBatch { turn, chain, batch, human_reply:true });
                     if matches!(&self.context, Context::Work {claim,..}
                         if claim.driver == work::inference::WorkDriver::ClaudeEmbedded) {
-                        return Ok(Progress::Deferred(pending));
+                        let Context::Work {claim,..}=&self.context else {return Err(InferenceError::Forbidden)};
+                        let pair=pending.batch.queued.front().ok_or(InferenceError::Forbidden)?;
+                        let sealed=key.encrypt(&serde_json::to_string(pair).map_err(|_|InferenceError::Storage)?);
+                        crate::app::work::questions::seal_sdk(tx,claim.attempt_id,question,&sealed).await
+                            .map_err(|_|InferenceError::Storage)?;
+                        return Ok(Progress::Question(question));
                     }
                     pending.checkpoint(tx, inference, proposal, key).await?;
                     return Ok(Progress::Question(question));

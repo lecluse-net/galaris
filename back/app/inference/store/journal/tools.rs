@@ -152,8 +152,16 @@ impl InferenceStore {
     ) -> Result<(), StoreError> {
         let (op, _) = verify_lease(tx, lease).await?;
         let batch = &op.authority["approval_batch"];
-        if op.status != InferenceState::Running || batch["question"] != json!(id)
-            || batch["attempt"] != json!(lease.attempt_id) || batch["settled"] != false {
+        let prepared = if op.authority["manual_driver"] == true {
+            sqlx::query_scalar("SELECT EXISTS(SELECT FROM work_attempts a
+                WHERE to_jsonb(a.id)=$1 AND a.data->'pending_question'=to_jsonb($2::uuid)
+                AND a.data ? 'sdk_question' AND a.data#>'{native_text,inference_id}'=to_jsonb($3::uuid))")
+                .bind(&op.authority["origin_claim"]["claim"]["attempt_id"]).bind(id).bind(lease.inference_id)
+                .fetch_one(&mut **tx).await?
+        } else {
+            batch["question"] == json!(id) && batch["attempt"] == json!(lease.attempt_id) && batch["settled"] == false
+        };
+        if op.status != InferenceState::Running || !prepared {
             return Err(StoreError::LostLease);
         }
         self.queue_wait(tx, lease, id, false).await

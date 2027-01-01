@@ -43,6 +43,7 @@ enum Journey {
     MixedMedia,
     ProcessWait,
     Question,
+    ClaudeQuestion,
     Browser,
     Summary(Uuid),
     RigHistory,
@@ -52,7 +53,7 @@ enum Journey {
 
 impl Journey {
     fn uses_claude(self) -> bool {
-        matches!(self, Self::Direct | Self::Delegation { .. } | Self::Files)
+        matches!(self, Self::Direct | Self::ClaudeQuestion | Self::Delegation { .. } | Self::Files)
     }
 }
 
@@ -206,9 +207,10 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_url = format!("http://{}/v1", listener.local_addr().unwrap());
     let slot = Arc::new(Mutex::new(String::new()));
-    let upstream_app = if journey == Journey::Question {
+    let upstream_app = if matches!(journey, Journey::Question | Journey::ClaudeQuestion) {
         Router::new()
             .route("/v1/chat/completions", post(questions::serve))
+            .route("/v1/messages", post(questions::claude))
             .route("/v1/systemone", post(questions::decide))
     } else if journey == Journey::ProcessWait {
         Router::new()
@@ -365,7 +367,7 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
     let (mut stop, mut settle, mut work_worker, mut inference_worker) = start_workers();
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
-    if journey == Journey::Question {
+    if matches!(journey, Journey::Question | Journey::ClaudeQuestion) {
         let restart = async {
             stop.cancel();
             work_worker.await.unwrap();
@@ -383,7 +385,7 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
         return;
     }
     let tool_journey: Option<futures_util::future::LocalBoxFuture<'_, ()>> = match journey {
-        Journey::Question => unreachable!(),
+        Journey::Question | Journey::ClaudeQuestion => unreachable!(),
         Journey::ProcessWait => Some(Box::pin(process_wait::journey(
             &pool,
             client,
