@@ -198,9 +198,12 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
         .unwrap();
     let launch = || Box::pin(async {
         let mut tx = pool.begin().await.unwrap();
-        let run = admit_calendar(&mut tx, agent, definition, Uuid::new_v4(), false)
+        let run = admit(&mut tx, crate::app::process::scheduled_admission::Launch {
+            agent, definition, key: format!("event:test:{}", Uuid::new_v4()),
+            requester: None, automatic: false,
+        })
             .await
-            .unwrap();
+            .unwrap().0;
         tx.commit().await.unwrap();
         for _ in 0..3 {
             assert!(scheduled_worker::step(&pool).await.unwrap());

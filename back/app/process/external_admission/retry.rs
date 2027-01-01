@@ -102,8 +102,8 @@ pub(super) async fn retry(
         .management();
     let (req, receipt) = restart(&mut tx, &actor, &headers, id, global).await?;
     tx.commit().await?;
-    metrics::run_started(&req.workflow_id, n8n::SERVICE_CODE);
-    metrics::retry_request(n8n::SERVICE_CODE);
+    metrics::run_started(&req.workflow_id, adapter::service_code());
+    metrics::retry_request(adapter::service_code());
     Ok(accepted(&headers, &req, receipt))
 }
 
@@ -120,7 +120,8 @@ async fn restart(
     .bind(id)
     .bind(global)
     .bind(actor.user.id)
-    .fetch_optional(&mut **tx)
+    .bind(crate::app::process::capabilities::external::service_code())
+        .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| {
         ApiError::new(

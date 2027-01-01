@@ -203,9 +203,12 @@ async fn postgres_process_noninterrupting_signals_preserve_the_original_deadline
         .await?;
     let mut tx = pool.begin().await?;
     let run =
-        scheduled_admission::admit_calendar(&mut tx, agent, definition, Uuid::new_v4(), false)
+        scheduled_admission::admit(&mut tx, crate::app::process::scheduled_admission::Launch {
+            agent, definition, key: format!("event:test:{}", Uuid::new_v4()),
+            requester: None, automatic: false,
+        })
             .await
-            .unwrap();
+            .unwrap().0;
     tx.commit().await?;
     let step = || scheduled_worker::step_selected(&pool, None, Some(run));
     for _ in 0..3 {

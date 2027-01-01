@@ -13,8 +13,8 @@ const WORKFLOW_NAMESPACE: &str = "https://galaris.ai/bpmn/v1";
 const LEGACY_KEY: &str = "document_type";
 const FORMAT_KEY: &str = "document_format";
 
-pub const TRANSFER: ModuleAction = ModuleAction {
-    key: "app.process.document_format_constraints",
+pub(in crate::app::document) const TRANSFER: ModuleAction = ModuleAction {
+    key: "app.document.format_constraints",
     phase: Phase::AfterDataset,
     required: true,
     contractions: &[

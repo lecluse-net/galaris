@@ -506,8 +506,6 @@ impl Plan {
     }
 
     pub(super) fn is_interactive(&self) -> bool {
-        // Every supported activity has a runtime path. An isolated
-        // program must also fit the supervisor's handle table.
         !self.uses_python
             || self
                 .nodes
@@ -515,7 +513,7 @@ impl Plan {
                 .filter(|n| n.kind == NodeKind::Python)
                 .all(|n| {
                     self.python_capabilities(&n.id)
-                        .is_some_and(|entries| entries.len() <= 16)
+                        .is_some()
                 })
     }
 
@@ -579,7 +577,7 @@ impl Plan {
         if super::native_launch::with_dossier(snapshot) {
             let user = i32::try_from(snapshot["native_participant"].as_i64()?).ok()?;
             Self::for_conversation(graph, launcher, user)
-        } else if (snapshot["http_dispatch_runtime"] == "rust"
+        } else if (snapshot["access"] == "user"
             || super::native_launch::delegated(snapshot))
             && snapshot["native_work_requester"].is_i64()
         {
@@ -1546,7 +1544,7 @@ impl Plan {
     ) -> Option<(Map<String, Value>, Transition<'_>)> {
         let (_, dataset, _) = self.python_program(node)?;
         if receipt.as_object()?.keys().any(|k| k != "output" && k != "output_files")
-            || super::python_runner::output_files(receipt).is_none()
+            || super::code_activity::output_files(receipt).is_none()
         {
             return None;
         }

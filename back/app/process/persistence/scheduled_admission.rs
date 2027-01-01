@@ -1,8 +1,3 @@
-pub(in crate::app::process) const ADMIT_CALENDAR_SELECT: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))";
-
-pub(in crate::app::process) const ADMIT_CALENDAR_SELECT_RUNS: &str = "SELECT id FROM public.process_runs
-         WHERE launcher_agent_id=$1 AND process_id=$2 AND idempotency_key=$3 AND deleted_at IS NULL";
-
 pub(in crate::app::process) const RECORD_SELECT_DEFINITION_REVISIONS: &str = "SELECT bpmn_sources FROM public.process_definition_revisions
              WHERE process_id=$1 AND revision=$2";
 
@@ -33,17 +28,17 @@ pub(in crate::app::process) const QUEUE_START_INSERT_START_JOBS: &str = "WITH jo
 pub(in crate::app::process) const EVENT_INSERT_RUN_EVENTS: &str = "INSERT INTO public.process_run_events (run_id,event_id,source,event_type,payload)
          VALUES ($1,$2,$3,$4,$5) ON CONFLICT (run_id,event_id) DO NOTHING";
 
-pub(in crate::app::process) const ADMIT_GOAL_SELECT: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))";
+pub(in crate::app::process) const LOCK_REQUEST: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))";
 
-pub(in crate::app::process) const ADMIT_GOAL_SELECT_RUNS: &str = "SELECT id,coalesce(deleted_at IS NULL AND engine_code=$4
-           AND launch_snapshot->'goal_cycle'='true'::jsonb AND (CASE WHEN launch_snapshot ? 'goal_requester'
-          THEN (launch_snapshot->>'goal_requester')::integer ELSE requester_user_id END) IS NOT DISTINCT FROM $5,false)
+pub(in crate::app::process) const REPLAY_REQUEST: &str = "SELECT id,coalesce(deleted_at IS NULL AND engine_code=$4
+           AND launch_snapshot->>'access'='assignment'
+           AND (launch_snapshot->>'assignment_user')::integer IS NOT DISTINCT FROM $5
+           AND (launch_snapshot->>'automatic_start')::boolean=$6,false)
          FROM public.process_runs WHERE launcher_agent_id=$1 AND process_id=$2 AND idempotency_key=$3";
 
-pub(in crate::app::process) const ADMIT_GOAL_UPDATE_RUNS: &str = "UPDATE public.process_runs SET requester_user_id=$2 WHERE id=$1";
 
 pub(in crate::app::process) const EXTERNAL_INSERT_RUNS: &str = "INSERT INTO public.process_runs (id,process_id,launcher_agent_id,requester_user_id,
          engine_code,correlation_id,callback_token,launch_snapshot,input,idempotency_key)
-         VALUES ($1,$2,$3,$4,'n8n',$5,$6,$7,'{}',$8)";
+         VALUES ($1,$2,$3,$4,$9,$5,$6,$7,'{}',$8)";
 
 pub(in crate::app::process) const EXTERNAL_INSERT_START_JOBS: &str = "INSERT INTO public.process_start_jobs (run_id) VALUES ($1)";

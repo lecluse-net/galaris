@@ -31,14 +31,14 @@ const CLOSE: &str =
 const SEND: &str =
     "a.status='human_waiting' AND n.status='waiting' AND r.status='running' AND r.deleted_at IS NULL
       AND n.context->'native_human'=to_jsonb(a.id)
-      AND (r.launch_snapshot->>'http_dispatch_runtime'='rust'
-           OR ((r.launch_snapshot->>'event_dispatch_runtime'='rust' OR r.launch_snapshot->>'calendar_dispatch_runtime'='rust')
-                      AND r.launch_snapshot->'native_scheduled_requester'=to_jsonb(r.requester_user_id)
+      AND (r.launch_snapshot->>'access'='user'
+           OR (r.launch_snapshot->>'access' IN ('subscription','assignment')
+                      AND r.launch_snapshot->'assigned_principal'=to_jsonb(r.requester_user_id)
                       AND r.launch_snapshot->'native_work_requester'=to_jsonb(r.requester_user_id))
-               OR (r.launch_snapshot->>'mcp_dispatch_runtime'='rust' AND r.launch_snapshot ? 'mcp_request'
-                      AND r.launch_snapshot->'native_mcp_requester'=to_jsonb(r.requester_user_id)
+               OR (r.launch_snapshot->>'access'='delegated' AND r.launch_snapshot ? 'request_fingerprint'
+                      AND r.launch_snapshot->'delegated_principal'=to_jsonb(r.requester_user_id)
                       AND r.launch_snapshot->'native_work_requester'=to_jsonb(r.requester_user_id))
-               OR (r.launch_snapshot->>'mcp_dispatch_runtime'='rust' AND r.launch_snapshot ? 'native_dossier'
+               OR (r.launch_snapshot->>'access'='delegated' AND r.launch_snapshot ? 'native_dossier'
                AND r.launch_snapshot->'native_participant'=to_jsonb(r.requester_user_id)))
       AND coalesce(r.engine_metadata#>>'{native,cancel_requested}','false')='false'
       AND r.engine_metadata#>>'{native,wait_refresh_at}'='infinity'

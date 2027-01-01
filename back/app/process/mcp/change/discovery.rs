@@ -2,13 +2,13 @@
 //! Only the configured provider is reachable; dispatch releases the transaction.
 use super::*;
 use crate::{
-    app::process::capabilities::external as n8n,
+    app::process::capabilities::external as adapter,
     core::{crypto::Encryption, params::lock_stored_values},
 };
 use sha2::{Digest, Sha256};
 
 pub struct Discovery {
-    engine: Option<n8n::Engine>,
+    engine: Option<adapter::Engine>,
     pub snapshot: Value,
 }
 impl Discovery {
@@ -17,15 +17,15 @@ impl Discovery {
         key: &Encryption,
         args: &Value,
     ) -> Result<Self, CapabilityError> {
-        let code = args["service_code"].as_str().unwrap_or("n8n").trim();
+        let code = args["service_code"].as_str().unwrap_or_else(|| crate::app::process::capabilities::external::service_code()).trim();
         let service: i32 =
             crate::app::process::capabilities::engines::lock_by_code(tx, code)
                 .await
                 .map_err(database)?
                 .ok_or(DENIED)?;
         let (engine, hash) = match code {
-            "n8n" => {
-                let rows = lock_stored_values(tx, n8n::keys().await.map_err(database)?.api)
+            code if adapter::supports(code) => {
+                let rows = lock_stored_values(tx, adapter::keys().await.map_err(database)?.api)
                     .await
                     .map_err(database)?;
                 let hash = format!(
@@ -33,7 +33,7 @@ impl Discovery {
                     Sha256::digest(serde_json::to_vec(&rows).map_err(|_| CapabilityError::Storage)?)
                 );
                 (
-                    Some(n8n::open(Some(key), &rows).await.ok_or(DENIED)?),
+                    Some(adapter::open(Some(key), &rows).await.ok_or(DENIED)?),
                     Some(hash),
                 )
             }

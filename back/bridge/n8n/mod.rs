@@ -1,6 +1,7 @@
 mod client;
 mod configuration;
 mod engine;
+mod health;
 
 mod requests;
 pub use requests::subscribe;

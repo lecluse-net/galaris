@@ -17,7 +17,7 @@ pub(super) async fn snapshot(
         statements::SNAPSHOT_SELECT_RUNS_2).bind(run).fetch_optional(&mut **tx).await.map_err(database)? else{
         return Ok(json!({"id":run,"eligible":false}));
     };
-    if !terminal || !matches!(engine.as_str(), "galaris" | "n8n" | "fake") {
+    if !terminal || (!matches!(engine.as_str(), "galaris" | "fake") && !crate::app::process::capabilities::external::supports(&engine)) {
         return Err(DENIED);
     }
     if !run_delete::isolated(tx, run, true).await.map_err(database)? {

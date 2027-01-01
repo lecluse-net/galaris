@@ -13,11 +13,10 @@ fn port_scripts_are_isolated_and_outputs_stay_within_the_selected_variables() {
     };
     for name in ["preprocess", "postprocess"] {
         let job = phase(name);
-        let request: Value =
-            serde_json::from_slice(&payload(&snapshot, "request", &job).unwrap()).unwrap();
-        assert_eq!(request["phase"], "activity");
+        let request = json!(payload(&snapshot, "request", &job).unwrap());
+        assert_eq!(request["phase"], name);
         assert_eq!(request["handles"], json!({}));
-        assert_eq!(request["values"]["data"]["amount"]["value"], 12);
+        assert_eq!(request["input"]["data"]["amount"]["value"], 12);
     }
     let mut wrong = phase("preprocess");
     wrong["phase"] = json!("postprocess");

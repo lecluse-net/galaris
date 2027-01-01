@@ -29,25 +29,21 @@ pub(super) use access::{authorize_launch, check_plan, check_requester, still_all
 /// Only interactive, user-authorized launches can request human answers,
 /// execute calculations or delegate Work on the requester's behalf.
 pub(super) fn interactive(snapshot: &Value) -> bool {
-    snapshot["http_dispatch_runtime"] == "rust" || conversation(snapshot) || delegated(snapshot)
+    snapshot["access"] == "user" || with_dossier(snapshot) || delegated(snapshot)
 }
 
 pub(super) fn delegated(snapshot: &Value) -> bool {
     snapshot["native_work_requester"].is_i64()
-        && (snapshot["mcp_dispatch_runtime"] == "rust"
-            && snapshot["mcp_request"].is_string()
-            && snapshot["native_mcp_requester"] == snapshot["native_work_requester"]
-            || (snapshot["calendar_dispatch_runtime"] == "rust"
-                || snapshot["event_dispatch_runtime"] == "rust")
-                && snapshot["native_scheduled_requester"] == snapshot["native_work_requester"])
-}
-
-pub(super) fn conversation(snapshot: &Value) -> bool {
-    snapshot["http_dispatch_runtime"].is_null() && with_dossier(snapshot)
+        && (snapshot["access"] == "delegated"
+            && snapshot["request_fingerprint"].is_string()
+            && snapshot["delegated_principal"] == snapshot["native_work_requester"]
+            || (snapshot["access"] == "assignment"
+                || snapshot["access"] == "subscription")
+                && snapshot["assigned_principal"] == snapshot["native_work_requester"])
 }
 
 pub(super) fn with_dossier(snapshot: &Value) -> bool {
-    snapshot["mcp_dispatch_runtime"] == "rust"
+    snapshot["access"] == "delegated"
         && snapshot["native_dossier"].is_string()
         && snapshot["native_participant"].is_i64()
         && snapshot["native_work_requester"] == snapshot["native_participant"]
@@ -109,11 +105,10 @@ pub(super) fn public_key(key: &str) -> String {
     let prefixes = [
         "lab-process-case:",
         "retry:",
-        "calendar-trigger:",
+        "event:",
         "bpmn-message:",
         "bpmn-signal:",
         "bpmn-parallel-start:",
-        "goal-cycle:",
         "conversation-preparation:",
         "request-sha256:",
     ];
@@ -286,7 +281,7 @@ pub(super) async fn admit_in(
     let key = key.map(str::trim).filter(|k| !k.is_empty());
     if let Some(key) = key
         && ([
-            "calendar-trigger:",
+            "event:",
             "bpmn-message:",
             "bpmn-signal:",
             "bpmn-parallel-start:",
@@ -410,13 +405,13 @@ pub(super) async fn admit_in(
     {
         return Ok(receipt);
     }
-    let mut origin = json!({"http_dispatch_runtime":"rust","http_role_id":actor.role_id,
+    let mut origin = json!({"access":"user","role_id":actor.role_id,
         "native_work_requester":actor.user.id});
     if let Some(participant) = participant {
         origin["bpmn_participant"] = participant.clone();
     }
     if let Some(roles) = assignments {
-        origin["http_actor_assignments"] = json!(roles);
+        origin["launch_assignments"] = json!(roles);
     }
     if !files.is_empty() {
         origin["files"] = Value::Array(files);
@@ -429,7 +424,7 @@ pub(super) async fn admit_in(
                 .ok_or_else(unsupported)?
                 .extend(fields);
         }
-        origin["http_retry_source"] = json!(source);
+        origin["retry_source"] = json!(source);
     }
     if let Some(checkpoint) = checkpoint {
         origin["retry_checkpoint"] = checkpoint;

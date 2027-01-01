@@ -1,4 +1,4 @@
-//! Poll n8n without holding a database connection. Recheck both the caller
+//! Poll the provider without holding a database connection. Recheck both the caller
 //! and the exact local execution version before applying an observation.
 use crate::app::process::persistence::external_refresh as statements;
 use axum::{
@@ -18,7 +18,7 @@ use super::{
     run_router::{LAUNCHER, RUN_FIELDS, summary},
 };
 use crate::{
-    app::process::capabilities::external as n8n,
+    app::process::capabilities::external as adapter,
     core::{
         http::{ApiError, AppState, localized},
         params,
@@ -50,8 +50,8 @@ pub(super) struct Current {
 }
 
 impl Current {
-    pub(super) fn reference(&self) -> n8n::RunReference<'_> {
-        n8n::RunReference {
+    pub(super) fn reference(&self) -> adapter::RunReference<'_> {
+        adapter::RunReference {
             id: self.id,
             engine_run_id: self.engine_run_id.as_deref(),
             correlation_id: &self.correlation_id,
@@ -59,8 +59,8 @@ impl Current {
         }
     }
 
-    pub(super) async fn engine(&self, state: &AppState) -> Option<n8n::Engine> {
-        n8n::open(state.encryption.as_deref(), &self.settings).await
+    pub(super) async fn engine(&self, state: &AppState) -> Option<adapter::Engine> {
+        adapter::open(state.encryption.as_deref(), &self.settings).await
     }
 
     pub(super) fn waiting(&self) -> bool {
@@ -122,12 +122,13 @@ async fn load_locked(
     )
     .bind(id)
     .bind(owner)
-    .fetch_optional(&mut *db)
+    .bind(crate::app::process::capabilities::external::service_code())
+        .fetch_optional(&mut *db)
     .await?
     else {
         return Ok(None);
     };
-    let keys = [n8n::keys().await?.api, &[MAX_FAILURES, STALENESS, TIMEOUT]].concat();
+    let keys = [adapter::keys().await?.api, &[MAX_FAILURES, STALENESS, TIMEOUT]].concat();
     run.settings = params::lock_stored_values(db, &keys).await?;
     Ok(Some(run))
 }
@@ -189,23 +190,15 @@ async fn refresh(
     poll(state, actor, headers, run, None).await.map(Json)
 }
 
-/// n8n uses both integer and string identifiers. The execution ID alone
-/// cannot authorize projecting a result into the selected workflow.
-pub(super) fn matches_workflow(snapshot: &n8n::Snapshot, workflow: &str) -> bool {
-    if workflow.is_empty() {
-        return false;
-    }
-    match snapshot.raw.get("workflowId") {
-        Some(Value::String(id)) => id == workflow,
-        Some(Value::Number(id)) if id.is_i64() || id.is_u64() => id.to_string() == workflow,
-        _ => false,
-    }
+/// The execution ID alone cannot authorize projection into another workflow.
+pub(super) fn matches_workflow(snapshot: &adapter::Snapshot, workflow: &str) -> bool {
+    !workflow.is_empty() && snapshot.workflow_id.as_deref() == Some(workflow)
 }
 
 pub(super) async fn observe(
     run: &Current,
     state: &AppState,
-) -> Result<Result<n8n::Snapshot, (&'static str, bool)>, ApiError> {
+) -> Result<Result<adapter::Snapshot, (&'static str, bool)>, ApiError> {
     let timeout = run
         .setting(TIMEOUT)?
         .parse::<f64>()
@@ -213,7 +206,7 @@ pub(super) async fn observe(
         .and_then(|secs| Duration::try_from_secs_f64(secs).ok())
         .ok_or_else(ApiError::internal)?;
     let observed = if run.engine_run_id.as_deref().is_none_or(str::is_empty) {
-        Ok(n8n::Snapshot::default())
+        Ok(adapter::Snapshot::default())
     } else if let Some(engine) = run.engine(state).await {
         match tokio::time::timeout(timeout, engine.get_run(&run.reference())).await {
             Ok(Ok(snapshot)) if !matches_workflow(&snapshot, &run.workflow_id) => {
@@ -270,7 +263,7 @@ pub(super) async fn poll(
     .await?;
     let result = commit_then_resolve(tx, &state.pool, id, result).await?;
     if let Some(code) = failure {
-        super::metrics::refresh_failure(n8n::SERVICE_CODE, code);
+        super::metrics::refresh_failure(adapter::service_code(), code);
         return Err(unavailable(code));
     }
     Ok(result)
@@ -279,7 +272,7 @@ pub(super) async fn poll(
 pub(super) async fn apply(
     db: &mut PgConnection,
     id: Uuid,
-    snapshot: n8n::Snapshot,
+    snapshot: adapter::Snapshot,
     event_type: &str,
 ) -> Result<(), ApiError> {
     let limit = callback::limit(db).await?;

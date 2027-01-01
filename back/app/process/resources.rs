@@ -118,6 +118,7 @@ async fn definitions(
     let mut rows = sqlx::query_as::<_, Definition>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(key).bind(None::<i32>).bind(false).bind(agent).bind(false)
         .bind(native).bind(delegated).bind(query).bind(offset).bind(limit).bind(engines)
+        .bind(crate::app::process::capabilities::external::service_code())
         .fetch_all(&mut **tx).await.map_err(storage)?;
     for d in &mut rows {
         let code = d.metadata["native_code"].as_str();

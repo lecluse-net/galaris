@@ -45,11 +45,10 @@ fn external_launch_accepts_explicit_keys_and_rejects_native_only_bindings() {
     let parse = serde_json::from_value::<Request>;
     assert_eq!(parse(body.clone()).unwrap().input, json!({}));
     for key in [
-        "calendar-trigger:",
+        "event:",
         "bpmn-message:",
         "bpmn-signal:",
         "bpmn-parallel-start:",
-        "goal-cycle:",
     ] {
         let mut request = body.clone();
         request["idempotency_key"] = json!(key.repeat(100));

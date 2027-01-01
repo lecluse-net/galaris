@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::process::scheduled_admission::admit_calendar;
+use crate::app::process::scheduled_admission::admit;
 
 const BPMN: &str = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
     xmlns:g="https://galaris.ai/bpmn/v1"><process id="Garden" isExecutable="true">
@@ -57,12 +57,12 @@ pub(super) async fn exercise(
            FROM cfg CROSS JOIN services s WHERE s.code='galaris' RETURNING id"
     ).bind(agent).bind(&code).bind(BPMN).fetch_one(&mut *tx).await.unwrap();
     let mut runs = [
-        admit_calendar(&mut tx, agent, definition, Uuid::new_v4(), false)
+        admit(&mut tx, crate::app::process::scheduled_admission::Launch { agent, definition: definition, key: format!("event:calendar:{}", Uuid::new_v4()), requester: None, automatic: false })
             .await
-            .unwrap(),
-        admit_calendar(&mut tx, agent, definition, Uuid::new_v4(), false)
+            .unwrap().0,
+        admit(&mut tx, crate::app::process::scheduled_admission::Launch { agent, definition: definition, key: format!("event:calendar:{}", Uuid::new_v4()), requester: None, automatic: false })
             .await
-            .unwrap(),
+            .unwrap().0,
     ];
     runs.sort();
     sqlx::query("UPDATE lab_process_campaigns SET process_code=$2,status='failed' WHERE id=$1")

@@ -90,7 +90,7 @@ pub(in crate::app::goal) async fn verify(
         let run:Uuid=sqlx::query_scalar("SELECT r.id FROM goal_cycles c JOIN process_runs r ON r.id=c.process_run_reference
             JOIN process_start_jobs j ON j.run_id=r.id
             WHERE c.goal_id=$1 AND c.sequence=$2 AND c.work_id IS NULL AND c.process_run_engine='galaris'
-             AND r.idempotency_key='goal-cycle:'||c.id::text AND r.requester_user_id=$3 AND j.status='pending'")
+             AND r.idempotency_key='event:goal:'||c.id::text AND r.requester_user_id=$3 AND j.status='pending'")
             .bind(goal).bind(sequence).bind(requester).fetch_one(pool).await?;
         assert!(!finish_one(pool, Some(goal)).await?);
         if sequence == 2 {
@@ -109,7 +109,7 @@ pub(in crate::app::goal) async fn verify(
         assert!(sqlx::query_scalar::<_,bool>("SELECT c.status='DECIDED' AND c.verdict='CONTINUE'
              AND c.process_finished_at=r.finished_at AND g.next_cycle_at=r.finished_at+interval '1 hour'
              AND CASE WHEN $2=1 THEN r.status='success' AND c.error IS NULL
-               ELSE r.status='error' AND r.error_code='goal_process_unavailable' AND c.error=g.last_error END
+               ELSE r.status='error' AND r.error_code='process_unavailable' AND c.error=g.last_error END
             FROM goal_cycles c JOIN goals g ON g.id=c.goal_id JOIN process_runs r ON r.id=c.process_run_reference
             WHERE g.id=$1 AND c.sequence=$2").bind(goal).bind(sequence).fetch_one(pool).await?);
     }

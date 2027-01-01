@@ -61,9 +61,7 @@ pub(in crate::app::process) fn read_select_runs(can_cancel: impl std::fmt::Displ
              coalesce(r.engine_metadata->'native','{{}}') AS state,
              CASE WHEN r.status='waiting' AND r.engine_metadata#>>'{{input_preparation,status}}'
                   IN ('collecting','ready') THEN r.engine_metadata->'input_preparation' END AS preparation,
-             CASE WHEN (r.launch_snapshot->>'calendar_dispatch_runtime'='rust'
-                       OR r.launch_snapshot->>'mcp_dispatch_runtime'='rust'
-                       OR r.launch_snapshot->>'http_dispatch_runtime'='rust' OR r.launch_snapshot->>'event_dispatch_runtime'='rust')
+             CASE WHEN r.launch_snapshot->>'access' IN ('assignment','delegated','user','subscription')
                        AND r.engine_metadata#>>'{{native,execution_profile}}'=$2
                   THEN coalesce(({can_cancel}),false) END AS rust_cancel,
              coalesce(nodes.counts,'{{}}') AS counts,

@@ -186,7 +186,7 @@ fn redact(value: &mut Value, launch: bool, max_bytes: Option<usize>) {
                     .trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
                     .to_lowercase()
                     .replace('-', "_");
-                if matches!(
+                if key.ends_with("_api_key") || matches!(
                     key.as_str(),
                     "token"
                         | "secret"
@@ -194,7 +194,6 @@ fn redact(value: &mut Value, launch: bool, max_bytes: Option<usize>) {
                         | "apikey"
                         | "password"
                         | "authorization"
-                        | "x_n8n_api_key"
                         | "cookie"
                         | "set_cookie"
                         | "bearer"

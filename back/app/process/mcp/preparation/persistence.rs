@@ -138,7 +138,7 @@ impl Inputs {
     "input_preparation":{"status":dossier["status"],"missing":dossier["missing"],"names":names,"issues":self.issues,"question":dossier["question"]}});
         let mut snapshot = json!({"version":1,"workflow_id":self.row.workflow,"process_label":self.row.label,"service_code":"galaris",
       "input":self.known,"files":[],"participant_agents":[self.agent],"start_event_id":self.plan.start,
-      "definition":{"xml":self.row.xml,"graph":self.graph,"revision":self.row.revision},"mcp_dispatch_runtime":"rust",
+      "definition":{"xml":self.row.xml,"graph":self.graph,"revision":self.row.revision},"access":"delegated",
       "native_dossier":self.origin,"native_participant":self.user,"native_work_requester":self.user,
       "native_room":self.room,"input_sources":self.sources});
         if !self.assignments.is_empty() {

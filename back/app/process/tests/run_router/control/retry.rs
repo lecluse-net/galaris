@@ -37,9 +37,12 @@ async fn postgres_process_internal_retry_replays_command_and_refreshes_internal_
         bpmn_xml,'12}}]','12}},{"name":"rate","type":"int","nullable":false,"default":{"type":"int","value":35}}]')
         WHERE id=$1"#).bind(definition).execute(&pool).await.unwrap();
     let mut tx = pool.begin().await.unwrap();
-    let source = admit_calendar(&mut tx, agent, definition, Uuid::new_v4(), false)
+    let source = admit(&mut tx, crate::app::process::scheduled_admission::Launch {
+            agent, definition, key: format!("event:test:{}", Uuid::new_v4()),
+            requester: None, automatic: false,
+        })
         .await
-        .unwrap();
+        .unwrap().0;
     tx.commit().await.unwrap();
 
     let browser = ControlServer::start(&pool).await;
@@ -152,7 +155,7 @@ async fn postgres_process_internal_retry_replays_command_and_refreshes_internal_
     assert!(
         sqlx::query_scalar::<_, bool>(
             "SELECT requester_user_id=$2 AND launcher_agent_id=$3 AND idempotency_key=$4
-           AND launch_snapshot->>'http_retry_source'=$5
+           AND launch_snapshot->>'retry_source'=$5
            AND (launch_snapshot#>>'{definition,revision}')::int=$6
            AND (SELECT count(*) FROM public.process_start_jobs WHERE run_id=$1)=1
          FROM public.process_runs WHERE id=$1"

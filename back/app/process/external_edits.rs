@@ -141,7 +141,7 @@ async fn service(
             ))
         })?;
     match code.as_str() {
-        "n8n" | "fake" => Ok(()),
+        code if code == "fake" || crate::app::process::capabilities::external::supports(code) => Ok(()),
         "galaris" => Err(invalid(if creating {
             "Create internal process definitions through the Process contract"
         } else {

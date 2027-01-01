@@ -226,8 +226,8 @@ impl Draft {
             let plan = self.plan.as_ref().ok_or_else(unsupported)?;
             native_launch::check_plan(tx, actor, run.launcher_agent_id, plan).await?;
             data = plan.input(&selected).map_err(bad)?;
-            run.launch_snapshot["http_dispatch_runtime"] = json!("rust");
-            run.launch_snapshot["http_role_id"] = json!(actor.role_id);
+            run.launch_snapshot["access"] = json!("user");
+            run.launch_snapshot["role_id"] = json!(actor.role_id);
             run.launch_snapshot["native_work_requester"] = json!(actor.user.id);
             run.launch_snapshot["participant_agents"] =
                 json!(plan.participants(run.launcher_agent_id));

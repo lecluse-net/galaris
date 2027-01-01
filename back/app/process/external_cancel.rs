@@ -1,4 +1,4 @@
-//! Best-effort n8n cancellation. Commit the intent before contacting n8n, so a
+//! Best-effort external cancellation. Commit the intent before contacting the provider, so a
 //! callback can finish the run even while the stop request is in flight.
 use crate::app::process::persistence::external_cancel as statements;
 use axum::{
@@ -18,7 +18,7 @@ use super::{
     metrics,
 };
 use crate::{
-    app::process::capabilities::external as n8n,
+    app::process::capabilities::external as adapter,
     core::{
         http::{ApiError, AppState},
         user::Actor,
@@ -79,7 +79,7 @@ impl Cancellation<'_> {
             .await?;
             return self.finish(tx, Outcome::Confirmed).await;
         }
-        metrics::cancel_request(n8n::SERVICE_CODE);
+        metrics::cancel_request(adapter::service_code());
         if run.status == "queued" && cancel_pending_job(&mut tx, id).await? {
             local_cancellation(&mut tx, id, false).await?;
             return self.finish(tx, Outcome::Confirmed).await;
@@ -128,7 +128,7 @@ impl Cancellation<'_> {
     async fn stop(
         &self,
         pending: Current,
-        engine: n8n::Engine,
+        engine: adapter::Engine,
         deadline: Instant,
     ) -> Result<Value, ApiError> {
         let id = self.id;
@@ -155,7 +155,7 @@ impl Cancellation<'_> {
                 tx.commit().await?;
                 let terminal = matches!(
                     status,
-                    n8n::RunStatus::Success | n8n::RunStatus::Error | n8n::RunStatus::Cancelled
+                    adapter::RunStatus::Success | adapter::RunStatus::Error | adapter::RunStatus::Cancelled
                 );
                 if Instant::now() >= deadline {
                     Err("engine_timeout")
@@ -174,7 +174,7 @@ impl Cancellation<'_> {
                             if terminal && snapshot.status != status {
                                 return Err("invalid_response");
                             }
-                            if (terminal || snapshot.raw.contains_key("workflowId"))
+                            if (terminal || snapshot.workflow_id.is_some())
                                 && !matches_workflow(&snapshot, &pending.workflow_id)
                             {
                                 return Err("invalid_response");
@@ -190,7 +190,7 @@ impl Cancellation<'_> {
     async fn receipt(
         &self,
         pending: Current,
-        result: Result<n8n::Snapshot, &'static str>,
+        result: Result<adapter::Snapshot, &'static str>,
     ) -> Result<Value, ApiError> {
         let id = self.id;
         let mut tx = self.state.pool.begin().await?;

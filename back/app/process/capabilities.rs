@@ -235,6 +235,7 @@ pub(super) async fn canonical_data(input: &str) -> Result<String, &'static str> 
 }
 
 pub enum Observation {
+    Rejected,
     Running,
     Capacity,
     Unknown,
@@ -245,9 +246,26 @@ pub enum Observation {
 }
 
 
+#[derive(serde::Serialize)]
+pub struct Program {
+    pub source: String,
+    pub phase: String,
+    pub input: Value,
+    pub files: Vec<Value>,
+    pub handles: std::collections::BTreeMap<String, Uuid>,
+    pub dataset: bool,
+}
+
+impl Program {
+    pub(crate) fn digest(&self) -> String {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(serde_json::to_vec(self).expect("serializable program")))
+    }
+}
+
 pub enum CodeAction {
-    Execute(Vec<u8>),
-    Reply { call: Uuid, payload: Vec<u8> },
+    Execute(Program),
+    Reply { call: Uuid, payload: Value },
     Observe,
     Cancel,
 }

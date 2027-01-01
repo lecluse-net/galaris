@@ -16,13 +16,22 @@ fn deferred(request: Prepared) -> events::Prepared {
 }
 
 pub(crate) fn subscribe() {
-    events::ADMIT.subscribe(|(tx, key, agent, retry, plan)| Box::pin(admit(tx, key, agent, retry, plan)))
-        .expect("unique REST admission responder");
-    events::DISPATCH.subscribe(|(tx, key, request)| Box::pin(dispatch(tx, key, request)))
-        .expect("unique REST dispatch responder");
-    events::PREPARE.subscribe(|(tx, key, agent, service, data)| Box::pin(async move {
-        Ok(deferred(prepare(tx, key, agent, service, data).await.map_err(process_error)?))
-    })).expect("unique REST execution responder");
+    events::SERVICE.subscribe(|(tx, key, operation)| Box::pin(async move {
+        use events::{Operation, Outcome};
+        match operation {
+            Operation::Bind { agent, retry, plan } => {
+                let key = key.ok_or(events::Error::Denied)?;
+                admit(tx, key, agent, retry, plan).await.map(Outcome::Binding)
+            }
+            Operation::Execute { executor, target, input, authority } => {
+                let request = match authority {
+                    Some(scope) => dispatch(tx, key.ok_or(events::Error::Denied)?, executor, target, input, scope).await?,
+                    None => deferred(prepare(tx, key, executor, target, input).await.map_err(process_error)?),
+                };
+                Ok(Outcome::Ready(request))
+            }
+        }
+    })).expect("unique REST responder");
 }
 
 async fn grant(
@@ -47,17 +56,14 @@ async fn grant(
 async fn admit(
     tx: &mut Transaction<'_, Postgres>, key: &Encryption, agent: i32, retry: bool,
     plan: events::Plan<'_>,
-) -> Result<serde_json::Map<String, Value>, events::Error> {
+) -> Result<Value, events::Error> {
     let binding = grant(tx, agent, retry).await.map_err(process_error)?;
-    let mut state = serde_json::Map::new();
     let mut accounts = serde_json::Map::new();
     for (id, executor, target) in plan {
         let version = account_version(tx, key, executor, target).await.map_err(account_error)?;
         accounts.insert(id.to_owned(), json!({"agent":executor,"service":target,"account":version}));
     }
-    state.insert("rest_nodes".into(), Value::Object(accounts));
-    state.insert("rest".into(), binding);
-    Ok(state)
+    Ok(json!({"accounts": accounts, "grant": binding, "retry": retry}))
 }
 
 fn account_error(error: Error) -> events::Error {
@@ -68,12 +74,13 @@ fn account_error(error: Error) -> events::Error {
 }
 
 async fn dispatch(
-    tx: &mut Transaction<'_, Postgres>, key: &Encryption, request: events::Dispatch<'_>,
+    tx: &mut Transaction<'_, Postgres>, key: &Encryption, executor: i32,
+    target: &str, input: &Value, scope: events::Authority<'_>,
 ) -> Result<events::Prepared, events::Error> {
-    let events::Dispatch { launcher, executor, target, input, node, snapshot } = request;
-    let current = grant(tx, launcher, snapshot["mcp_retry_source"].is_string()).await.map_err(process_error)?;
-    let binding = &snapshot["mcp_rest_nodes"][node];
-    if current != snapshot["mcp_rest"] || binding["agent"] != executor || binding["service"] != target {
+    let retry = scope.binding["retry"].as_bool().ok_or(events::Error::Denied)?;
+    let current = grant(tx, scope.launcher, retry).await.map_err(process_error)?;
+    let binding = &scope.binding["accounts"][scope.node];
+    if current != scope.binding["grant"] || binding["agent"] != executor || binding["service"] != target {
         return Err(events::Error::Denied);
     }
     let (version, prepared) = versioned(tx, key, executor, target, input).await.map_err(process_error)?;

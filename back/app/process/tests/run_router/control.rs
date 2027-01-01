@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crate::app::process::{scheduled_admission::admit_calendar, scheduled_worker};
+use crate::app::process::{scheduled_admission::admit, scheduled_worker};
 
 use super::{realtime::seed_definition, *};
 
@@ -36,9 +36,12 @@ async fn postgres_process_pause_resume_replays_and_keeps_terminal_run_immutable(
     .unwrap();
     let (agent, definition, share) = seed_definition(&pool, owner.id, &marker).await;
     let mut tx = pool.begin().await.unwrap();
-    let run = admit_calendar(&mut tx, agent, definition, Uuid::new_v4(), false)
+    let run = admit(&mut tx, crate::app::process::scheduled_admission::Launch {
+            agent, definition, key: format!("event:test:{}", Uuid::new_v4()),
+            requester: None, automatic: false,
+        })
         .await
-        .unwrap();
+        .unwrap().0;
     tx.commit().await.unwrap();
 
     let browser = ControlServer::start(&pool).await;
@@ -122,9 +125,12 @@ async fn postgres_process_breakpoints_stop_exact_frozen_occurrences_with_live_co
     .unwrap();
     let (agent, definition, share) = seed_definition(&pool, owner.id, &marker).await;
     let mut tx = pool.begin().await.unwrap();
-    let run = admit_calendar(&mut tx, agent, definition, Uuid::new_v4(), false)
+    let run = admit(&mut tx, crate::app::process::scheduled_admission::Launch {
+            agent, definition, key: format!("event:test:{}", Uuid::new_v4()),
+            requester: None, automatic: false,
+        })
         .await
-        .unwrap();
+        .unwrap().0;
     tx.commit().await.unwrap();
     sqlx::query(
         "UPDATE public.process_definitions
@@ -268,8 +274,11 @@ async fn postgres_process_step_consumes_one_occurrence_under_live_rights_and_wor
     ).bind(owner.role).execute(&pool).await.unwrap();
     let (agent, definition, share) = seed_definition(&pool, owner.id, &marker).await;
     let mut tx = pool.begin().await.unwrap();
-    let run = admit_calendar(&mut tx, agent, definition, Uuid::new_v4(), false)
-        .await.unwrap();
+    let run = admit(&mut tx, crate::app::process::scheduled_admission::Launch {
+            agent, definition, key: format!("event:test:{}", Uuid::new_v4()),
+            requester: None, automatic: false,
+        })
+        .await.unwrap().0;
     tx.commit().await.unwrap();
     let grant = Uuid::new_v4();
     sqlx::query("INSERT INTO public.share_grants(id,share_id,user_id) VALUES($1,$2,$3)")
@@ -425,8 +434,11 @@ async fn postgres_process_cancel_confirms_only_local_stops_under_live_control_ri
     };
     let launch = || async {
         let mut tx = pool.begin().await.unwrap();
-        let run = admit_calendar(&mut tx, agent, definition, Uuid::new_v4(), false)
-            .await.unwrap();
+        let run = admit(&mut tx, crate::app::process::scheduled_admission::Launch {
+            agent, definition, key: format!("event:test:{}", Uuid::new_v4()),
+            requester: None, automatic: false,
+        })
+            .await.unwrap().0;
         tx.commit().await.unwrap();
         run
     };

@@ -10,21 +10,16 @@ pub(in crate::app::process) const BY_KEY_SELECT_WORK_ID: &str = "SELECT id,reque
                 launch_snapshot->>'external_dispatch_work_id' IS NOT DISTINCT FROM work_id::text AS bound
          FROM public.process_runs
          WHERE launcher_agent_id=$1 AND process_id=$2
-          AND (idempotency_key=$3 OR (idempotency_key=$4
-              AND launch_snapshot->>'external_dispatch_retry_source' IS NULL
-              AND launch_snapshot->>'goal_cycle' IS NULL
-              AND launch_snapshot->>'calendar_trigger' IS NULL
-              AND launch_snapshot->>'mcp_request' IS NULL
-              AND requester_user_id IS NOT NULL))
-          AND engine_code='n8n' AND deleted_at IS NULL
-         ORDER BY (idempotency_key=$3) DESC LIMIT 1 FOR UPDATE";
+          AND idempotency_key=$3
+          AND engine_code=$4 AND deleted_at IS NULL
+         LIMIT 1 FOR UPDATE";
 
 pub(in crate::app::process) const FIND_DUPLICATE_RUN: &str = "SELECT id,requester_user_id,work_id,caller_node_attempt_id,status,engine_run_id,true AS deduplicated,
                 (await_work_id IS NOT NULL OR await_resolved_at IS NOT NULL) AS attached,
                 launch_snapshot->>'external_dispatch_work_id' IS NOT DISTINCT FROM work_id::text AS bound
          FROM public.process_runs
          WHERE launcher_agent_id=$1 AND process_id=$2 AND content_fingerprint=$3
-           AND engine_code='n8n' AND deleted_at IS NULL
+           AND engine_code=$5 AND deleted_at IS NULL
            AND created_at>=clock_timestamp()-$4::integer*interval '1 second'
          ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE";
 
@@ -32,7 +27,7 @@ pub(in crate::app::process) const ADMIT_INSERT_RUNS: &str = "INSERT INTO public.
             id,process_id,launcher_agent_id,requester_user_id,work_id,
             parent_run_id,root_run_id,caller_node_attempt_id,launch_snapshot,
             engine_code,correlation_id,callback_token,input,idempotency_key,content_fingerprint)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'n8n',$10,$11,$12,$13,$14)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$15,$10,$11,$12,$13,$14)
          ON CONFLICT(launcher_agent_id,process_id,idempotency_key)
             WHERE idempotency_key IS NOT NULL DO NOTHING";
 
@@ -60,20 +55,20 @@ pub(in crate::app::process) const ACTOR_SELECT_RUNS: &str = "SELECT requester_us
                 launch_snapshot->>'external_dispatch_retry_source' IS NOT NULL,
                 process_id,launch_snapshot->>'workflow_id' FROM public.process_runs
          WHERE id=$1 AND launcher_agent_id=$2 AND requester_user_id IS NOT NULL AND deleted_at IS NULL
-           AND engine_code='n8n' AND launch_snapshot->>'external_dispatch_runtime'='rust'
+           AND engine_code=$3 AND launch_snapshot->>'access'='user'
            AND launch_snapshot ? 'external_dispatch_role_id' FOR SHARE";
 
 pub(in crate::app::process) const RESTART_SELECT_RUNS: &str = "SELECT r.id,r.process_id,r.launcher_agent_id,d.engine_process_id,r.status,
                 r.input,r.work_id,r.parent_run_id,r.root_run_id,r.caller_node_attempt_id,r.launch_snapshot
          FROM public.process_runs r JOIN public.agents a ON a.id=r.launcher_agent_id
          JOIN public.process_definitions d ON d.id=r.process_id
-         WHERE r.id=$1 AND r.deleted_at IS NULL AND r.engine_code='n8n'
+         WHERE r.id=$1 AND r.deleted_at IS NULL AND r.engine_code=$4
            AND a.deleted_at IS NULL AND ($2 OR a.user_id=$3)
          FOR UPDATE OF r FOR SHARE OF a,d";
 
-pub(in crate::app::process) const ENSURE_SELECT_RUNS: &str = "SELECT work_id,await_work_id,engine_code='n8n' FROM public.process_runs
+pub(in crate::app::process) const ENSURE_SELECT_RUNS: &str = "SELECT work_id,await_work_id,engine_code=$3 FROM public.process_runs
          WHERE id=$1 AND launcher_agent_id=$2 AND deleted_at IS NULL
-           AND (engine_code='n8n' OR (engine_code='galaris' AND launch_snapshot->>'mcp_dispatch_runtime'='rust'))
+           AND (engine_code=$3 OR (engine_code='galaris' AND launch_snapshot->>'access'='delegated'))
          FOR UPDATE";
 
 pub(in crate::app::process) const ENSURE_UPDATE_RUNS: &str = "UPDATE public.process_runs

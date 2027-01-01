@@ -466,7 +466,7 @@ pub(in crate::app::process) async fn seed_run(pool: &PgPool, agent: i32, work: U
                     jsonb_build_object('last_refresh_error','Synthetic timeout',
                                        'native',jsonb_build_object('execution_profile',$8::text)),
                     '{\"opaque\":true}',
-                    jsonb_build_object('calendar_dispatch_runtime','rust','process_label','Fixture')
+                    jsonb_build_object('access','assignment','process_label','Fixture')
              FROM definition RETURNING id
          )
          INSERT INTO public.process_run_events(run_id,source,event_type,payload)

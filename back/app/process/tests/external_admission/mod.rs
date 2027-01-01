@@ -127,7 +127,7 @@ async fn postgres_process_external_admission_serializes_replays_before_dispatch(
         "SELECT count(*)=1 AND bool_and(r.idempotency_key='first' AND r.requester_user_id=$2
            AND j.status='pending' AND j.attempts=0 AND r.engine_run_id IS NULL
            AND r.input=r.launch_snapshot->'input' AND r.input=$3
-           AND r.launch_snapshot->>'external_dispatch_runtime'='rust'
+           AND r.launch_snapshot->>'access'='user'
            AND r.launch_snapshot->>'external_dispatch_role_id'=$4
            AND length(r.callback_token)=56 AND length(r.content_fingerprint)=64
            AND (SELECT array_agg(e.event_type::text ORDER BY e.id)
@@ -135,30 +135,6 @@ async fn postgres_process_external_admission_serializes_replays_before_dispatch(
          FROM public.process_runs r JOIN public.process_start_jobs j ON j.run_id=r.id WHERE process_id=$1"
     ).bind(definition).bind(owner.0).bind(&body["input"]).bind(owner.1.to_string()).fetch_one(&pool).await.unwrap();
     assert!(saved);
-    // Older versions accepted public keys with reserved prefixes. Only a
-    // matching public receipt is eligible for replay under the new spelling.
-    let mut legacy = body.clone();
-    legacy["idempotency_key"] = json!("goal-cycle:legacy");
-    sqlx::query("UPDATE public.process_runs SET idempotency_key=$2 WHERE id=$1")
-        .bind(Uuid::parse_str(id).unwrap())
-        .bind("goal-cycle:legacy")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let previous = launch(&owner_token, &legacy)
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
-    assert_eq!(previous["deduplicated"], true);
-    assert_eq!(previous["run_id"], id);
-    sqlx::query("UPDATE public.process_runs SET idempotency_key='first' WHERE id=$1")
-        .bind(Uuid::parse_str(id).unwrap())
-        .execute(&pool)
-        .await
-        .unwrap();
-
     external_dispatch::tests::verify(
         &state,
         agent,

@@ -16,7 +16,8 @@ async fn detail(
     // stale database contents. The native worker owns its paused/queued states.
     let (launcher,engine,previous,duration):(i32,String,Option<Value>,Option<f64>)=sqlx::query_as(
         statements::DETAIL_SELECT_COALESCE).bind(id).bind(op==Change::Refresh)
-       .fetch_optional(&mut **tx).await.map_err(database)?.ok_or(DENIED)?;
+       .bind(crate::app::process::capabilities::external::service_code())
+        .fetch_optional(&mut **tx).await.map_err(database)?.ok_or(DENIED)?;
     let owner = op == Change::Analyze;
     if !owner || engine != "galaris" && launcher != agent {
         match level {

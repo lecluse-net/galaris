@@ -35,24 +35,25 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new().route("/api/processes/runs/{id}/events", post(receive))
 }
 
-const AUTH_HEADER: &str = "PROCESS_N8N_CALLBACK_AUTH_HEADER";
 
 pub(super) async fn authenticated(
     db: &mut PgConnection,
     headers: &HeaderMap,
     expected: &str,
 ) -> Result<bool, ApiError> {
-    let stored = params::stored_value_in(db, AUTH_HEADER).await?;
-    matches_token(headers, expected, stored.as_deref())
+    let header = crate::app::process::capabilities::external::keys().await?.callback_header;
+    let stored = params::stored_value_in(db, header).await?;
+    matches_token(header, headers, expected, stored.as_deref())
 }
 
 fn matches_token(
+    header: &str,
     headers: &HeaderMap,
     expected: &str,
     stored: Option<&str>,
 ) -> Result<bool, ApiError> {
     let header_name =
-        params::normalized_runtime_value(AUTH_HEADER, stored).ok_or_else(ApiError::internal)?;
+        params::normalized_runtime_value(header, stored).ok_or_else(ApiError::internal)?;
     let candidate = match headers.get(&header_name) {
         Some(value) if !value.is_empty() => value.as_bytes(),
         _ => headers
@@ -215,9 +216,10 @@ impl Callback {
                 localized(headers, ["Run not found.", "Exécution introuvable.", "未找到运行。"]),
             )
         })?;
-        let settings = params::stored_values_in(&mut **tx, &[AUTH_HEADER, sanitize::NAME]).await?;
+        let header = crate::app::process::capabilities::external::keys().await?.callback_header;
+        let settings = params::stored_values_in(&mut **tx, &[header, sanitize::NAME]).await?;
         let setting = |name: &str| settings.get(name).and_then(Option::as_deref);
-        if !matches_token(headers, &token, setting(AUTH_HEADER))? {
+        if !matches_token(header, headers, &token, setting(header))? {
             metrics::callback_auth_failure(&engine);
             return Err(ApiError::new(
                 StatusCode::UNAUTHORIZED,

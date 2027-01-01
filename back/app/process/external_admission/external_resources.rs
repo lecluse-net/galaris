@@ -58,7 +58,8 @@ pub(in crate::app::process) async fn actor(
     };
     let (user,role,retry,definition,workflow) = sqlx::query_as::<_,(i32,Option<i32>,bool,i32,String)>(
         statements::ACTOR_SELECT_RUNS,
-    ).bind(run).bind(agent).fetch_optional(&mut **tx).await?.ok_or_else(denied)?;
+    ).bind(run).bind(agent).bind(crate::app::process::capabilities::external::service_code())
+        .fetch_optional(&mut **tx).await?.ok_or_else(denied)?;
     let grants = super::super::run_access::Grants::lock_execution(tx, user, role).await?;
     if !grants.any(if retry {
         super::super::external_refresh::CONTROL

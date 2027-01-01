@@ -270,7 +270,7 @@ async fn retry(
         Some(id),
         archived,
         review,
-        source.launch_snapshot["http_actor_assignments"]
+        source.launch_snapshot["launch_assignments"]
             .as_object()
             .or_else(|| source.launch_snapshot["actor_assignments"].as_object())
             .filter(|map| !map.is_empty()),

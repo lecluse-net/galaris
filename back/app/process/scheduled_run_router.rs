@@ -118,9 +118,7 @@ async fn context(
     // link needs its own ACL or a delegation covering that run's launcher.
     sqlx::query(crate::app::process::persistence::DISABLE_JIT).execute(&mut *db).await?;
     let access = crate::app::process::capabilities::visibility(db, agent).await?;
-    let local = "coalesce((r.launch_snapshot->>'calendar_dispatch_runtime'='rust'
-                  OR r.launch_snapshot->>'mcp_dispatch_runtime'='rust'
-                  OR r.launch_snapshot->>'http_dispatch_runtime'='rust' OR r.launch_snapshot->>'event_dispatch_runtime'='rust')
+    let local = "coalesce(r.launch_snapshot->>'access' IN ('assignment','delegated','user','subscription')
                   AND r.engine_metadata#>>'{native,execution_profile}'=$6, false)";
     sqlx::query_as(sqlx::AssertSqlSafe(statements::context_select_runs(&local, &CAN_CANCEL)))
     .bind(id)

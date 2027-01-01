@@ -186,7 +186,7 @@ async fn draft(
     }
     let roles = snapshot["actor_assignments"]
         .as_object()
-        .or_else(|| snapshot["http_actor_assignments"].as_object());
+        .or_else(|| snapshot["launch_assignments"].as_object());
     let mut graph = selection.graph();
     if let Some(graph) = &mut graph {
         native_launch::assign(graph, roles).ok_or_else(unsupported)?;

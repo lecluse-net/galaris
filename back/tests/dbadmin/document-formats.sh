@@ -109,7 +109,7 @@ if document_formats_result=$(dbadmin synchronize --mode test 2>&1); then
     exit 1
 fi
 [[ "$document_formats_result" == *'"verdict":"fatal"'* &&
-   "$document_formats_result" == *'app.process.document_format_constraints'* &&
+   "$document_formats_result" == *'app.document.format_constraints'* &&
    "$document_formats_result" == *'Conflicting persisted document format constraints'* ]]
 test "$(database -c "SELECT EXISTS(SELECT FROM pg_attribute WHERE attrelid='public.documents'::regclass
     AND attname='document_type' AND NOT attisdropped)
@@ -128,7 +128,7 @@ database -c "UPDATE public.process_runs SET launch_snapshot=e.launch
 document_formats_result=$(dbadmin synchronize --mode test)
 [[ "$document_formats_result" == *'"verdict":"converged"'* &&
    "$document_formats_result" == *'"key":"app.document.format_column","phase":"after_expand","status":"applied"'* &&
-   "$document_formats_result" == *'"key":"app.process.document_format_constraints","phase":"after_dataset","status":"applied"'* ]]
+   "$document_formats_result" == *'"key":"app.document.format_constraints","phase":"after_dataset","status":"applied"'* ]]
 
 test "$(database -c "SELECT EXISTS(SELECT FROM pg_trigger t JOIN pg_attribute a
     ON a.attrelid=t.tgrelid AND a.attnum=ANY(t.tgattr)
@@ -184,7 +184,7 @@ document_formats_result=$(dbadmin synchronize --mode test)
    "$document_formats_result" == *'"schema_changed":false'* &&
    "$document_formats_result" != *'"status":"applied"'* &&
    "$document_formats_result" != *'"key":"app.document.format_column"'* &&
-   "$document_formats_result" != *'"key":"app.process.document_format_constraints"'* ]]
+   "$document_formats_result" != *'"key":"app.document.format_constraints"'* ]]
 test "$(document_formats_replay_snapshot)" = "$document_formats_before_replay"
 
 database <<'SQL' >/dev/null

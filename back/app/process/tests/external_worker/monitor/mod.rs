@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub(in crate::app::process) async fn verify_unrelated(state: &AppState, id: Uuid) {
     let version: String = sqlx::query_scalar(
         "UPDATE public.process_runs SET
-           launch_snapshot=launch_snapshot||jsonb_build_object('external_dispatch_runtime','rust'),
+           launch_snapshot=launch_snapshot||jsonb_build_object('access','user'),
            updated_at='epoch' WHERE id=$1 RETURNING xmin::text"
     ).bind(id).fetch_one(&state.pool).await.unwrap();
     poll(state, id, version).await.unwrap();
@@ -34,7 +34,7 @@ pub(in crate::app::process) async fn verify(state: &AppState, id: Uuid, calls: &
     assert!(candidate(0).await.is_none(), "skip unmarked runs");
     sqlx::query(
         "UPDATE public.process_runs SET
-        launch_snapshot=launch_snapshot||jsonb_build_object('external_dispatch_runtime','rust'),
+        launch_snapshot=launch_snapshot||jsonb_build_object('access','user'),
         engine_metadata=jsonb_build_object('next_refresh_at',now()+interval '1 day')
         WHERE id=$1",
     )

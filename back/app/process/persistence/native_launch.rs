@@ -4,15 +4,15 @@ pub(in crate::app::process) const CHECK_PARTICIPANT_SELECT_DEFINITION_REVISIONS:
 
 pub(in crate::app::process) const FIND_DUPLICATE_RUN: &str = "SELECT id,status,engine_run_id,true AS deduplicated,launch_snapshot->>'start_event_id' AS start_event_id,
          coalesce(deleted_at IS NULL AND engine_code='galaris' AND requester_user_id=$3
-           AND launch_snapshot->>'http_dispatch_runtime'='rust'
-           AND (launch_snapshot->'http_actor_assignments') IS NOT DISTINCT FROM $9::jsonb
+           AND launch_snapshot->>'access'='user'
+           AND (launch_snapshot->'launch_assignments') IS NOT DISTINCT FROM $9::jsonb
            AND (launch_snapshot->'bpmn_participant') IS NOT DISTINCT FROM $10::jsonb
-           AND (launch_snapshot->>'http_retry_source') IS NOT DISTINCT FROM $7::text
+           AND (launch_snapshot->>'retry_source') IS NOT DISTINCT FROM $7::text
            AND (launch_snapshot#>>'{retry_checkpoint,revision}') IS NOT DISTINCT FROM $8::text,false) AS owned
          FROM public.process_runs WHERE launcher_agent_id=$1 AND process_id=$2
            AND (idempotency_key=$4 OR (content_fingerprint=$5 AND deleted_at IS NULL AND requester_user_id=$3
                  AND NOT starts_with(coalesce(idempotency_key,''),'lab-process-case:')
-                 AND (launch_snapshot->>'http_retry_source') IS NOT DISTINCT FROM $7::text
+                 AND (launch_snapshot->>'retry_source') IS NOT DISTINCT FROM $7::text
                  AND (launch_snapshot#>>'{retry_checkpoint,revision}') IS NOT DISTINCT FROM $8::text
                  AND created_at>=clock_timestamp()-$6::integer*interval '1 second'))
          ORDER BY created_at DESC,id DESC LIMIT 1";

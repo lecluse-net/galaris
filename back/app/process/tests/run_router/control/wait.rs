@@ -73,9 +73,12 @@ async fn postgres_process_named_wait_consumes_one_delivery_and_stops_on_cancel()
         Scenario::Unrecorded,
     ] {
         let mut tx = pool.begin().await.unwrap();
-        let run = admit_calendar(&mut tx, agent, definition, Uuid::new_v4(), false)
+        let run = admit(&mut tx, crate::app::process::scheduled_admission::Launch {
+            agent, definition, key: format!("event:test:{}", Uuid::new_v4()),
+            requester: None, automatic: false,
+        })
             .await
-            .unwrap();
+            .unwrap().0;
         tx.commit().await.unwrap();
         let step = || scheduled_worker::step_selected(&pool, None, Some(run));
         for _ in 0..3 {
@@ -225,9 +228,12 @@ async fn postgres_process_timer_keeps_one_deadline_across_pause_and_worker_recov
     let token = owner.token(&browser.key);
     for cancel in [false, true] {
         let mut tx = pool.begin().await.unwrap();
-        let run = admit_calendar(&mut tx, agent, definition, Uuid::new_v4(), false)
+        let run = admit(&mut tx, crate::app::process::scheduled_admission::Launch {
+            agent, definition, key: format!("event:test:{}", Uuid::new_v4()),
+            requester: None, automatic: false,
+        })
             .await
-            .unwrap();
+            .unwrap().0;
         tx.commit().await.unwrap();
         let step = || scheduled_worker::step_selected(&pool, None, Some(run));
         for _ in 0..3 {
@@ -319,9 +325,12 @@ async fn postgres_process_timer_keeps_one_deadline_across_pause_and_worker_recov
             .await
             .unwrap();
         let mut tx = pool.begin().await.unwrap();
-        let run = admit_calendar(&mut tx, agent, definition, Uuid::new_v4(), false)
+        let run = admit(&mut tx, crate::app::process::scheduled_admission::Launch {
+            agent, definition, key: format!("event:test:{}", Uuid::new_v4()),
+            requester: None, automatic: false,
+        })
             .await
-            .unwrap();
+            .unwrap().0;
         tx.commit().await.unwrap();
         let step = || scheduled_worker::step_selected(&pool, None, Some(run));
         for _ in 0..3 {

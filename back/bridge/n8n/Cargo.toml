@@ -18,6 +18,7 @@ galaris-core-tls = { path = "../../core/tls" }
 galaris-core-user = { path = "../../core/user" }
 galaris-app-process = { path = "../../app/process" }
 axum.workspace = true
+chrono.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
@@ -27,7 +28,6 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-chrono.workspace = true
 jsonwebtoken.workspace = true
 sqlx.workspace = true
 tokio-util.workspace = true

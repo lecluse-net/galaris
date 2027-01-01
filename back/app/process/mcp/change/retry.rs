@@ -37,7 +37,7 @@ async fn resolve(
     } else {
         args["idempotency_key"].as_str().ok_or(INVALID)?.to_owned()
     };
-    let assignments = frozen["http_actor_assignments"]
+    let assignments = frozen["launch_assignments"]
         .as_object()
         .or_else(|| frozen["actor_assignments"].as_object());
     let launch = json!({"agent_id":launcher,"workflow_id":workflow,"input":launch_input,"typed_values":true,

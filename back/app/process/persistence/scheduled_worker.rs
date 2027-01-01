@@ -1,7 +1,5 @@
 pub(in crate::app::process) const ELIGIBLE: &str = "FROM public.process_runs r WHERE r.status IN ('queued','running') AND r.deleted_at IS NULL
-           AND r.engine_code='galaris' AND (r.launch_snapshot->>'calendar_dispatch_runtime'='rust'
-                OR r.launch_snapshot->>'event_dispatch_runtime'='rust'
-                OR r.launch_snapshot->>'mcp_dispatch_runtime'='rust' OR r.launch_snapshot->>'http_dispatch_runtime'='rust')
+           AND r.engine_code='galaris' AND r.launch_snapshot->>'access' IN ('assignment','subscription','delegated','user')
            AND (r.engine_metadata#>>'{native,execution_profile}'=$1
              OR CASE WHEN r.launch_snapshot->'native_import'='true'::jsonb
                      THEN jsonb_array_length(r.launch_snapshot->'files') >
@@ -88,7 +86,7 @@ pub(in crate::app::process) const FAIL_UPDATE_NODE_ATTEMPTS: &str = "UPDATE publ
 
 pub(in crate::app::process) const FAIL_UPDATE_RUNS: &str = "UPDATE public.process_runs SET status='error',output=NULL,finished_at=clock_timestamp(),
          updated_at=clock_timestamp(),error_code=$2,
-         error_message=CASE WHEN $2 IN ('calendar_process_unavailable','goal_process_unavailable') THEN 'The scheduled process is no longer available to its agent'
+         error_message=CASE WHEN $2 = 'process_unavailable' THEN 'The scheduled process is no longer available to its agent'
                             WHEN $2='process_unavailable' THEN 'The Process is no longer available to its requester'
                             WHEN $2='process_attachment_unavailable' THEN 'A Process input attachment is no longer available'
                             WHEN $2='remote_python_stop_unconfirmed' THEN 'The Python runner did not confirm sandbox removal'

@@ -178,7 +178,7 @@ pub async fn authorize_decision(
         return Ok(super::native_launch::still_allowed(db, d.run, &snapshot, true)
             .await?.then_some(spec.selector));
     }
-    let by_agent = snapshot["scheduled_by_agent"].as_bool().unwrap_or(false);
+    let by_agent = snapshot["automatic_start"].as_bool().unwrap_or(false);
     Ok(visible_definition(db, d.agent, definition, by_agent)
         .await?
         .is_some_and(|current| {

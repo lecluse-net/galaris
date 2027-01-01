@@ -13,19 +13,17 @@ impl From<Error> for events::Failure {
 }
 
 pub fn subscribe() {
+    events::register(super::SERVICE_CODE);
+    events::HEALTH.subscribe(|(state, headers)| Box::pin(super::health::check(state, headers)))
+        .expect("unique external health responder");
     events::SETTINGS.subscribe(|()| Box::pin(async {
-        events::Keys { api: configuration::API_SETTINGS, launch: configuration::LAUNCH_SETTINGS }
+        events::Keys { callback_header: "PROCESS_N8N_CALLBACK_AUTH_HEADER", api: configuration::API_SETTINGS, launch: configuration::LAUNCH_SETTINGS }
     })).expect("unique external settings responder");
     events::START.subscribe(|request| Box::pin(start(request)))
         .expect("unique external launch responder");
     events::OPEN.subscribe(|(key, settings)| Box::pin(async move {
         let engine = Arc::new(configuration::prepare_discovery(key, settings)?);
         let session = events::Engine::new(engine.timeout());
-        let health = engine.clone();
-        session.health.subscribe(Box::new(move |()| {
-            let engine = health.clone();
-            Box::pin(async move { engine.health().await.map_err(Into::into) })
-        })).ok()?;
         let discover = engine.clone();
         session.discover.subscribe(Box::new(move |()| {
             let engine = discover.clone();

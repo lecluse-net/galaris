@@ -22,7 +22,8 @@ pub(in crate::app::process) async fn ensure(
     )
     .bind(run)
     .bind(agent)
-    .fetch_optional(&mut **tx)
+    .bind(crate::app::process::capabilities::external::service_code())
+        .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Run not found."))?;
     if let (Some(parent), None) = (parent, child) {

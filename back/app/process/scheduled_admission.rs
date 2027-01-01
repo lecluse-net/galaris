@@ -9,8 +9,8 @@ use uuid::Uuid;
 
 use super::{execution_plan::Plan, scheduled_definition};
 
-mod goal;
-pub use goal::admit_goal;
+mod launch;
+pub use launch::{Launch, admit};
 #[cfg(all(test, galaris_server))]
 pub use super::external_dispatch::check_scheduled_delivery;
 
@@ -59,68 +59,9 @@ pub(super) async fn scheduled_plan(
         .await
         .map_err(|_| Error::Unavailable)?;
     tx.commit().await?;
-    origin["native_scheduled_requester"] = json!(user);
+    origin["assigned_principal"] = json!(user);
     origin["native_work_requester"] = json!(user);
     Ok(plan)
-}
-
-pub async fn admit_calendar(
-    db: &mut PgConnection,
-    agent: i32,
-    definition: i32,
-    trigger: Uuid,
-    scheduled_by_agent: bool,
-) -> Result<Uuid, Error> {
-    let key = format!("calendar-trigger:{trigger}");
-    sqlx::query(statements::ADMIT_CALENDAR_SELECT)
-        .bind(format!("galaris-process-admit:{agent}:{definition}"))
-        .execute(&mut *db)
-        .await?;
-    let definition_row = visible_definition(db, agent, definition, scheduled_by_agent)
-        .await?
-        .ok_or(Error::Unavailable)?;
-    let existing: Option<Uuid> = sqlx::query_scalar(
-        statements::ADMIT_CALENDAR_SELECT_RUNS,
-    )
-    .bind(agent)
-    .bind(definition)
-    .bind(&key)
-    .fetch_optional(&mut *db)
-    .await?;
-    if let Some(run) = existing {
-        return Ok(run);
-    }
-
-    if definition_row.engine == "n8n" {
-        return goal::external(db,agent,definition,definition_row,&key,None,
-            json!({"calendar_trigger":true,"calendar_trigger_id":trigger,"calendar_dispatch_runtime":"rust",
-                "scheduled_by_agent":scheduled_by_agent})).await;
-    }
-    if definition_row.engine != "galaris" {
-        return Err(Error::Unsupported);
-    }
-    let xml = definition_row.xml.as_deref().ok_or(Error::Unsupported)?;
-    let graph = super::signal_starts::projection::select(xml, None, &Value::Null)?
-        .graph()
-        .ok_or(Error::Unsupported)?;
-    let mut origin = json!({"scheduled_definition_id":definition,"calendar_trigger":true,
-        "scheduled_by_agent":scheduled_by_agent,"calendar_dispatch_runtime":"rust"});
-    let plan = scheduled_plan(db, agent, None, &graph, &mut origin).await?;
-    let input = plan.input(&Map::new()).map_err(|_| Error::Unavailable)?;
-    enqueue(
-        db,
-        agent,
-        definition,
-        definition_row,
-        plan,
-        graph,
-        input,
-        Some(&key),
-        origin,
-        None,
-        None,
-    )
-    .await
 }
 
 pub(super) struct Human<'a> {
@@ -197,10 +138,6 @@ pub(super) async fn record(
         .as_object_mut()
         .ok_or(Error::Unavailable)?
         .extend(origin.as_object().cloned().ok_or(Error::Unavailable)?);
-    if human.is_some()
-        || snapshot["event_dispatch_runtime"] == "rust"
-        || snapshot["mcp_dispatch_runtime"] == "rust"
-        || snapshot["calendar_dispatch_runtime"] == "rust"
     {
         let bundle = sqlx::query_scalar::<_, Option<Value>>(
             statements::RECORD_SELECT_DEFINITION_REVISIONS,
@@ -233,7 +170,7 @@ pub(super) async fn record(
     .bind(Value::Object(origins.clone()))
     .bind(work)
     .bind(human.as_ref().map(|h| h.user).or_else(||
-        snapshot["native_scheduled_requester"].as_i64().and_then(|n| i32::try_from(n).ok())))
+        snapshot["assignment_user"].as_i64().or_else(|| snapshot["assigned_principal"].as_i64()).and_then(|n| i32::try_from(n).ok())))
     .bind(human.as_ref().map(|h| h.fingerprint))
     .execute(&mut *db)
     .await?;
@@ -258,7 +195,7 @@ pub(super) struct Definition {
     pub(super) revision: i32,
 }
 
-async fn automatic_start(db: &mut PgConnection, agent: i32) -> Result<bool, sqlx::Error> {
+async fn automatic_allowed(db: &mut PgConnection, agent: i32) -> Result<bool, sqlx::Error> {
     super::capabilities::engines::AUTOMATIC.emit((db, agent)).await
         .map_err(super::capabilities::unavailable)?
 }
@@ -288,9 +225,9 @@ pub(super) async fn visible_definition(
     db: &mut PgConnection,
     agent: i32,
     definition: i32,
-    scheduled_by_agent: bool,
+    automatic_start: bool,
 ) -> Result<Option<Definition>, sqlx::Error> {
-    if scheduled_by_agent && !automatic_start(db, agent).await? {
+    if automatic_start && !automatic_allowed(db, agent).await? {
         return Ok(None);
     }
     let engines = crate::app::process::capabilities::engines::catalogue(db, false).await?;

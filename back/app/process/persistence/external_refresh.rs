@@ -3,7 +3,7 @@ pub(in crate::app::process) const LOAD_LOCKED_SELECT_RUNS: &str = "SELECT r.id,r
                 r.xmin::text AS version
          FROM public.process_runs r JOIN public.agents a ON a.id=r.launcher_agent_id
          JOIN public.process_definitions d ON d.id=r.process_id
-         WHERE r.id=$1 AND r.deleted_at IS NULL AND r.engine_code='n8n'
+         WHERE r.id=$1 AND r.deleted_at IS NULL AND r.engine_code=$3
            AND ($2::integer IS NULL OR (a.user_id=$2 AND a.deleted_at IS NULL))
          FOR UPDATE OF r FOR SHARE OF a,d";
 

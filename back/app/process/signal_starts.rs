@@ -204,7 +204,7 @@ pub(super) async fn admit(
             snapshot["start_message_route"]==route.unwrap_or(Value::Null)).then_some(id));
     }
     let xml = def.xml.as_deref().ok_or(Error::Unavailable)?;
-    let mut origin = json!({"event_dispatch_runtime":"rust"});
+    let mut origin = json!({"access":"subscription"});
     origin[field] = event.clone();
     if let Some(route) = route {
         if route["target_requires_participant"] == true {

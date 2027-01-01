@@ -116,6 +116,9 @@ Inference agrège les consommations des exécutions visibles. Conversation assoc
 les salons aux exécutions. Pour la rétention, Work, Conversation et Lab indiquent
 les références protégées dans la transaction en cours. Les réponses aux
 événements permettent au moteur de poursuivre sans importer ces domaines.
+Les migrations métier restent dans le domaine propriétaire. Ainsi, Document
+convertit les contraintes de format dans les définitions de processus, leurs
+révisions et les instantanés des exécutions.
 Les graphes acceptés utilisent le format v2 et les sélections passent par les
 profils de modèles. Le module n’a jamais été publié.
 
@@ -398,6 +401,14 @@ cours. File Share interprète les URI et ouvre les flux. Services traduit
 les commandes, établit les autorisations REST et compare les comptes
 avec le reçu au moment de l’envoi. Les abonnés renvoient des données
 au moteur. Le serveur assure leur branchement sans module intermédiaire.
+
+Le 1er janvier 2027, Goal et Calendar utilisent la même admission. Leur clé
+d’événement déduplique le lancement. Le moteur conserve le contexte
+d’autorisation et suit le run sans relire le producteur. Le module
+`app.process_runner` traduit les données de l’activité en requête pour le
+bac à sable. Services répond à une demande REST unique pour lier les
+comptes ou préparer un envoi. Le bridge n8n déclare son code et ses clés de
+configuration, vérifie les identifiants distants et produit le diagnostic.
 
 ## Configuration, exécution et événements métier du 1er janvier 2027
 

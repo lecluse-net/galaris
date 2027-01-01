@@ -109,7 +109,7 @@ pub async fn read_observed(
     let mut observed = None;
     let value=match op{
         Op::Engines => json!(crate::app::process::capabilities::engines::references_in(
-            &mut **tx, super::engine_services::ENGINES,
+            &mut **tx, &super::engine_services::engines(),
         ).await.map_err(storage)?),
         Op::List|Op::Get=>{
             let selected=if data["agent_id"].is_null(){None}else{Some(integer(&data["agent_id"])?)};
@@ -119,7 +119,8 @@ pub async fn read_observed(
             if limit < 1{return Err(INVALID)}
             let engines = super::capabilities::engines::catalogue(tx, false).await.map_err(storage)?;
             let mut rows:Vec<Metadata>=sqlx::query_as(statements::READ_OBSERVED_SELECT_DEFINITIONS)
-              .bind(ids).bind(selected).bind(id).bind(limit).bind(engines).fetch_all(&mut **tx).await.map_err(storage)?;
+              .bind(ids).bind(selected).bind(id).bind(limit).bind(engines).bind(crate::app::process::capabilities::external::service_code())
+        .fetch_all(&mut **tx).await.map_err(storage)?;
             if id.is_some(){json!(rows.pop().ok_or(DENIED)?)}else{json!(rows)}
         },
         Op::RunList|Op::RunGet=>{

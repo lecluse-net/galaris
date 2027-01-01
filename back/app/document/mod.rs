@@ -192,6 +192,7 @@ pub(crate) const MODULE: Module = Module {
         &privilege_migration::PRESERVE,
         &privilege_migration::RESTORE,
         &format_migration::TRANSFER,
+        &format_migration::constraints::TRANSFER,
     ],
     ..Module::new("app.document")
 };

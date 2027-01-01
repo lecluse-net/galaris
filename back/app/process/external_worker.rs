@@ -1,4 +1,4 @@
-//! Poll only the n8n outbox owned by this runtime. Discovery is advisory:
+//! Poll only the external provider outbox owned by this runtime. Discovery is advisory:
 //! dispatch rechecks eligibility and claims a single job in its own transaction.
 
 use crate::app::process::persistence::external_worker as statements;
@@ -16,18 +16,14 @@ use crate::core::{
 
 pub(super) mod monitor;
 
-pub(super) const SCOPE: &str = "
-    r.deleted_at IS NULL AND r.engine_code='n8n'
-    AND r.launch_snapshot->>'external_dispatch_runtime'='rust'
+pub(super) fn scope(parameter: &str) -> String {
+    format!("
+    r.deleted_at IS NULL AND r.engine_code={parameter}
     AND r.launch_snapshot->>'authorization_permit' IS NULL
-    AND (coalesce(r.launch_snapshot->>'goal_cycle','false')='false'
-      OR (r.launch_snapshot->'goal_cycle'='true'::jsonb AND r.launch_snapshot->>'goal_dispatch_runtime'='rust'
-          AND starts_with(r.idempotency_key,'goal-cycle:')))
-    AND (coalesce(r.launch_snapshot->>'calendar_trigger','false')='false'
-      OR (r.launch_snapshot->'calendar_trigger'='true'::jsonb
-          AND r.launch_snapshot->>'calendar_dispatch_runtime'='rust'
-          AND coalesce(r.launch_snapshot->>'goal_cycle','false')='false'
-          AND r.idempotency_key='calendar-trigger:' || (r.launch_snapshot->>'calendar_trigger_id')))";
+    AND (r.launch_snapshot->>'access'='user'
+      OR (r.launch_snapshot->>'access'='assignment'
+          AND r.idempotency_key=r.launch_snapshot->>'request_key'))")
+}
 
 // The lease lasts at least 30 seconds, or twice the configured start timeout.
 // Parameter $1 is the engine start timeout, in seconds.
@@ -50,8 +46,9 @@ async fn discover(
     db: impl PgExecutor<'_>,
     timeout: f64,
 ) -> Result<(Vec<i32>, Option<DateTime<Utc>>), sqlx::Error> {
-    sqlx::query_as(sqlx::AssertSqlSafe(statements::discover_select_start_jobs(&PENDING, &SCOPE)))
+    sqlx::query_as(sqlx::AssertSqlSafe(statements::discover_select_start_jobs(&PENDING, scope("$2"))))
     .bind(timeout)
+    .bind(crate::app::process::capabilities::external::service_code())
     .fetch_one(db)
     .await
 }

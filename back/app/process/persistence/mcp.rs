@@ -1,6 +1,6 @@
 use crate::app::process::run_access::{PRINCIPALS, NATIVE_ACL, SHARE_CONFIG, LOCKED_NATIVE_WRITE_ACL, LOCKED_NATIVE_ACL};
 
-pub(in crate::app::process) const READ_OBSERVED_SELECT_DEFINITIONS: &str = "SELECT d.id,d.agent_id,d.service_id,CASE WHEN $5::jsonb->d.service_id::text->>'code' IN ('galaris','fake','n8n')
+pub(in crate::app::process) const READ_OBSERVED_SELECT_DEFINITIONS: &str = "SELECT d.id,d.agent_id,d.service_id,CASE WHEN $5::jsonb->d.service_id::text->>'code' IN ('galaris','fake',$6)
                 THEN $5::jsonb->d.service_id::text->>'code' ELSE '' END AS service_code,
               d.engine_process_id,d.label,d.description,d.created_at,d.updated_at FROM public.process_definitions d
               WHERE d.deleted_at IS NULL AND ($1::integer[] IS NULL OR d.agent_id=ANY($1))
@@ -70,11 +70,10 @@ pub(in crate::app::process) const ADMIT_SELECT_NODE_RUNS: &str = "SELECT r.id,a.
      WHERE n.id=$1 AND a.work_id=$2 AND a.status='accepted' AND r.requester_user_id=$3
      AND n.context->'native_work'=to_jsonb(a.work_id)
      AND r.launch_snapshot->'native_work_requester'=to_jsonb($3::integer)
-     AND (r.launch_snapshot->>'mcp_dispatch_runtime'='rust'
-          OR r.launch_snapshot->>'http_dispatch_runtime'='rust'
-          OR (r.launch_snapshot->'native_scheduled_requester'=to_jsonb($3::integer)
-              AND (r.launch_snapshot->>'event_dispatch_runtime'='rust'
-                  OR r.launch_snapshot->>'calendar_dispatch_runtime'='rust'))) FOR SHARE OF n,a,r";
+     AND (r.launch_snapshot->>'access'='delegated'
+          OR r.launch_snapshot->>'access'='user'
+          OR (r.launch_snapshot->'assigned_principal'=to_jsonb($3::integer)
+              AND r.launch_snapshot->>'access' IN ('subscription','assignment'))) FOR SHARE OF n,a,r";
 
 pub(in crate::app::process) const CALL_UPDATE_NODE_RUNS: &str = "UPDATE public.process_node_runs SET context=(
         CASE WHEN context#>>'{activity_question,status}'='answered'
@@ -111,9 +110,9 @@ pub(in crate::app::process) const DETAIL_SELECT_COALESCE: &str = "SELECT launche
              END
          FROM public.process_runs
          WHERE id=$1 AND deleted_at IS NULL AND await_work_id IS NULL
-           AND engine_code IN ('galaris','n8n','fake') AND
+           AND engine_code IN ('galaris',$3,'fake') AND
            (status IN ('success','error','cancelled') OR (engine_code='galaris' AND $2
-               AND (launch_snapshot->>'mcp_dispatch_runtime'='rust' OR launch_snapshot->>'calendar_dispatch_runtime'='rust')
+               AND launch_snapshot->>'access' IN ('delegated','assignment')
                AND ((status='queued' AND engine_run_id IS NULL) OR engine_metadata#>>'{native,paused}'='true')))
          FOR UPDATE";
 
@@ -123,8 +122,7 @@ pub(in crate::app::process) const SNAPSHOT_SELECT_RUNS: &str = "SELECT process_i
             jsonb_build_object('status',status,'updated_at',updated_at,'revision',engine_metadata#>'{native,debugger_revision}',
             'paused',engine_metadata#>'{native,paused}','plan',encode(sha256(convert_to(launch_snapshot::text,'UTF8')),'hex'))
          FROM public.process_runs WHERE id=$1 AND deleted_at IS NULL AND engine_code='galaris'
-           AND (launch_snapshot->>'calendar_dispatch_runtime'='rust' OR launch_snapshot->>'mcp_dispatch_runtime'='rust'
-           OR launch_snapshot->>'http_dispatch_runtime'='rust' OR launch_snapshot->>'event_dispatch_runtime'='rust')
+           AND launch_snapshot->>'access' IN ('assignment','delegated','user','subscription')
            AND engine_metadata#>>'{native,execution_profile}'=$2 FOR UPDATE";
 
 pub(in crate::app::process) const SNAPSHOT_SELECT_DEFINITIONS_3: &str = "SELECT agent_id,lock_version FROM public.process_definitions
@@ -212,8 +210,8 @@ pub(in crate::app::process) const SNAPSHOT_SELECT_DEFINITIONS_7: &str = "SELECT 
 
 pub(in crate::app::process) const APPLY_SELECT: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1,0))";
 
-pub(in crate::app::process) const APPLY_SELECT_RUNS: &str = "SELECT id,status,engine_run_id,COALESCE(deleted_at IS NULL AND launch_snapshot->>'mcp_dispatch_runtime'='rust'
-         AND launch_snapshot->>'mcp_request'=$4,false) FROM public.process_runs
+pub(in crate::app::process) const APPLY_SELECT_RUNS: &str = "SELECT id,status,engine_run_id,COALESCE(deleted_at IS NULL AND launch_snapshot->>'access'='delegated'
+         AND launch_snapshot->>'request_fingerprint'=$4,false) FROM public.process_runs
          WHERE launcher_agent_id=$1 AND process_id=$2 AND idempotency_key=$3 FOR SHARE";
 
 pub(in crate::app::process) const APPLY_UPDATE_RUNS_3: &str = "UPDATE public.process_runs SET requester_user_id=$2 WHERE id=$1";

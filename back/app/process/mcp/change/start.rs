@@ -176,24 +176,24 @@ async fn admit_rest(
     tx: &mut Tx<'_>, encryption: Option<&crate::core::crypto::Encryption>, agent: i32,
     op: Change, plan: rest::Plan<'_>, state: &mut Value,
 ) -> Result<(), CapabilityError> {
-    let receipt = rest::ADMIT.emit((tx, encryption.ok_or(DENIED)?, agent, op == Change::Retry, plan))
+    let receipt = rest::SERVICE.emit((tx, encryption, rest::Operation::Bind { agent, retry: op == Change::Retry, plan }))
         .await.map_err(|_| CapabilityError::Storage)?.map_err(|error| match error {
             rest::Error::Storage(error) => database(error),
             rest::Error::Rejected => INVALID,
             rest::Error::Unknown => CapabilityError::Storage,
             rest::Error::Denied => DENIED,
         })?;
-    state.as_object_mut().ok_or(INVALID)?.extend(receipt);
+    let rest::Outcome::Binding(binding) = receipt else { return Err(CapabilityError::Storage); };
+    state["service_binding"] = binding;
     Ok(())
 }
 
 fn attach_context(origin: &mut Value, before: &Value) {
     if before["retry"]["id"].is_string() {
-        origin["mcp_retry_source"] = before["retry"]["id"].clone();
+        origin["delegated_retry_source"] = before["retry"]["id"].clone();
     }
-    if before["rest_nodes"].is_object() {
-        origin["mcp_rest"] = before["rest"].clone();
-        origin["mcp_rest_nodes"] = before["rest_nodes"].clone();
+    if let Some(binding) = before.get("service_binding") {
+        origin["service_binding"] = binding.clone();
     }
     if let Some(context) = before["retry_context"].as_object() {
         origin
@@ -275,8 +275,8 @@ pub(super) async fn apply(
         Some((run, status, engine, true)) => (run, status, engine, true),
         Some(_) => return Err(DENIED),
         None => {
-            let mut origin = json!({"mcp_dispatch_runtime":"rust","mcp_request":fingerprint,
-                "native_work_requester":before["activity_owner"],"native_mcp_requester":before["activity_owner"]});
+            let mut origin = json!({"access":"delegated","request_fingerprint":fingerprint,
+                "native_work_requester":before["activity_owner"],"delegated_principal":before["activity_owner"]});
             attach_context(&mut origin, before);
             let run = scheduled_admission::enqueue(
                 tx,

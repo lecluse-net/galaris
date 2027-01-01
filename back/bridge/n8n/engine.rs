@@ -16,7 +16,7 @@ const RUN_ID: HeaderName = HeaderName::from_static("x-galaris-run-id");
 const CALLBACK_URL: HeaderName = HeaderName::from_static("x-galaris-callback-url");
 const IDEMPOTENCY: HeaderName = HeaderName::from_static("idempotency-key");
 
-pub(crate) use crate::app::process::capabilities::external::SERVICE_CODE;
+pub(crate) const SERVICE_CODE: &str = "n8n";
 
 /// Server-side configuration; never return it as an HTTP DTO or log it.
 pub(crate) struct Configuration {
@@ -263,6 +263,7 @@ impl Engine {
             None
         };
         Ok(Snapshot {
+            workflow_id: response.get("workflowId").map(|value| identifier(value).unwrap_or_default()),
             status,
             engine_run_id: Some(id.into()),
             output,
@@ -292,6 +293,7 @@ impl Engine {
         };
         self.mask_echoes(&mut response, run.callback_token);
         Ok(Snapshot {
+            workflow_id: response.get("workflowId").map(|value| identifier(value).unwrap_or_default()),
             status,
             engine_run_id: Some(id.into()),
             raw: response,

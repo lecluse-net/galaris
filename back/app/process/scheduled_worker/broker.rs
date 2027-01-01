@@ -2,7 +2,7 @@
 //! the frozen node, under the live launcher's and agent's permissions.
 use crate::app::process::persistence::scheduled_worker as statements;
 use super::{Plan, Run};
-use crate::app::process::{native_launch, python_runner};
+use crate::app::process::{native_launch, code_activity};
 use crate::app::process::capabilities::rest;
 use crate::core::crypto::Encryption;
 use serde_json::{Value, json};
@@ -54,7 +54,7 @@ fn capability<'a>(plan: &'a Plan, job: &Value) -> Option<(Uuid, Uuid, &'a str, &
     let (_, (kind, name)) = plan
         .python_capabilities(job["node"].as_str()?)?
         .into_iter()
-        .find(|(alias, _)| python_runner::handle(invocation, alias) == requested)?;
+        .find(|(alias, _)| code_activity::handle(invocation, alias) == requested)?;
     Some((invocation, id, kind, name))
 }
 
@@ -109,7 +109,7 @@ pub(super) async fn prepare(
             .await
             .map(|()| None);
     }
-    match rest::prepare(tx, key, agent, name, &job["broker"]["call"]["arguments"]).await {
+    match rest::prepare(tx, key, agent, name, &job["broker"]["call"]["arguments"], None).await {
         Ok(request) => {
             job["broker"]["started"] = json!(true);
             Ok(Some(request))
@@ -153,7 +153,7 @@ async fn invoke(
     agent: i32,
     requester: i32,
 ) -> Result<(), sqlx::Error> {
-    let Ok(role) = serde_json::from_value(run.launch_snapshot["http_role_id"].clone()) else {
+    let Ok(role) = serde_json::from_value(run.launch_snapshot["role_id"].clone()) else {
         reject(job);
         return close(tx, run.id, job).await;
     };

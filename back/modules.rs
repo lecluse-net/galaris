@@ -482,7 +482,6 @@ pub const ACTIVE: &[Module] = &[
         name: "app.process",
         models: app::process::MODELS,
         privileges: app::process::PRIVILEGES,
-        actions: &[&app::process::TRANSFER],
         ..Module::new("app.process")
     },
     Module::new("app.process_runner"),

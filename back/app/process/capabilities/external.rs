@@ -7,8 +7,40 @@ use serde_json::Map;
 use std::{collections::BTreeMap, time::Duration};
 use uuid::Uuid;
 
-pub const SERVICE_CODE: &str = "n8n";
-pub const CANCEL_MODE: &str = "best_effort";
+use crate::core::http::{ApiError, AppState};
+use axum::http::HeaderMap;
+
+static PROVIDER: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+pub fn register(code: &'static str) {
+    PROVIDER.set(code).expect("unique external engine");
+}
+
+pub fn service_code() -> &'static str {
+    PROVIDER.get().copied().unwrap_or_default()
+}
+
+pub fn supports(code: &str) -> bool {
+    PROVIDER.get().copied() == Some(code)
+}
+
+#[derive(Serialize)]
+pub struct Health {
+    pub service_code: String,
+    pub status: &'static str,
+    pub reachable: bool,
+    pub authenticated: bool,
+    pub supports_cancel: bool,
+    pub cancel_mode: &'static str,
+    pub message: String,
+    pub details: Vec<&'static str>,
+    #[serde(serialize_with = "crate::core::http::timestamp")]
+    pub checked_at: DateTime<Utc>,
+}
+
+pub static HEALTH: Request<
+    for<'a> fn((&'a AppState, &'a HeaderMap)) -> Reply<'a, Result<Health, ApiError>>,
+> = Request::new("process.external_health_requested");
 
 pub struct RunReference<'a> {
     pub id: Uuid,
@@ -74,6 +106,7 @@ impl std::fmt::Debug for StartReceipt {
 
 #[derive(Default)]
 pub struct Snapshot {
+    pub workflow_id: Option<String>,
     pub status: RunStatus,
     pub engine_run_id: Option<String>,
     // Business output only. Process must sanitize and bound it before storage.
@@ -97,6 +130,7 @@ impl From<crate::core::events::Unhandled> for Failure {
 }
 
 pub struct Keys {
+    pub callback_header: &'static str,
     pub api: &'static [&'static str],
     pub launch: &'static [&'static str],
 }
@@ -114,7 +148,6 @@ type Observe = Handler<dyn for<'a> Fn(&'a RunReference<'a>) -> Response<'a, Snap
 
 pub struct Engine {
     pub timeout: Duration,
-    pub health: Handler<dyn Fn(()) -> Response<'static, usize> + Send + Sync>,
     pub discover: Handler<dyn Fn(()) -> Response<'static, Vec<WorkflowDefinition>> + Send + Sync>,
     pub status: Handler<dyn for<'a> Fn((&'a str, &'a str)) -> Response<'a, RunStatus> + Send + Sync>,
     pub read: Observe,
@@ -125,7 +158,6 @@ impl Engine {
     pub fn new(timeout: Duration) -> Self {
         Self {
             timeout,
-            health: Request::new("process.external_health_requested"),
             discover: Request::new("process.external_discovery_requested"),
             status: Request::new("process.external_status_requested"),
             read: Request::new("process.external_result_requested"),

@@ -1,4 +1,4 @@
-//! Import an existing n8n execution exactly once. Never start a workflow from
+//! Import an existing external provider execution exactly once. Never start a workflow from
 //! this endpoint. Revalidate the selected definition after provider I/O.
 use crate::app::process::persistence::external_sync as statements;
 use axum::{
@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::{external_callback as callback, external_refresh as refresh};
 use crate::{
-    app::process::capabilities::external as n8n,
+    app::process::capabilities::external as adapter,
     core::{
         http::{ApiError, AppState, localized},
         params,
@@ -78,7 +78,7 @@ async fn definition(
     let (global, _) = super::run_access::Grants::pin(tx, actor, headers, refresh::CONTROL)
         .await?
         .management();
-    let engine = crate::app::process::capabilities::engines::lock_by_code(tx, "n8n").await?;
+    let engine = crate::app::process::capabilities::engines::lock_by_code(tx, adapter::service_code()).await?;
     sqlx::query_as(
         statements::DEFINITION_SELECT_DEFINITIONS,
     )
@@ -106,12 +106,12 @@ pub(super) fn correlation_id(engine: &str, workflow: &str, execution: &str) -> S
 
 impl Scope {
     fn correlation(&self) -> String {
-        correlation_id(n8n::SERVICE_CODE, &self.workflow, &self.execution)
+        correlation_id(adapter::service_code(), &self.workflow, &self.execution)
     }
 
     pub(super) fn check_workflow(
         &self,
-        snapshot: &n8n::Snapshot,
+        snapshot: &adapter::Snapshot,
         headers: &HeaderMap,
     ) -> Result<(), ApiError> {
         if !refresh::matches_workflow(snapshot, &self.workflow) {
@@ -129,6 +129,7 @@ impl Scope {
             statements::EXISTING_SELECT_RUNS,
         )
         .bind(&self.execution)
+        .bind(crate::app::process::capabilities::external::service_code())
         .fetch_optional(&mut **tx)
         .await?;
         match row {
@@ -157,7 +158,7 @@ impl Scope {
     async fn insert(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        snapshot: n8n::Snapshot,
+        snapshot: adapter::Snapshot,
         token: &str,
     ) -> Result<(), ApiError> {
         let limit = callback::limit(tx).await?;
@@ -175,7 +176,7 @@ impl Scope {
             .map(|e| callback::clean(Value::String(e.message), limit))
             .transpose()?;
         let status = json!(snapshot.status);
-        let launch = json!({"version":1,"workflow_id":self.workflow,"process_label":self.definition.label,"service_code":n8n::SERVICE_CODE});
+        let launch = json!({"version":1,"workflow_id":self.workflow,"process_label":self.definition.label,"service_code":adapter::service_code()});
         // The execution key and the correlation are both unique. A racing
         // importer may win either constraint. Read back only by execution ID.
         sqlx::query(
@@ -192,6 +193,7 @@ impl Scope {
         .bind(raw)
         .bind(error)
         .bind(message.as_ref().and_then(Value::as_str))
+        .bind(crate::app::process::capabilities::external::service_code())
         .execute(&mut **tx)
         .await?;
         Ok(())
@@ -218,13 +220,13 @@ async fn sync(
         if scope.execution.chars().count() > 255 || scope.execution.contains('\0') {
             return Err(refresh::unavailable("invalid_execution_reference"));
         }
-        let settings = params::stored_values_in(&mut *tx, n8n::keys().await?.api).await?;
+        let settings = params::stored_values_in(&mut *tx, adapter::keys().await?.api).await?;
         tx.commit().await?;
-        let engine = n8n::open(state.encryption.as_deref(), &settings).await
+        let engine = adapter::open(state.encryption.as_deref(), &settings).await
             .ok_or_else(|| refresh::unavailable("invalid_configuration"))?;
         let token = random_token::<42>()?;
         let snapshot = engine
-            .get_run(&n8n::RunReference {
+            .get_run(&adapter::RunReference {
                 id: Uuid::new_v4(),
                 engine_run_id: Some(&scope.execution),
                 correlation_id: &correlation,
@@ -236,7 +238,7 @@ async fn sync(
         if definition(&mut tx, &actor, &headers, &scope.workflow).await? != scope.definition {
             return Err(missing(&headers));
         }
-        let latest = params::lock_stored_values(&mut tx, n8n::keys().await?.api).await?;
+        let latest = params::lock_stored_values(&mut tx, adapter::keys().await?.api).await?;
         if latest != settings {
             return Err(refresh::unavailable("configuration_changed"));
         }

@@ -1626,9 +1626,9 @@ async fn postgres_services_calendar_starts_linked_process_once_and_checks_live_a
     // just one run and one outbox job for the original trigger.
     let mut tx = pool.begin().await.unwrap();
     assert_eq!(
-        scheduled_admission::admit_calendar(&mut tx, agent, allowed, accepted.1, false)
+        scheduled_admission::admit(&mut tx, crate::app::process::scheduled_admission::Launch { agent, definition: allowed, key: format!("event:calendar:{}", accepted.1), requester: None, automatic: false })
             .await
-            .unwrap(),
+            .unwrap().0,
         run
     );
     tx.commit().await.unwrap();
@@ -1694,9 +1694,9 @@ async fn postgres_services_calendar_starts_linked_process_once_and_checks_live_a
     assert_eq!(permissions["items"][0]["capability_name"], "process_start");
     let mut tx = pool.begin().await.unwrap();
     let auto_run =
-        scheduled_admission::admit_calendar(&mut tx, agent, automatic, Uuid::new_v4(), true)
+        scheduled_admission::admit(&mut tx, crate::app::process::scheduled_admission::Launch { agent, definition: automatic, key: format!("event:calendar:{}", Uuid::new_v4()), requester: None, automatic: true })
             .await
-            .unwrap();
+            .unwrap().0;
     tx.commit().await.unwrap();
     let saved = read_calendar(
         client
@@ -1739,7 +1739,7 @@ async fn postgres_services_calendar_starts_linked_process_once_and_checks_live_a
     assert_eq!(nodes, ["Start", "Choice", "Yes"]);
     let jobs: Vec<String> = sqlx::query_scalar("SELECT j.status FROM public.process_start_jobs j JOIN public.process_runs r ON r.id=j.run_id
         WHERE r.launcher_agent_id=$1 AND r.idempotency_key=$2")
-        .bind(agent).bind(format!("calendar-trigger:{}",accepted.1)).fetch_all(&pool).await.unwrap();
+        .bind(agent).bind(format!("event:calendar:{}",accepted.1)).fetch_all(&pool).await.unwrap();
     assert_eq!(jobs, ["done"]);
     let failures: Vec<String> = sqlx::query_scalar(
         "SELECT error_code FROM public.process_runs WHERE id=ANY($1) AND status='error'",
@@ -1751,8 +1751,8 @@ async fn postgres_services_calendar_starts_linked_process_once_and_checks_live_a
     assert_eq!(
         failures,
         [
-            "calendar_process_unavailable",
-            "calendar_process_unavailable"
+            "process_unavailable",
+            "process_unavailable"
         ]
     );
     let reminders = read_calendar(

@@ -1,3 +1,5 @@
+pub(super) mod constraints;
+
 use sqlx::PgConnection;
 
 use crate::core::dbadmin::{

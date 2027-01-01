@@ -7,34 +7,28 @@ use crate::app::process::{
     bpmn_linear_compiler::call_profile,
     execution_plan::iteration::activity,
     mcp::preparation::collection::normalize,
-    python_runner, capabilities::code_origin,
+    code_activity, capabilities::code_origin,
     rest_activities::scheduled as rest,
 };
 use serde_json::Map;
-use sha2::{Digest, Sha256};
+use crate::app::process::capabilities::Program;
 use sqlx::{Postgres, Transaction};
 
 type Patch = Map<String, Value>;
 
-pub(super) fn payload(snapshot: &Value, key: &str, job: &Value) -> Option<Vec<u8>> {
+pub(super) fn payload(snapshot: &Value, key: &str, job: &Value) -> Option<Program> {
     let task = activity(&snapshot["definition"]["graph"], key)?;
     let phase = job["phase"].as_str()?;
     let source = task["config"][phase].as_str()?;
-    let footer = match phase {
-        "preprocess" => "output = input\noutput_files = input_files",
-        "postprocess" => "output = data\noutput_files = files",
-        _ => return None,
-    };
+    if !matches!(phase, "preprocess" | "postprocess") { return None; }
     let occurrence: Uuid = serde_json::from_value(job["occurrence"].clone()).ok()?;
     if task["kind"] != "rest" || job["id"] != json!(Uuid::new_v5(&occurrence, phase.as_bytes())) {
         return None;
     }
-    python_runner::encode(
-        "activity",
-        &format!("{source}\n{footer}\n"),
-        &job["phase_values"],
-        &json!({}),
-    )
+    Some(Program {
+        source: source.into(), phase: phase.into(), input: job["phase_values"].clone(),
+        files: Vec::new(), handles: Default::default(), dataset: false,
+    })
 }
 
 pub(super) enum Progress {
@@ -125,7 +119,7 @@ pub(super) async fn step(
             .cloned()
             .unwrap_or_default()
     } else {
-        python_runner::input_files(snapshot, native, &selected)
+        code_activity::input_files(snapshot, native, &selected)
     };
     if !node.waiting {
         context["input_files"] = json!(files);
@@ -149,10 +143,10 @@ pub(super) async fn step(
             let mut job = json!({"id":Uuid::new_v5(&node.id,phase.as_bytes()),"occurrence":node.id,
                 "phase":phase,"phase_values":values,"node":node.node_key,"origin":origin,
                 "input_files":files,"submitted":null,"started":chrono::Utc::now().timestamp()});
-            let Some(bytes) = payload(snapshot, &node.node_key, &job) else {
+            let Some(program) = payload(snapshot, &node.node_key, &job) else {
                 return Ok(Failed("invalid_python_inputs"));
             };
-            job["digest"] = json!(hex::encode(Sha256::digest(bytes)));
+            job["digest"] = json!(program.digest());
             native["python"] = job;
             sqlx::query(statements::STEP_UPDATE_NODE_RUNS).bind(node.id).bind(&*context).execute(&mut **tx).await?;
             sqlx::query(statements::STEP_UPDATE_RUNS)
@@ -174,7 +168,7 @@ pub(super) async fn step(
             if !fields.values().all(call_profile::envelope) {
                 return Ok(Failed("invalid_python_outputs"));
             }
-            let Some(result) = python_runner::output_files(&job["result"]) else {
+            let Some(result) = code_activity::output_files(&job["result"]) else {
                 return Ok(Failed("invalid_python_files"));
             };
             let selected_files = Value::Array(result);

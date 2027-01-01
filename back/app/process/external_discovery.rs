@@ -98,7 +98,7 @@ async fn sync(
         .service_code
         .as_deref()
         .filter(|code| !code.is_empty())
-        .unwrap_or("n8n");
+        .unwrap_or_else(|| crate::app::process::capabilities::external::service_code());
     // Neither built-in engine maintains a remote catalogue.
     if matches!(code, "galaris" | "fake") {
         return Ok(Json(Vec::new()));

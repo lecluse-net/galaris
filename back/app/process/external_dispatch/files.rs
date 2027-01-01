@@ -1,4 +1,4 @@
-//! Validate the entire durable file list before contacting n8n. Only the
+//! Validate the entire durable file list before contacting the provider. Only the
 //! download capability and public file metadata cross the webhook boundary.
 use crate::app::process::persistence::external_dispatch as statements;
 use chrono::{DateTime, Utc};
@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::app::process::capabilities::external as n8n;
+use crate::app::process::capabilities::external as adapter;
 
 fn default_kind() -> &'static str {
     "galaris_file_ref"
@@ -153,7 +153,7 @@ pub(super) async fn describe(
     }
 }
 
-pub(super) fn project(files: &[Value]) -> Option<Vec<n8n::WebhookFile<'_>>> {
+pub(super) fn project(files: &[Value]) -> Option<Vec<adapter::WebhookFile<'_>>> {
     files
         .iter()
         .map(|value| {
@@ -161,7 +161,7 @@ pub(super) fn project(files: &[Value]) -> Option<Vec<n8n::WebhookFile<'_>>> {
             if file.kind != default_kind() {
                 return None;
             }
-            Some(n8n::WebhookFile {
+            Some(adapter::WebhookFile {
                 id: file.id,
                 filename: file.filename,
                 content_type: file.content_type,

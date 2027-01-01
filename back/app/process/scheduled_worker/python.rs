@@ -3,11 +3,10 @@
 use crate::app::process::persistence::scheduled_worker as statements;
 use super::{Next, Node, Plan, Run, broker, fail};
 use std::time::Duration;
-use crate::app::process::{native_launch, python_runner,
+use crate::app::process::{native_launch, code_activity,
     capabilities::{CodeAction, CodeRequest, Observation, code_origin, execute_code}};
 use chrono::Utc;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -31,13 +30,13 @@ pub(super) async fn arm(
     let Some(inputs) = plan.python_inputs(&node.node_key, data) else {
         return fail(db, id, "invalid_python_inputs").await;
     };
-    let files = python_runner::input_files(snapshot, native, &inputs);
-    let Some(bytes) = python_runner::payload(plan, &node.node_key, data, &files, node.id) else {
+    let files = code_activity::input_files(snapshot, native, &inputs);
+    let Some(program) = code_activity::payload(plan, &node.node_key, data, &files, node.id) else {
         return fail(db, id, "invalid_python_inputs").await;
     };
     native["python"] = json!({
         "id":node.id, "node":node.node_key, "origin":origin,
-        "input_files":files, "submitted":null, "digest":hex::encode(Sha256::digest(bytes)), "started":Utc::now().timestamp()
+        "input_files":files, "submitted":null, "digest":program.digest(), "started":Utc::now().timestamp()
     });
     sqlx::query(statements::ARM_UPDATE_NODE_RUNS)
         .bind(node.id).bind(data).bind(snapshot["retry_checkpoint"]["results"].as_object()
@@ -57,7 +56,7 @@ pub(super) async fn publish_files(
     context: &mut Value,
 ) -> Result<bool, sqlx::Error> {
     let job = &native["python"];
-    let Some(outputs) = python_runner::output_files(&job["result"]) else {
+    let Some(outputs) = code_activity::output_files(&job["result"]) else {
         return Ok(false);
     };
     let inputs = job["input_files"].as_array().cloned().unwrap_or_default();
@@ -205,7 +204,7 @@ pub(super) async fn poll(
             job["stop"] = json!("error");
         } else if let Some(reply) = job["broker"].get("reply") {
             reply_to = serde_json::from_value::<Uuid>(job["broker"]["call"]["id"].clone()).ok();
-            payload = python_runner::reply_bytes(reply);
+            payload = reply_to.map(|call| CodeAction::Reply { call, payload: reply.clone() });
             if reply_to.is_none() || payload.is_none() {
                 job["stop"] = json!("error");
             }
@@ -216,7 +215,7 @@ pub(super) async fn poll(
                     if job["phase"].is_string() {
                         super::rest::payload(&run.launch_snapshot, &key, &job)
                     } else {
-                        python_runner::payload(
+                        code_activity::payload(
                             p,
                             &key,
                             &run.data,
@@ -228,7 +227,8 @@ pub(super) async fn poll(
                         )
                     }
                 })
-                .filter(|bytes| job["digest"] == hex::encode(Sha256::digest(bytes)));
+                .filter(|program| job["digest"] == program.digest())
+                .map(CodeAction::Execute);
             if payload.is_none() {
                 job["stop"] = json!("error");
             } else if first {
@@ -244,10 +244,7 @@ pub(super) async fn poll(
         broker::close(&mut tx, run.id, &job).await?;
         CodeAction::Cancel
     } else if let Some(payload) = payload {
-        match reply_to {
-            Some(call) => CodeAction::Reply { call, payload },
-            None => CodeAction::Execute(payload),
-        }
+        payload
     } else {
         CodeAction::Observe
     };
@@ -286,6 +283,11 @@ pub(super) async fn poll(
     let mut delay = 1;
     let mut outbound = None;
     match observation {
+        Observation::Rejected => {
+            fail(&mut tx, run.id, "invalid_python_inputs").await?;
+            tx.commit().await?;
+            return Ok(Next::Release);
+        }
         Observation::Running => {
             job["accepted"] = json!(true);
             if reply_to.is_some() {
@@ -341,7 +343,7 @@ pub(super) async fn poll(
                 && plan.as_ref().is_some_and(|p| {
                     if job["phase"].is_string() {
                         result["output"].is_object()
-                            && python_runner::output_files(&result).is_some()
+                            && code_activity::output_files(&result).is_some()
                     } else {
                         p.python_output(&key, &result, &run.data).is_some()
                     }

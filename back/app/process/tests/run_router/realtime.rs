@@ -5,7 +5,7 @@ use sqlx::{Acquire, PgPool};
 use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
 
 use crate::{
-    app::process::{scheduled_admission::admit_calendar, scheduled_worker},
+    app::process::{scheduled_admission::admit, scheduled_worker},
     core::websocket,
 };
 
@@ -86,9 +86,12 @@ async fn postgres_process_schedule_delivers_committed_socketio_events_under_live
     let trigger = Uuid::new_v4();
     let mut tx = pool.begin().await.unwrap();
     let mut attempt = tx.begin().await.unwrap();
-    let rolled_back = admit_calendar(&mut attempt, agent, definition, trigger, false)
+    let rolled_back = admit(&mut attempt, crate::app::process::scheduled_admission::Launch {
+            agent, definition, key: format!("event:test:{}", trigger),
+            requester: None, automatic: false,
+        })
         .await
-        .unwrap();
+        .unwrap().0;
     // Calendar first releases the admission savepoint, then commits the
     // trigger receipt in the outer transaction.
     attempt.commit().await.unwrap();
@@ -99,9 +102,12 @@ async fn postgres_process_schedule_delivers_committed_socketio_events_under_live
 
     let mut tx = pool.begin().await.unwrap();
     let mut attempt = tx.begin().await.unwrap();
-    let run = admit_calendar(&mut attempt, agent, definition, trigger, false)
+    let run = admit(&mut attempt, crate::app::process::scheduled_admission::Launch {
+            agent, definition, key: format!("event:test:{}", trigger),
+            requester: None, automatic: false,
+        })
         .await
-        .unwrap();
+        .unwrap().0;
     attempt.commit().await.unwrap();
     tx.commit().await.unwrap();
     allowed.received("create", run, "queued").await;
@@ -127,7 +133,10 @@ async fn postgres_process_schedule_delivers_committed_socketio_events_under_live
     scoped.silent().await;
 
     let mut tx = pool.begin().await.unwrap();
-    assert_eq!(admit_calendar(&mut tx, agent, definition, trigger, false).await.unwrap(), run);
+    assert_eq!(admit(&mut tx, crate::app::process::scheduled_admission::Launch {
+            agent, definition, key: format!("event:test:{}", trigger),
+            requester: None, automatic: false,
+        }).await.unwrap().0, run);
     tx.commit().await.unwrap();
     allowed.silent().await;
 
@@ -144,8 +153,11 @@ async fn postgres_process_schedule_delivers_committed_socketio_events_under_live
          SELECT $1,id FROM public.privileges WHERE code='PROCESS_LAUNCH'",
     ).bind(owner.role).execute(&pool).await.unwrap();
     let mut tx = pool.begin().await.unwrap();
-    let stopped = admit_calendar(&mut tx, agent, definition, Uuid::new_v4(), false)
-        .await.unwrap();
+    let stopped = admit(&mut tx, crate::app::process::scheduled_admission::Launch {
+            agent, definition, key: format!("event:test:{}", Uuid::new_v4()),
+            requester: None, automatic: false,
+        })
+        .await.unwrap().0;
     tx.commit().await.unwrap();
     allowed.received("create", stopped, "queued").await;
     let stop = || http.post(format!("{base}/api/processes/internal/runs/{stopped}/cancel"))
@@ -186,8 +198,11 @@ async fn postgres_process_schedule_delivers_committed_socketio_events_under_live
     // admission then accepts another committed trigger through LISTEN.
     let admit = || async {
         let mut tx = pool.begin().await.unwrap();
-        let id = admit_calendar(&mut tx, agent, definition, Uuid::new_v4(), false)
-            .await.unwrap();
+        let id = admit(&mut tx, crate::app::process::scheduled_admission::Launch {
+            agent, definition, key: format!("event:test:{}", Uuid::new_v4()),
+            requester: None, automatic: false,
+        })
+            .await.unwrap().0;
         tx.commit().await.unwrap();
         id
     };

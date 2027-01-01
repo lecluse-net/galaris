@@ -43,7 +43,7 @@ async fn check_wait(internal: bool) {
     .unwrap();
     if internal {
         sqlx::query("UPDATE public.process_runs SET engine_code='galaris', launch_snapshot=launch_snapshot || $2 WHERE id=$1")
-            .bind(run).bind(json!({"mcp_dispatch_runtime":"rust"})).execute(&mut *tx).await.unwrap();
+            .bind(run).bind(json!({"access":"delegated"})).execute(&mut *tx).await.unwrap();
     }
     assert!(ensure(&mut tx, run, agent, "Mesure").await.is_err());
     sqlx::query("UPDATE public.work SET agent_id=$2 WHERE id=$1")

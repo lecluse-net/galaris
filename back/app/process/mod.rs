@@ -5,7 +5,6 @@ mod agent_call;
 pub use agent_call::{AgentCorrelation,ExecutionLookup};
 mod bpmn_linear_compiler;
 pub mod browser;
-mod document_format_migration;
 mod decisions;
 mod definition_history;
 mod definition_detail;
@@ -30,7 +29,7 @@ mod resource_options;
 pub mod resources;
 pub use decisions::{authorize_decision, record_attempt};
 mod execution_plan;
-mod python_runner;
+mod code_activity;
 pub mod human_requests;
 pub mod external_discovery;
 pub mod mcp;
@@ -166,7 +165,6 @@ pub fn routes() -> axum::Router<crate::core::http::AppState> {
     router
 }
 
-pub use document_format_migration::TRANSFER;
 pub use models::MODELS;
 pub use privileges::DEFINITIONS as PRIVILEGES;
 

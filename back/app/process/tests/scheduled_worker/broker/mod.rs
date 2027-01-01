@@ -34,10 +34,10 @@ fn broker_accepts_distinct_handles_and_never_reissues_an_expired_invocation() {
     let plan = Plan::for_requester(&graph(capabilities.clone()), 1, 1).unwrap();
     let node = Uuid::new_v4();
     let file = json!({"uri":"file://synthetic","description":"Example"});
-    let bytes =
-        python_runner::payload(&plan, "program", &json!({}), &[file.clone()], node).unwrap();
-    let envelope: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(envelope["values"]["input_files"][0], file);
+    let program =
+        code_activity::payload(&plan, "program", &json!({}), &[file.clone()], node).unwrap();
+    let envelope = json!(program);
+    assert_eq!(envelope["files"][0], file);
     assert_eq!(envelope["handles"].as_object().unwrap().len(), 16);
     assert_ne!(
         envelope["handles"]["alias_0"],
@@ -45,10 +45,10 @@ fn broker_accepts_distinct_handles_and_never_reissues_an_expired_invocation() {
     );
     assert_ne!(
         envelope["handles"]["alias_0"],
-        json!(python_runner::handle(Uuid::new_v4(), "alias_0"))
+        json!(code_activity::handle(Uuid::new_v4(), "alias_0"))
     );
     capabilities["extra"] = json!({"kind":"mcp","operation":"team_list"});
-    assert!(Plan::for_requester(&graph(capabilities), 1, 1).is_none());
+    assert!(Plan::for_requester(&graph(capabilities), 1, 1).is_some());
     let mut job = json!({"id":node,"node":"program","submitted":null,"started":1});
     let call = json!({"id":Uuid::new_v4(),"handle":envelope["handles"]["alias_0"],"arguments":{}});
     assert!(register(&mut job, call.clone()));
@@ -105,10 +105,10 @@ async fn postgres_process_runner_rechecks_call_identity_and_service_access()
         json!({"team":{"kind":"mcp","operation":"team_list"},"lookup":{"kind":"rest","operation":"synthetic"}}),
     );
     let plan = Plan::for_requester(&graph, agent, owner).unwrap();
-    let snapshot = json!({"native_work_requester":owner,"http_role_id":role,"http_dispatch_runtime":"rust",
+    let snapshot = json!({"native_work_requester":owner,"role_id":role,"access":"user",
         "workflow_id":workflow,"definition":{"graph":graph}});
     let mut job = json!({"id":node,"node":"program","accepted":true,"claim":Uuid::new_v4()});
-    let call = |alias: &str| json!({"id":Uuid::new_v4(),"handle":python_runner::handle(node,alias),"arguments":{"limit":501}});
+    let call = |alias: &str| json!({"id":Uuid::new_v4(),"handle":code_activity::handle(node,alias),"arguments":{"limit":501}});
     assert!(register(&mut job, call("team")));
     let engine = json!({"native":{"python":job}});
     sqlx::query("INSERT INTO process_runs(id,process_id,launcher_agent_id,requester_user_id,engine_code,correlation_id,

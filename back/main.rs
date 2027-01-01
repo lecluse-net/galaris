@@ -1742,9 +1742,10 @@ fn subscribe_scheduled_events() {
                 match &event.target {
                     Target::Process { definition, requester } => {
                         let mut nested = tx.begin().await?;
-                        match process::admit_goal(
-                            &mut nested, event.agent, *definition, event.cycle, *requester,
-                        ).await {
+                        match process::admit(&mut nested, process::Launch {
+                            agent: event.agent, definition: *definition, requester: *requester,
+                            key: format!("event:goal:{}", event.cycle), automatic: false,
+                        }).await {
                             Ok((run, engine)) => {
                                 nested.commit().await?;
                                 Ok(Receipt::Process(run, engine))
@@ -1781,8 +1782,11 @@ fn subscribe_scheduled_events() {
                 let trigger = event.id;
                 match &event.target {
                     Target::Process { definition, by_agent } => {
-                        match process::admit_calendar(tx, event.agent, *definition, trigger, *by_agent).await {
-                            Ok(run) => Receipt::Submitted { work: None, process: Some(run) },
+                        match process::admit(tx, process::Launch {
+                            agent: event.agent, definition: *definition, requester: None,
+                            key: format!("event:calendar:{trigger}"), automatic: *by_agent,
+                        }).await {
+                            Ok((run, _)) => Receipt::Submitted { work: None, process: Some(run) },
                             Err(process::Error::Storage(error)) => {
                                 tracing::warn!(%trigger, %error, "Calendar Process admission could not be committed");
                                 Receipt::Failed("process_admission_failed")

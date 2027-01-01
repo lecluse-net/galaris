@@ -21,7 +21,7 @@ pub(in crate::app::process) fn definitions_select(scope: impl std::fmt::Display)
         SELECT CASE WHEN $1::text IS NOT NULL AND d.code IS NOT NULL THEN d.bpmn_xml END AS xml,
             jsonb_build_object('workflow_id',d.engine_process_id,'definition_id',d.id,'native_code',d.code,
                 'label',d.label,'description',d.description,'service_id',d.service_id,
-                'service_code',CASE WHEN $11::jsonb->d.service_id::text->>'code' IN ('galaris','fake','n8n')
+                'service_code',CASE WHEN $11::jsonb->d.service_id::text->>'code' IN ('galaris','fake',$12)
                     THEN $11::jsonb->d.service_id::text->>'code' ELSE '' END,
                 'created_at',d.created_at,'updated_at',d.updated_at)
             || CASE WHEN d.code IS NOT NULL AND $1 IS NOT NULL THEN

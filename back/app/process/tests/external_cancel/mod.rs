@@ -186,7 +186,7 @@ pub(in crate::app::process) async fn verify(
     let interrupted = fixture(pool, run, "interrupted", "cancelling").await;
     sqlx::query(
         "UPDATE public.process_runs SET execution_state=jsonb_build_object(
-                 'n8n_cancel_until',0,'other',42) WHERE id=$1",
+                 'external_cancel_until',0,'other',42) WHERE id=$1",
     )
     .bind(interrupted)
     .execute(pool)

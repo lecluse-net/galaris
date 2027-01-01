@@ -465,7 +465,7 @@ async fn advance(
         let executor = plan.executor(&node.node_key, run.launcher_agent_id);
         // Continue observing already admitted Work until it settles. A new
         // admission requires the original human's live grants.
-        if !node.started && run.launch_snapshot["mcp_rest"].is_object() {
+        if !node.started && run.launch_snapshot.get("service_binding").is_some() {
             if !super::native_launch::work_allowed(tx, executor, requester, None)
                 .await?
             {
@@ -475,7 +475,7 @@ async fn advance(
             if !super::native_launch::still_allowed(db, run.id, &run.launch_snapshot, true).await? {
                 return fail(db, run.id, "process_unavailable").await;
             }
-            let Ok(role) = serde_json::from_value(run.launch_snapshot["http_role_id"].clone())
+            let Ok(role) = serde_json::from_value(run.launch_snapshot["role_id"].clone())
             else {
                 return fail(db, run.id, "process_unavailable").await;
             };
@@ -742,7 +742,7 @@ async fn files_available(
 }
 
 async fn initialize(db: &mut PgConnection, run: &Run, plan: &Plan) -> Result<Next, sqlx::Error> {
-    if run.launch_snapshot["event_dispatch_runtime"] == "rust" {
+    if run.launch_snapshot["access"] == "subscription" {
         if !super::signal_starts::still_allowed(db, run.id).await? {
             return fail(db, run.id, "process_unavailable").await;
         }
@@ -751,7 +751,7 @@ async fn initialize(db: &mut PgConnection, run: &Run, plan: &Plan) -> Result<Nex
             db,
             run.launcher_agent_id,
             run.process_id,
-            run.launch_snapshot["scheduled_by_agent"]
+            run.launch_snapshot["automatic_start"]
                 .as_bool()
                 .unwrap_or(false),
         )
@@ -760,12 +760,7 @@ async fn initialize(db: &mut PgConnection, run: &Run, plan: &Plan) -> Result<Nex
             Some(definition.workflow.as_str()) == run.launch_snapshot["workflow_id"].as_str()
                 && definition.engine == "galaris"
         }) {
-            let code = if run.launch_snapshot["goal_cycle"] == true {
-                "goal_process_unavailable"
-            } else {
-                "calendar_process_unavailable"
-            };
-            return fail(db, run.id, code).await;
+            return fail(db, run.id, "process_unavailable").await;
         }
     }
     let checkpoint = &run.launch_snapshot["retry_checkpoint"];
@@ -773,7 +768,7 @@ async fn initialize(db: &mut PgConnection, run: &Run, plan: &Plan) -> Result<Nex
         let Some(key) = checkpoint["node_key"].as_str().filter(|key| {
             super::native_launch::interactive(&run.launch_snapshot)
                 && checkpoint["source_run"].is_string()
-                && checkpoint["source_run"] == run.launch_snapshot["http_retry_source"]
+                && checkpoint["source_run"] == run.launch_snapshot["retry_source"]
                 && checkpoint["revision"] == run.launch_snapshot["definition"]["revision"]
                 && plan.accepts_checkpoint(key, &checkpoint["data"])
         }) else {

@@ -22,8 +22,8 @@ async fn postgres_process_imports_leave_room_for_other_runs_and_stop_on_cancel()
             CASE WHEN id=$5 THEN now() ELSE now()-interval '1 minute' END
          FROM unnest($1::uuid[]) AS r(id)",
     ).bind(&ids).bind(process).bind(agent).bind(owner).bind(other)
-        .bind(json!({"http_dispatch_runtime":"rust"}))
-        .bind(json!({"http_dispatch_runtime":"rust","native_import":true,"files":[{"uri":"synthetic"}]}))
+        .bind(json!({"access":"user"}))
+        .bind(json!({"access":"user","native_import":true,"files":[{"uri":"synthetic"}]}))
         .bind(json!({"native":{"execution_profile":PROFILE}})).execute(&pool).await?;
     assert_eq!(Schedule::load(&pool, None, &[]).await?.len(), PAGE);
     assert_eq!(Schedule::load(&pool, None, imports).await?, [(other, 0.0)]);

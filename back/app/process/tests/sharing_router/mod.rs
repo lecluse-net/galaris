@@ -13,6 +13,7 @@ use crate::core::{crypto::Encryption, params};
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_process_sharing_preserves_live_access_and_rejects_stale_replacement() {
+    crate::subscribe_process_events();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

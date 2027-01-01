@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::{
     app::process::capabilities::canonical_data,
-    app::process::capabilities::external as n8n,
+    app::process::capabilities::external as adapter,
     core::http::{ApiError, query_flag},
 };
 
@@ -105,7 +105,7 @@ impl Request {
             "version": 1,
             "workflow_id": self.workflow_id,
             "process_label": label,
-            "service_code": n8n::SERVICE_CODE,
+            "service_code": adapter::service_code(),
             "input": self.input,
             "files": files,
         })

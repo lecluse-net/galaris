@@ -1,4 +1,4 @@
-//! External n8n starts. Only retry failures known to precede the webhook.
+//! External workflow starts. Only retry failures known to precede the webhook.
 //! Once a delivery may have happened, a callback or observation must settle it.
 use crate::app::process::persistence::external_dispatch as statements;
 use std::{collections::BTreeMap, time::Instant};
@@ -12,11 +12,11 @@ use uuid::Uuid;
 use super::{
     external_admission::eligible,
     external_callback as callback,
-    external_worker::{PENDING, SCOPE, START_TIMEOUT, timeout},
+    external_worker::{PENDING, scope, START_TIMEOUT, timeout},
     metrics,
 };
 use crate::{
-    app::process::capabilities::external as n8n,
+    app::process::capabilities::external as adapter,
     core::{
         http::{ApiError, AppState},
         params,
@@ -76,9 +76,10 @@ pub async fn check_scheduled_delivery(
     run: Uuid,
 ) -> Result<bool, ApiError> {
     let job = sqlx::query_as::<_, Job>(sqlx::AssertSqlSafe(format!(
-        "{JOB} WHERE {SCOPE} AND r.id=$1 AND j.status='pending' FOR UPDATE OF j,r"
+        "{JOB} WHERE {} AND r.id=$1 AND j.status='pending' FOR UPDATE OF j,r",scope("$2")
     )))
     .bind(run)
+    .bind(crate::app::process::capabilities::external::service_code())
     .fetch_one(&mut **tx)
     .await?;
     let launch = Launch::deserialize(&job.launch_snapshot).map_err(|_| ApiError::internal())?;
@@ -92,12 +93,11 @@ async fn authorized(
     job: &Job,
     launch: &Launch,
 ) -> Result<bool, ApiError> {
-    if job.launch_snapshot["calendar_trigger"] == true {
-        let Some(by_agent) = job.launch_snapshot["scheduled_by_agent"].as_bool() else {
+    if job.launch_snapshot["access"] == "assignment" {
+        let Some(by_agent) = job.launch_snapshot["automatic_start"].as_bool() else {
             return Ok(false);
         };
-        return Ok(job.launch_snapshot["calendar_dispatch_runtime"] == "rust"
-            && job.launch_snapshot["scheduled_definition_id"] == job.process_id
+        return Ok(job.launch_snapshot["scheduled_definition_id"] == job.process_id
             && job.work_id.is_none()
             && job.await_work_id.is_none()
             && job.parent_run_id.is_none()
@@ -115,23 +115,7 @@ async fn authorized(
                 by_agent,
             )
             .await?
-            .is_some_and(|row| row.engine == "n8n" && row.workflow == launch.workflow_id)
-            && eligible(tx, job.launcher_agent_id, &launch.workflow_id)
-                .await?
-                .is_some_and(|(id, _)| id == job.process_id));
-    }
-    if job.launch_snapshot["goal_cycle"] == true {
-        return Ok(job.launch_snapshot["goal_dispatch_runtime"] == "rust"
-            && job.launch_snapshot["scheduled_definition_id"] == job.process_id
-            && job.work_id.is_none()
-            && job.parent_run_id.is_none()
-            && job.root_run_id.is_none()
-            && job.caller_node_attempt_id.is_none()
-            && launch.external_dispatch_retry_source.is_none()
-            && launch.external_dispatch_role_id.is_none()
-            && launch.external_dispatch_work_id.is_none()
-            && launch.files.is_empty()
-            && launch.input.is_empty()
+            .is_some_and(|row| adapter::supports(&row.engine) && row.workflow == launch.workflow_id)
             && eligible(tx, job.launcher_agent_id, &launch.workflow_id)
                 .await?
                 .is_some_and(|(id, _)| id == job.process_id));
@@ -202,11 +186,12 @@ async fn authorize_delivery(
     resources_available: bool,
 ) -> Result<bool, ApiError> {
     let mut tx = state.pool.begin().await?;
-    let current = sqlx::query_as::<_, Job>(sqlx::AssertSqlSafe(statements::authorize_delivery_update(&JOB, &SCOPE)))
+    let current = sqlx::query_as::<_, Job>(sqlx::AssertSqlSafe(statements::authorize_delivery_update(&JOB, scope("$5"))))
     .bind(job.id)
     .bind(job.run_id)
     .bind(attempt)
     .bind(job.locked_at)
+    .bind(crate::app::process::capabilities::external::service_code())
     .fetch_optional(&mut *tx)
     .await?;
     let Some(current) = current else {
@@ -229,7 +214,7 @@ async fn authorize_delivery(
         fail(&mut tx, job, revoked(job), false).await?;
     } else if !resources_available {
         fail(&mut tx, job, "process_file_unavailable", false).await?;
-    } else if params::lock_stored_values(&mut tx, n8n::keys().await?.launch).await? != *settings {
+    } else if params::lock_stored_values(&mut tx, adapter::keys().await?.launch).await? != *settings {
         fail(&mut tx, job, "configuration_changed", false).await?;
     } else {
         tx.commit().await?;
@@ -247,9 +232,10 @@ pub(super) async fn dispatch(
     let mut tx = state.pool.begin().await?;
     // Discovery can use the cached timeout. Recheck before expiring a claim.
     let seconds = timeout(params::stored_value_in(&mut *tx, START_TIMEOUT).await?)?;
-    let Some(mut job) = sqlx::query_as::<_, Job>(sqlx::AssertSqlSafe(statements::dispatch_update(&JOB, &SCOPE, &PENDING)))
+    let Some(mut job) = sqlx::query_as::<_, Job>(sqlx::AssertSqlSafe(statements::dispatch_update(&JOB, scope("$3"), &PENDING)))
     .bind(seconds)
     .bind(job_id)
+    .bind(crate::app::process::capabilities::external::service_code())
     .fetch_optional(&mut *tx)
     .await?
     else {
@@ -269,7 +255,7 @@ pub(super) async fn dispatch(
         .await?;
         return commit_outcome(tx, state, &job).await;
     }
-    // A worker may have died after n8n received the webhook but before it
+    // A worker may have died after the provider received the webhook but before it
     // stored the receipt. An expired claim is not permission to resend it.
     if job.locked_at.is_some() || job.engine_run_id.is_some() {
         fail(&mut tx, &job, "start_interrupted", true).await?;
@@ -288,7 +274,7 @@ pub(super) async fn dispatch(
     };
     let Some(_) = files::project(&launch.files).filter(|_| {
         launch.version == 1
-            && launch.service_code == n8n::SERVICE_CODE
+            && launch.service_code == adapter::service_code()
             && !launch.workflow_id.is_empty()
     }) else {
         fail(&mut tx, &job, "invalid_launch_snapshot", false).await?;
@@ -298,21 +284,21 @@ pub(super) async fn dispatch(
         fail(&mut tx, &job, revoked(&job), false).await?;
         return commit_outcome(tx, state, &job).await;
     }
-    let settings = params::lock_stored_values(&mut tx, n8n::keys().await?.launch).await?;
+    let settings = params::lock_stored_values(&mut tx, adapter::keys().await?.launch).await?;
     tx.commit().await?;
 
     let started = Instant::now();
-    let reference = n8n::RunReference {
+    let reference = adapter::RunReference {
         id: job.run_id,
         engine_run_id: None,
         correlation_id: &job.correlation_id,
         callback_token: &job.callback_token,
     };
-    let request = n8n::Launch {
+    let request = adapter::Launch {
         encryption: state.encryption.as_deref(), settings: &settings,
         host: app_host, workflow: &launch.workflow_id, run: reference,
     };
-    let result = match n8n::START.emit(request).await.map_err(n8n::Failure::from).and_then(|r| r) {
+    let result = match adapter::START.emit(request).await.map_err(adapter::Failure::from).and_then(|r| r) {
             Ok(deliver) => {
                 let ready =
                     Box::pin(files::describe(state, &mut job, attempt, &mut launch.files)).await?;
@@ -326,12 +312,13 @@ pub(super) async fn dispatch(
     };
     let elapsed = started.elapsed();
     let mut tx = state.pool.begin().await?;
-    let current: Option<(String, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(statements::dispatch_select_start_jobs(&SCOPE)))
+    let current: Option<(String, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(statements::dispatch_select_start_jobs(scope("$5"))))
     .bind(job.id)
     .bind(job.run_id)
     .bind(attempt)
     // Provider lookups may have renewed the claim before delivery.
     .bind(job.locked_at)
+    .bind(crate::app::process::capabilities::external::service_code())
     .fetch_optional(&mut *tx)
     .await?;
     let Some((status, remote)) = current else {
@@ -369,11 +356,11 @@ pub(super) async fn dispatch(
         match result {
             Ok(receipt) => {
                 accept(&mut tx, &job, receipt).await?;
-                metrics::start_latency(n8n::SERVICE_CODE, elapsed.as_secs_f64());
+                metrics::start_latency(adapter::service_code(), elapsed.as_secs_f64());
             }
             Err(error) => {
                 if error.code == "engine_timeout" {
-                    metrics::start_timeout(n8n::SERVICE_CODE);
+                    metrics::start_timeout(adapter::service_code());
                 }
                 if error.webhook_attempted {
                     fail(&mut tx, &job, error.code, true).await?;
@@ -391,7 +378,7 @@ pub(super) async fn dispatch(
 async fn accept(
     tx: &mut Transaction<'_, Postgres>,
     job: &Job,
-    receipt: n8n::StartReceipt,
+    receipt: adapter::StartReceipt,
 ) -> Result<(), ApiError> {
     let raw = callback::clean(receipt.raw, callback::limit(tx).await?)?;
     sqlx::query(statements::ACCEPT_UPDATE_RUNS)
@@ -414,8 +401,8 @@ async fn accept(
 }
 
 fn revoked(job: &Job) -> &'static str {
-    if job.launch_snapshot["goal_cycle"] == true {
-        "goal_process_unavailable"
+    if job.launch_snapshot["access"] == "assignment" {
+        "process_unavailable"
     } else {
         "authorization_invalidated"
     }
@@ -448,7 +435,7 @@ async fn fail(
     .await?;
     close(tx, job.id, "failed").await?;
     callback::notify(tx, job.run_id, status).await?;
-    metrics::run_failed(&job.workflow, n8n::SERVICE_CODE, code);
+    metrics::run_failed(&job.workflow, adapter::service_code(), code);
     Ok(())
 }
 

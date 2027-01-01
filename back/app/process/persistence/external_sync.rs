@@ -5,10 +5,10 @@ pub(in crate::app::process) const DEFINITION_SELECT_DEFINITIONS: &str = "SELECT 
          FOR SHARE OF d,a";
 
 pub(in crate::app::process) const EXISTING_SELECT_RUNS: &str = "SELECT id,process_id,deleted_at IS NOT NULL FROM public.process_runs
-             WHERE engine_code='n8n' AND engine_run_id=$1 FOR UPDATE";
+             WHERE engine_code=$2 AND engine_run_id=$1 FOR UPDATE";
 
 pub(in crate::app::process) const INSERT_INSERT_RUNS: &str = "INSERT INTO public.process_runs(id,process_id,launcher_agent_id,launch_snapshot,
              engine_code,engine_run_id,correlation_id,callback_token,status,output,raw_snapshot,
              error_code,error_message)
-             VALUES(gen_random_uuid(),$1,$2,$3,'n8n',$4,$5,$6,$7,$8,$9,$10,$11)
+             VALUES(gen_random_uuid(),$1,$2,$3,$12,$4,$5,$6,$7,$8,$9,$10,$11)
              ON CONFLICT DO NOTHING";

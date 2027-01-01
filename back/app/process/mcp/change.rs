@@ -135,8 +135,8 @@ pub async fn snapshot(
     let code = args["service_code"]
         .as_str()
         .or(current["service"].as_str())
-        .unwrap_or("n8n");
-    if !matches!(code, "n8n" | "fake")
+        .unwrap_or_else(|| crate::app::process::capabilities::external::service_code());
+    if (code != "fake" && !crate::app::process::capabilities::external::supports(code))
         && !(op == Change::Delete && current["native"] == true && code == "galaris")
     {
         return Err(DENIED);

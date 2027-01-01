@@ -20,14 +20,14 @@ pub(in crate::app::process) const CURRENT_SELECT_NODE_ATTEMPTS: &str = "SELECT r
           AND r.engine_code='galaris' AND r.deleted_at IS NULL AND r.status='running'
           AND r.engine_metadata#>>'{native,wait_refresh_at}'='infinity'
           AND r.engine_metadata#>>'{native,execution_profile}'=$4
-          AND (r.launch_snapshot->>'http_dispatch_runtime'='rust'
-               OR ((r.launch_snapshot->>'event_dispatch_runtime'='rust' OR r.launch_snapshot->>'calendar_dispatch_runtime'='rust')
-                      AND r.launch_snapshot->'native_scheduled_requester'=to_jsonb(r.requester_user_id)
+          AND (r.launch_snapshot->>'access'='user'
+               OR (r.launch_snapshot->>'access' IN ('subscription','assignment')
+                      AND r.launch_snapshot->'assigned_principal'=to_jsonb(r.requester_user_id)
                       AND r.launch_snapshot->'native_work_requester'=to_jsonb(r.requester_user_id))
-               OR (r.launch_snapshot->>'mcp_dispatch_runtime'='rust' AND r.launch_snapshot ? 'mcp_request'
-                      AND r.launch_snapshot->'native_mcp_requester'=to_jsonb(r.requester_user_id)
+               OR (r.launch_snapshot->>'access'='delegated' AND r.launch_snapshot ? 'request_fingerprint'
+                      AND r.launch_snapshot->'delegated_principal'=to_jsonb(r.requester_user_id)
                       AND r.launch_snapshot->'native_work_requester'=to_jsonb(r.requester_user_id))
-               OR (r.launch_snapshot->>'mcp_dispatch_runtime'='rust' AND r.launch_snapshot ? 'native_dossier'
+               OR (r.launch_snapshot->>'access'='delegated' AND r.launch_snapshot ? 'native_dossier'
                    AND r.launch_snapshot->'native_participant'=to_jsonb(r.requester_user_id)))
           AND coalesce(r.engine_metadata#>>'{native,cancel_requested}','false')='false'
           FOR UPDATE OF r,n,a";

@@ -19,9 +19,12 @@ async fn postgres_process_run_events_serialize_replays_and_protect_armed_waits()
     .await;
     let (agent, definition, _) = seed_definition(&pool, owner.id, &marker).await;
     let mut tx = pool.begin().await.unwrap();
-    let run = admit_calendar(&mut tx, agent, definition, Uuid::new_v4(), false)
+    let run = admit(&mut tx, crate::app::process::scheduled_admission::Launch {
+            agent, definition, key: format!("event:test:{}", Uuid::new_v4()),
+            requester: None, automatic: false,
+        })
         .await
-        .unwrap();
+        .unwrap().0;
     sqlx::query("DELETE FROM public.process_start_jobs WHERE run_id=$1")
         .bind(run)
         .execute(&mut *tx)

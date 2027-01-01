@@ -39,11 +39,11 @@ async fn authorized(tx: &mut Tx<'_>, run: &Run) -> Result<Option<i32>, sqlx::Err
     let Some(owner) = agent::lock_active_manager(tx, agent).await? else {
         return Ok(None);
     };
-    let allowed = if snapshot["http_dispatch_runtime"] == "rust" {
+    let allowed = if snapshot["access"] == "user" {
         snapshot["native_work_requester"] == owner
             && native_launch::still_allowed(tx, run.id, snapshot, true).await?
     } else {
-        snapshot["mcp_dispatch_runtime"] == "rust"
+        snapshot["access"] == "delegated"
             && snapshot["import_owner"] == owner
             && scheduled_admission::visible_definition(tx, agent, run.process_id, false)
                 .await?
@@ -69,10 +69,10 @@ async fn receive(state: &AppState, run: &Run, uri: &str) -> Result<Transfer, Api
         .await?
         .ok_or_else(ApiError::internal)?;
     let snapshot = &run.launch_snapshot;
-    let actor = if snapshot["http_dispatch_runtime"] == "rust" {
+    let actor = if snapshot["access"] == "user" {
         Some(Actor {
             user: crate::core::user::profile(&mut *tx, owner).await?,
-            role_id: serde_json::from_value(snapshot["http_role_id"].clone())
+            role_id: serde_json::from_value(snapshot["role_id"].clone())
                 .map_err(|_| ApiError::internal())?,
             web_session: false,
             session_family: None,

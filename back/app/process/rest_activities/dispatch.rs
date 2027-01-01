@@ -31,22 +31,13 @@ pub(super) async fn prepare(
         return Ok(Err("unsupported_rest_intent"));
     }
     let executor = scheduled::executor(tx, row).await?;
-    let prepared = if executor.is_none() {
-        Err(rest::Error::Denied)
-    } else if row.snapshot["mcp_dispatch_runtime"] == "rust" {
-        let Some(key) = key else { return Ok(Err("rest_admission_unavailable")); };
-        let request = rest::Dispatch {
-            launcher: row.agent, executor: executor.unwrap(), target: service,
-            input: &row.receipt["request"], snapshot: &row.snapshot,
-            node: &row.node_key,
-        };
-        match rest::DISPATCH.emit((&mut *tx, key, request)).await {
-            Ok(Ok(prepared)) => Ok(prepared),
-            Ok(Err(error)) => Err(error),
-            Err(_) => Err(rest::Error::Unknown),
-        }
+    let prepared = if let Some(executor) = executor {
+        let authority = (row.snapshot["access"] == "delegated").then_some(rest::Authority {
+            launcher: row.agent, node: &row.node_key, binding: &row.snapshot["service_binding"],
+        });
+        rest::prepare(tx, key, executor, service, &row.receipt["request"], authority).await
     } else {
-        rest::prepare(tx, key, executor.unwrap(), service, &row.receipt["request"]).await
+        Err(rest::Error::Denied)
     };
     let request = match prepared {
         Ok(request) => request,

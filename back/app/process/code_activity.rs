@@ -3,7 +3,7 @@ use super::execution_plan::Plan;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-const LIMIT: usize = 2_000_000;
+use super::capabilities::Program;
 
 /// Expose run-local URIs in place of the private provider identifiers.
 /// A variable and the launch manifest may point to the same attachment.
@@ -80,10 +80,6 @@ fn handles(
     invocation: Uuid,
 ) -> Option<std::collections::BTreeMap<String, Uuid>> {
     let operations = plan.python_capabilities(key)?;
-    // process-runner/supervisor.py rejects any larger handles object.
-    if operations.len() > 16 {
-        return None;
-    }
     Some(
         operations
             .keys()
@@ -98,73 +94,23 @@ pub(super) fn payload(
     data: &Value,
     files: &[Value],
     id: Uuid,
-) -> Option<Vec<u8>> {
+) -> Option<Program> {
     let handles = handles(plan, key, id)?;
     let (code, dataset, phase) = plan.python_program(key)?;
     let inputs = plan.python_inputs(key, data)?;
-    let (source, values) = if dataset {
-        let dataset: Map<String, Value> = inputs.into_iter()
+    let input = if dataset {
+        inputs.into_iter()
             .map(|(name, value)| Some((name, super::execution_plan::data::plain(&value)?)))
-            .collect::<Option<_>>()?;
-        // Keep values in JSON. Only simple identifiers become local parameters.
-        let mut parameters = String::from("dataset");
-        let mut arguments = String::from("dataset");
-        for name in dataset.keys().filter(|name| parameter(name)) {
-            parameters.push_str(&format!(", {name}"));
-            arguments.push_str(&format!(", dataset['{name}']"));
-        }
-        let body = code.replace('\n', "\n    ");
-        let scope = if phase == "activity" { "    global output_files\n" } else { "" };
-        let source = format!("def _galaris_activity({parameters}):\n{scope}    {body}\n\noutput = _galaris_activity({arguments})\n");
-        let mut values = json!({"dataset":dataset});
-        if phase == "activity" {
-            values["input_files"] = json!(files);
-            values["output_files"] = json!([]);
-        }
-        (source, values)
+            .collect::<Option<Map<_, _>>>()?
     } else {
-        (
-            code.to_owned(),
-            json!({"input":inputs,"input_files":files,"output":{},"output_files":[]}),
-        )
+        inputs
     };
-    encode(phase, &source, &values, &json!(handles))
-}
-
-pub(super) fn encode(phase:&str,source:&str,values:&Value,handles:&Value)->Option<Vec<u8>> {
-    if source.chars().count() > 200_000 { return None; }
-    let bytes = serde_json::to_vec(&json!({
-        "phase":phase, "source":source, "values":values, "handles":handles
-    })).ok()?;
-    (bytes.len() <= LIMIT).then_some(bytes)
-}
-
-pub(super) fn reply_bytes(reply: &Value) -> Option<Vec<u8>> {
-    let bytes = serde_json::to_vec(reply).ok()?;
-    if bytes.len() <= LIMIT {
-        return Some(bytes);
-    }
-    // Never represent an already executed operation as a rejection.
-    let notice = "The service reply exceeds the runner message size";
-    let envelope = if reply["status"] == "completed" {
-        json!({"status":"completed","output":{"completed":true,"output_unavailable":notice}})
-    } else {
-        json!({"status":"rejected","error":notice})
-    };
-    serde_json::to_vec(&envelope).ok()
-}
-
-fn parameter(name: &str) -> bool {
-    name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        && !matches!(name, "dataset" | "input_files" | "output_files" | "call_service"
-            | "False" | "None" | "True" | "and" | "as" | "assert" | "async" | "await"
-            | "break" | "class" | "continue" | "def" | "del" | "elif" | "else" | "except"
-            | "finally" | "for" | "from" | "global" | "if" | "import" | "in" | "is"
-            | "lambda" | "nonlocal" | "not" | "or" | "pass" | "raise" | "return"
-            | "try" | "while" | "with" | "yield")
+    Some(Program {
+        source: code.to_owned(), phase: phase.into(), input: Value::Object(input),
+        files: files.to_vec(), handles, dataset,
+    })
 }
 
 #[cfg(test)]
-#[path = "tests/python_runner/mod.rs"]
+#[path = "tests/code_activity/mod.rs"]
 mod tests;

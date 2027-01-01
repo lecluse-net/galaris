@@ -115,7 +115,7 @@ pub(in crate::app::process) async fn still_allowed(
     let Some((id,agent,user))=sqlx::query_as::<_,(i32,i32,i32)>(
         statements::STILL_ALLOWED_SELECT_RUNS)
         .bind(run).bind(engine).fetch_optional(&mut *tx).await? else{return Ok(false)};
-    let Ok(role) = serde_json::from_value::<Option<i32>>(snapshot["http_role_id"].clone()) else {
+    let Ok(role) = serde_json::from_value::<Option<i32>>(snapshot["role_id"].clone()) else {
         return Ok(false);
     };
     let grants = Grants::lock_execution(&mut tx, user, role).await?;
@@ -129,13 +129,13 @@ pub(in crate::app::process) async fn still_allowed(
     if owner_required && snapshot["native_work_requester"] != user {
         return Ok(false);
     }
-    if snapshot["event_dispatch_runtime"] == "rust" {
+    if snapshot["access"] == "subscription" {
         let allowed = crate::app::process::signal_starts::still_allowed(&mut tx, run).await?;
         tx.commit().await?;
         return Ok(allowed);
     }
-    if super::conversation(snapshot) || super::delegated(snapshot) {
-        let visible = super::scheduled_admission::visible_definition(&mut tx, agent, id, snapshot["scheduled_by_agent"] == true)
+    if super::with_dossier(snapshot) || super::delegated(snapshot) {
+        let visible = super::scheduled_admission::visible_definition(&mut tx, agent, id, snapshot["automatic_start"] == true)
             .await?
             .is_some_and(|definition| {
                 definition.engine == "galaris" && snapshot["workflow_id"] == definition.workflow
@@ -143,7 +143,7 @@ pub(in crate::app::process) async fn still_allowed(
         tx.commit().await?;
         return Ok(visible);
     }
-    let acl = if snapshot["http_retry_source"].is_string() {
+    let acl = if snapshot["retry_source"].is_string() {
         NATIVE_WRITE_ACL
     } else {
         NATIVE_ACL

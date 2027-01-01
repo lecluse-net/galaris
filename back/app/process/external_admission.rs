@@ -1,4 +1,4 @@
-//! Human n8n launch. Persist the provider request and its job atomically.
+//! User-requested workflow launch. Persist the provider request and its job atomically.
 //! Only the durable dispatcher contacts the external Service.
 use crate::app::process::persistence::external_admission as statements;
 use axum::{
@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::{external_callback, external_definitions::missing_agent, metrics};
 use crate::{
-    app::process::capabilities::external as n8n,
+    app::process::capabilities::external as adapter,
     core::{
         http::{ApiError, AppState, localized},
         params,
@@ -45,7 +45,7 @@ pub(super) async fn eligible(
     agent: i32,
     workflow: &str,
 ) -> Result<Option<(i32, String)>, sqlx::Error> {
-    let engine = crate::app::process::capabilities::engines::lock_by_code(db, "n8n").await?;
+    let engine = crate::app::process::capabilities::engines::lock_by_code(db, crate::app::process::capabilities::external::service_code()).await?;
     sqlx::query_as(
         statements::ELIGIBLE_SELECT_DEFINITIONS,
     )
@@ -70,7 +70,7 @@ async fn create(
     let receipt = req.launch(&mut tx, &actor, &headers, global).await?;
     tx.commit().await?;
     if !receipt.deduplicated {
-        metrics::run_started(&req.workflow_id, n8n::SERVICE_CODE);
+        metrics::run_started(&req.workflow_id, adapter::service_code());
     }
     Ok(accepted(&headers, &req, receipt))
 }
@@ -158,7 +158,7 @@ fn accepted(headers: &HeaderMap, req: &Request, receipt: Receipt) -> (StatusCode
         StatusCode::ACCEPTED,
         Json(json!({
             "run_id":id,"status":receipt.status,"workflow_id":req.workflow_id,
-            "tool":n8n::SERVICE_CODE,"engine_run_id":receipt.engine_run_id,
+            "tool":adapter::service_code(),"engine_run_id":receipt.engine_run_id,
             "deduplicated":receipt.deduplicated,"tracking_message":format!("{message}{id}.")
         })),
     )
@@ -182,7 +182,6 @@ async fn by_key(
     agent: i32,
     definition: i32,
     key: &str,
-    previous: Option<&str>,
 ) -> Result<Option<Receipt>, ApiError> {
     Ok(sqlx::query_as(
         statements::BY_KEY_SELECT_WORK_ID,
@@ -190,8 +189,8 @@ async fn by_key(
     .bind(agent)
     .bind(definition)
     .bind(key)
-    .bind(previous)
-    .fetch_optional(db)
+    .bind(crate::app::process::capabilities::external::service_code())
+        .fetch_optional(db)
     .await?)
 }
 
@@ -216,7 +215,8 @@ async fn by_content(
     .bind(definition)
     .bind(fingerprint)
     .bind(window)
-    .fetch_optional(db)
+    .bind(crate::app::process::capabilities::external::service_code())
+        .fetch_optional(db)
     .await?)
 }
 
@@ -242,12 +242,8 @@ async fn admit(
         }
     });
     let key = key.as_deref();
-    // A public key can now share a prefix with an internal dispatch. Replay
-    // old public receipts without accidentally attaching a scheduled run.
-    let previous =
-        requested.filter(|s| Some(*s) != key && s.chars().count() <= 255 && !s.contains('\0'));
     if let Some(key) = key
-        && let Some(receipt) = by_key(tx, agent, definition, key, previous).await?
+        && let Some(receipt) = by_key(tx, agent, definition, key).await?
     {
         return Ok(receipt);
     }
@@ -283,7 +279,7 @@ async fn admit(
     if let Some(source) = retry {
         source.bind(&mut snapshot, origin)?;
     }
-    snapshot["external_dispatch_runtime"] = json!("rust");
+    snapshot["access"] = json!("user");
     snapshot["external_dispatch_role_id"] = json!(actor.role_id);
     snapshot["external_dispatch_work_id"] = json!(req.work_id);
     let inserted = sqlx::query(
@@ -303,11 +299,12 @@ async fn admit(
     .bind(&req.input)
     .bind(key)
     .bind(&fingerprint)
-    .execute(&mut **tx)
+    .bind(crate::app::process::capabilities::external::service_code())
+        .execute(&mut **tx)
     .await?;
     if inserted.rows_affected() == 0 {
         let key = key.ok_or_else(ApiError::internal)?;
-        return by_key(tx, agent, definition, key, previous).await?.ok_or_else(|| {
+        return by_key(tx, agent, definition, key).await?.ok_or_else(|| {
             ApiError::new(
                 StatusCode::CONFLICT,
                 "The invocation identity is no longer available",
@@ -320,7 +317,7 @@ async fn admit(
         id,
         false,
         external_callback::clean(json!({"workflow_id":req.workflow_id}), bytes)?,
-        external_callback::clean(json!({"service_code":n8n::SERVICE_CODE}), bytes)?,
+        external_callback::clean(json!({"service_code":adapter::service_code()}), bytes)?,
         None,
     )
     .await?;

@@ -4,7 +4,7 @@ pub(in crate::app::process) const LOCKED_SELECT_START_JOBS: &str = "SELECT id,pr
 
 pub(in crate::app::process) const VERIFY_RESOURCES_SELECT_RUNS: &str = "SELECT coalesce(requester_user_id,(launch_snapshot->>'import_owner')::integer,
            (launch_snapshot->>'native_work_requester')::integer, (launch_snapshot->>'native_participant')::integer),
-          (launch_snapshot->>'http_role_id')::integer FROM public.process_runs
+          (launch_snapshot->>'role_id')::integer FROM public.process_runs
           WHERE id=$1 AND deleted_at IS NULL AND (requester_user_id IS NOT NULL OR launch_snapshot ?| ARRAY['import_owner','native_work_requester','native_participant']) FOR SHARE";
 
 pub(in crate::app::process) const ATTACH_INSERT_RUN_FILES: &str = "INSERT INTO public.process_run_files(id,run_id,file_id,uri,name,position,created_by)

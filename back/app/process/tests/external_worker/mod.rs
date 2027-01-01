@@ -6,6 +6,10 @@ use uuid::Uuid;
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_process_external_worker_fair_discovery() {
+    #[cfg(not(galaris_server))]
+    crate::app::process::capabilities::external::register("n8n");
+    #[cfg(galaris_server)]
+    crate::subscribe_process_events();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();
@@ -49,7 +53,7 @@ async fn postgres_process_external_worker_fair_discovery() {
         ),
         (
             first,
-            json!({"goal_cycle":true}),
+            json!({"access":"assignment","request_key":"missing"}),
             "n8n",
             "pending",
             -300,
@@ -57,7 +61,7 @@ async fn postgres_process_external_worker_fair_discovery() {
         ),
         (
             first,
-            json!({"calendar_trigger":true}),
+            json!({"access":"delegated"}),
             "n8n",
             "pending",
             -300,
@@ -74,13 +78,13 @@ async fn postgres_process_external_worker_fair_discovery() {
         (first, json!({}), "n8n", "pending", -100, None),
         (second, json!({}), "n8n", "pending", -50, None),
     ] {
-        let runtime = if ids.is_empty() { "python" } else { "rust" };
+        let access = if ids.is_empty() { "unassigned" } else { "user" };
         let id: i32 = sqlx::query_scalar(
             "WITH run AS (
                INSERT INTO public.process_runs(id,process_id,launcher_agent_id,engine_code,
                                                correlation_id,callback_token,launch_snapshot)
                VALUES(gen_random_uuid(),$1,$2,$3,gen_random_uuid()::text,'synthetic',
-                      $4::jsonb||jsonb_build_object('external_dispatch_runtime',$5::text))
+                      jsonb_build_object('access',$5::text)||$4::jsonb)
                RETURNING id)
              INSERT INTO public.process_start_jobs(run_id,status,available_at,locked_at)
              SELECT id,$6,now()+make_interval(secs=>$7::integer),
@@ -90,7 +94,7 @@ async fn postgres_process_external_worker_fair_discovery() {
         .bind(agent)
         .bind(engine)
         .bind(snapshot)
-        .bind(runtime)
+        .bind(access)
         .bind(status)
         .bind(delay)
         .bind(leased)

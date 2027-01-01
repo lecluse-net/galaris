@@ -7,8 +7,7 @@ pub(in crate::app::process) const LOAD_SELECT_RUNS: &str = "SELECT process_id,la
                 CASE WHEN $3::boolean THEN launch_snapshot #- '{definition,xml}' END AS snapshot
          FROM public.process_runs
          WHERE id=$1 AND deleted_at IS NULL AND engine_code='galaris'
-           AND (launch_snapshot->>'calendar_dispatch_runtime'='rust' OR launch_snapshot->>'mcp_dispatch_runtime'='rust'
-                OR launch_snapshot->>'http_dispatch_runtime'='rust' OR launch_snapshot->>'event_dispatch_runtime'='rust')
+           AND launch_snapshot->>'access' IN ('assignment','delegated','user','subscription')
            AND engine_metadata#>>'{native,execution_profile}'=$2
          FOR UPDATE";
 
