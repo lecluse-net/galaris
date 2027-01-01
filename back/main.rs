@@ -82,6 +82,9 @@ mod parameter_routes;
 #[cfg(test)]
 #[path = "tests/backend/provider_fixtures.rs"]
 mod provider_fixtures;
+#[cfg(test)]
+#[path = "tests/backend/workspace_fixtures.rs"]
+mod workspace_fixtures;
 
 #[tokio::main]
 async fn main() -> Result<ExitCode, Box<dyn Error>> {
@@ -218,7 +221,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let (memory_storage, memory_cleanup) =
         storage_routes(&pool, &settings, &runtime).await?;
     bind_domain_adapters();
-    app::services::external_mcp::probe::subscribe();
+    bind_administration();
     subscribe_process_events();
     subscribe_response_events();
     // Internal chat has no remote listener to redeliver interrupted admissions.
@@ -1923,6 +1926,39 @@ fn subscribe_response_events() {
                 });
             }
         });
+    });
+}
+
+fn bind_administration() {
+    use app::connection::diagnostics as probes;
+    use app::services::team_directory::approval::inspection::{TRACE_READERS, TraceReaders};
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        app::services::external_mcp::probe::subscribe();
+        probes::CALENDAR.subscribe(|(state, id)| Box::pin(app::calendar::test_saved_connection(state, id)))
+            .expect("unique calendar diagnostic");
+        probes::FILE_SHARE.subscribe(|(state, id)| Box::pin(app::file_share::test_saved_connection(state, id)))
+            .expect("unique file share diagnostic");
+        probes::MESSENGER.subscribe(|(state, id)| Box::pin(app::messenger::test_saved_connection(state, id)))
+            .expect("unique messenger diagnostic");
+        probes::CARDDAV.subscribe(|(state, actor, id)| Box::pin(app::contact::test_carddav(state, actor, id)))
+            .expect("unique CardDAV diagnostic");
+        probes::MAIL.subscribe(|(state, actor, headers, id, owner)| {
+            Box::pin(app::messenger::mail::test_connection(state, actor, headers, id, owner))
+        }).expect("unique mail diagnostic");
+        probes::CONSOLE.subscribe(|(state, id, values)| {
+            Box::pin(app::console::test_saved_connection(state, id, values))
+        }).expect("unique console diagnostic");
+        app::connection::calendar_oauth::AUTHORIZATION_CHANGED
+            .subscribe(|(db, id)| Box::pin(app::calendar::authorization_changed(db, id)))
+            .expect("unique calendar authorization responder");
+        app::services::RECONCILE_TITLES
+            .set(|db, id| Box::pin(app::memory::reconcile_service_root_titles(db, id)))
+            .expect("unique service title binding");
+        TRACE_READERS.set(TraceReaders {
+            round: |db, owner, members, id| Box::pin(app::conversation::inspect_round(db, owner, members, id)),
+            voice: |db, owner, members, id| Box::pin(app::voice::inspect_turn(db, owner, members, id)),
+        }).unwrap_or_else(|_| panic!("trace readers already bound"));
     });
 }
 

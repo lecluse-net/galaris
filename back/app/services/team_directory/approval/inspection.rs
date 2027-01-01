@@ -4,6 +4,18 @@ use super::*;
 use crate::app::incident::inspection::{self as incident_inspection, InspectionError};
 use crate::app::services::native_capabilities::{self as native, Inspection};
 
+// The grant supplies the live scope. Each source owns its projection and redaction.
+type ReadTrace = for<'a> fn(
+    &'a mut sqlx::PgConnection, Option<i32>, Option<&'a [i32]>, Uuid,
+) -> crate::core::events::Reply<'a, Result<String, InferenceError>>;
+
+pub(crate) struct TraceReaders {
+    pub(crate) round: ReadTrace,
+    pub(crate) voice: ReadTrace,
+}
+
+pub(crate) static TRACE_READERS: std::sync::OnceLock<TraceReaders> = std::sync::OnceLock::new();
+
 fn incident_error(error: InspectionError) -> InferenceError {
     match error {
         InspectionError::Forbidden => InferenceError::Forbidden,
@@ -100,27 +112,18 @@ impl Grant {
                 .map_err(|_| InferenceError::InvalidRequest("Invalid generation UUID."))?;
             return crate::app::multimedia::inspect_generation(db, *agent, run).await;
         }
-        if inspection == Inspection::Round {
-            let round = serde_json::from_value(args["round_id"].clone())
-                .map_err(|_| InferenceError::InvalidRequest("Invalid conversation UUID."))?;
-            return Box::pin(crate::app::conversation::inspect_round(
-                db,
-                self.owner,
-                self.members.as_deref(),
-                round,
-            ))
-            .await;
-        }
-        if inspection == Inspection::Voice {
-            let turn = serde_json::from_value(args["turn_id"].clone())
-                .map_err(|_| InferenceError::InvalidRequest("Invalid voice turn UUID."))?;
-            return Box::pin(crate::app::voice::inspect_turn(
-                db,
-                self.owner,
-                self.members.as_deref(),
-                turn,
-            ))
-            .await;
+        if matches!(inspection, Inspection::Round | Inspection::Voice) {
+            #[cfg(test)]
+            crate::bind_administration();
+            let readers = TRACE_READERS.get().ok_or(InferenceError::Storage)?;
+            let (read, field, invalid) = if inspection == Inspection::Voice {
+                (readers.voice, "turn_id", "Invalid voice turn UUID.")
+            } else {
+                (readers.round, "round_id", "Invalid conversation UUID.")
+            };
+            let id = serde_json::from_value(args[field].clone())
+                .map_err(|_| InferenceError::InvalidRequest(invalid))?;
+            return read(db, self.owner, self.members.as_deref(), id).await;
         }
         if inspection.incident() {
             return incident_inspection::inspect(

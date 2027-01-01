@@ -24,10 +24,32 @@ use crate::{
     },
     core::{
         authorize,
+        events::{Reply, Request},
         http::{ApiError, AppState, localized},
         user::Actor,
     },
 };
+
+// Request only the context required by each diagnostic. Never broadcast credentials.
+type AccountTest = Request<for<'a> fn((&'a AppState, i32)) -> Reply<'a, Option<bool>>>;
+pub(crate) static CALENDAR: AccountTest = Request::new("connection.calendar_test_requested");
+pub(crate) static FILE_SHARE: AccountTest = Request::new("connection.file_share_test_requested");
+pub(crate) static MESSENGER: AccountTest = Request::new("connection.messenger_test_requested");
+pub(crate) static CARDDAV: Request<
+    for<'a> fn((&'a AppState, &'a Actor, i32)) -> Reply<'a, Option<bool>>,
+> = Request::new("connection.carddav_test_requested");
+pub(crate) static MAIL: Request<
+    for<'a> fn((&'a AppState, &'a Actor, &'a HeaderMap, i32, MailOwner)) -> Reply<'a, Option<bool>>,
+> = Request::new("connection.mail_test_requested");
+pub(crate) static CONSOLE: Request<
+    for<'a> fn((&'a AppState, i32, &'a ConnectionValues)) -> Reply<'a, Option<bool>>,
+> = Request::new("connection.console_test_requested");
+
+#[derive(Clone, Copy)]
+pub(crate) enum MailOwner {
+    Personal,
+    Agent,
+}
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -164,36 +186,10 @@ async fn test_saved(
 ) -> Result<Json<Value>, ApiError> {
     actor.require_web_session(&headers)?;
     let (mut account, target) = Probe::select(&state, &actor, &headers, id).await?;
-    if account.agent_id.is_none() {
-        let mut checks = Vec::new();
-        let mut status = "unsupported";
-        for protocol in &account.protocols {
-            let probe = async {
-                match protocol.as_str() {
-                    "calendar" => crate::app::calendar::test_saved_connection(&state, id).await,
-                    "file_share" => crate::app::file_share::test_saved_connection(&state, id).await,
-                    "mail" => crate::bridge::mail::test_personal(&state, id, actor.user.id).await,
-                    "carddav" => crate::app::contact::test_carddav(&state, &actor, id).await,
-                    _ => None,
-                }
-            };
-            let ok = matches!(crate::core::settings::remote_control(30, probe).await, Ok(Some(true)));
-            if !ok {
-                status = "error"
-            } else if status != "error" {
-                status = "success"
-            }
-            checks.push(
-                json!({"protocol":protocol,"status":if ok{"success"}else{"error"},
-                "message":if ok{""}else{check_failure(&headers)}}),
-            );
-        }
-        account.recheck(&state, &actor, &headers, id, None).await?;
-        return Ok(Json(json!({"status":status,"checks":checks})));
-    }
+    let personal = account.agent_id.is_none();
     let mut checks = Vec::new();
-    let mut status = "success";
-    if account.mcp {
+    let mut status = if personal { "unsupported" } else { "success" };
+    if !personal && account.mcp {
         let success = match &target {
             Some(target) => probe::connection(&state.pool, target, Check::Reachable).await?.is_some(),
             None => false,
@@ -215,42 +211,48 @@ async fn test_saved(
         };
         checks.push(json!({"protocol":"mcp","status":status,"message":message}));
     }
-    if !account.mcp && account.protocols.is_empty() {
+    if !personal && !account.mcp && account.protocols.is_empty() {
         account.protocols.push("internal".into());
     }
     for protocol in &account.protocols {
         let probe = async {
             match protocol.as_str() {
-                "console" => {
-                    let values = super::managed_console(&state, &actor, &headers, id)
-                        .await
-                        .ok()?;
-                    crate::app::console::test_saved_connection(&state, id, &values).await
+                "console" if !personal => {
+                    let Ok(values) = super::managed_console(&state, &actor, &headers, id).await else {
+                        return Ok(None);
+                    };
+                    CONSOLE.emit((&state, id, &values)).await
                 }
-                "mail" => Some(
-                    crate::bridge::mail::test_saved_connection(&state, &actor, &headers, id)
-                        .await
-                        .is_ok(),
-                ),
-                "messenger" if account.active => {
-                    crate::app::messenger::test_saved_connection(&state, id).await
+                "mail" => {
+                    let owner = if personal { MailOwner::Personal } else { MailOwner::Agent };
+                    MAIL.emit((&state, &actor, &headers, id, owner)).await
                 }
-                "carddav" => crate::app::contact::test_carddav(&state, &actor, id).await,
-                "calendar" => crate::app::calendar::test_saved_connection(&state, id).await,
-                "file_share" => crate::app::file_share::test_saved_connection(&state, id).await,
-                "internal"
-                    if crate::app::services::inventory_router::definitions()
-                        .iter()
-                        .any(|d| d.service == account.service_code) =>
-                {
-                    Some(true)
-                }
-                _ => None,
+                "messenger" if !personal && account.active => MESSENGER.emit((&state, id)).await,
+                "carddav" => CARDDAV.emit((&state, &actor, id)).await,
+                "calendar" => CALENDAR.emit((&state, id)).await,
+                "file_share" => FILE_SHARE.emit((&state, id)).await,
+                "internal" if !personal && crate::app::services::inventory_router::definitions()
+                    .iter().any(|d| d.service == account.service_code) => Ok(Some(true)),
+                _ => Ok(None),
             }
         };
         let outcome = crate::core::settings::remote_control(30, probe)
             .await
-            .unwrap_or(Some(false));
+            .unwrap_or(Ok(Some(false)))
+            .map_err(|_| ApiError::internal())?;
+        if personal {
+            let ok = outcome == Some(true);
+            if !ok {
+                status = "error";
+            } else if status != "error" {
+                status = "success";
+            }
+            checks.push(json!({
+                "protocol":protocol, "status":if ok{"success"}else{"error"},
+                "message":if ok{""}else{check_failure(&headers)}
+            }));
+            continue;
+        }
         let (result, message) = match outcome {
             Some(true) if protocol == "internal" => (
                 "success",
@@ -303,7 +305,7 @@ async fn test_saved(
         }
         checks.push(json!({"protocol":protocol,"status":result,"message":message}));
     }
-    if !account.protocols.is_empty() {
+    if personal || !account.protocols.is_empty() {
         account.recheck(&state, &actor, &headers, id, None).await?;
     }
     Ok(Json(json!({"status":status,"checks":checks})))

@@ -2,6 +2,20 @@ use crate::{bridge::mail, core::http::AppState};
 use axum::Router;
 use tokio_util::sync::CancellationToken;
 
+pub(crate) async fn test_connection(
+    state: &AppState,
+    actor: &crate::core::user::Actor,
+    headers: &axum::http::HeaderMap,
+    id: i32,
+    owner: crate::app::connection::diagnostics::MailOwner,
+) -> Option<bool> {
+    use crate::app::connection::diagnostics::MailOwner;
+    match owner {
+        MailOwner::Personal => mail::test_personal(state, id, actor.user.id).await,
+        MailOwner::Agent => Some(mail::test_saved_connection(state, actor, headers, id).await.is_ok()),
+    }
+}
+
 pub(crate) async fn serve_scheduled(state: AppState, shutdown: CancellationToken) {
     mail::serve_scheduled(state, shutdown).await
 }

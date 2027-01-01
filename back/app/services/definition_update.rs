@@ -13,6 +13,11 @@ use super::{configuration_fields as fields, management_read as read, protocol_ca
 
 mod auth;
 
+// A title update is part of the write, never a public administration event.
+pub(crate) static RECONCILE_TITLES: std::sync::OnceLock<
+    for<'a> fn(&'a mut PgConnection, i32) -> crate::core::events::Reply<'a, Result<(), Error>>,
+> = std::sync::OnceLock::new();
+
 pub(super) const CONFIG: &[(&str, &str, &[&str])] = &[
     ("mcp", "mcp_config", &["http", "sse", "stdio"]),
     ("api", "rest_config", &["rest"]),
@@ -849,7 +854,11 @@ async fn write_snapshot(
         row
     };
     if label_supplied {
-        crate::app::memory::reconcile_service_root_titles(&mut **tx, id).await?;
+        #[cfg(test)]
+        crate::bind_administration();
+        let reconcile = RECONCILE_TITLES.get()
+            .ok_or_else(|| Error::Protocol("Missing service title binding".into()))?;
+        reconcile(tx, id).await?;
     }
     let channels = read::configured_channels(tx).await?;
     let service = read::project(&saved, &channels)?;

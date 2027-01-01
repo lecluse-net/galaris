@@ -34,6 +34,7 @@ pub(crate) use context_revocation::revoke_contexts_in;
 mod conversation_policy_migration;
 pub(crate) mod deferred;
 mod definition_update;
+pub(crate) use definition_update::RECONCILE_TITLES;
 mod desktop_mcp;
 pub(crate) use desktop_mcp::serve_desktop_mcp_expiry;
 mod mcp_preview;

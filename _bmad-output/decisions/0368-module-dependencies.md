@@ -297,6 +297,17 @@ un répondant unique dans le serveur. L’administration contrôle les droits
 avant et après le test. Le test ne modifie ni la disponibilité de la connexion
 ni le catalogue enregistré.
 
+Connection confie aussi les diagnostics Calendar, CardDAV, Console, File Share,
+Mail et Messenger à des répondants typés. Messenger choisit le transport Mail
+selon le titulaire du compte. Une modification de l’autorisation OAuth Calendar
+invalide les synchronisations concernées dans la transaction du changement.
+
+La composition du serveur fournit à Services les lecteurs de traces de
+Conversation et Voice. Chaque lecteur reçoit le périmètre autorisé et conserve
+ses règles de divulgation. Lors de l’écriture du libellé d’un service, Memory
+réconcilie les titres dans la même transaction, sans diffusion d’événement
+d’administration.
+
 ### Disponibilité d’une connexion
 
 Le 1er janvier 2027, le changement de disponibilité d’une connexion existante

@@ -34,6 +34,18 @@ use crate::{
     },
 };
 
+// Invalidate outstanding sync leases in the same transaction as the OAuth grant.
+pub(crate) static AUTHORIZATION_CHANGED: crate::core::events::Request<
+    for<'a> fn((&'a mut PgConnection, i32)) -> crate::core::events::Reply<'a, Result<(), sqlx::Error>>,
+> = crate::core::events::Request::new("connection.calendar_authorization_changed");
+
+async fn authorization_changed(db: &mut PgConnection, id: i32) -> Result<(), ApiError> {
+    #[cfg(test)]
+    crate::bind_administration();
+    AUTHORIZATION_CHANGED.emit((db, id)).await.map_err(|_| ApiError::internal())??;
+    Ok(())
+}
+
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route(
@@ -681,7 +693,7 @@ async fn complete(
     }
     pending.grant.set_token(token);
     reservation.finish(&mut tx, Outcome::Grant(write(&pending.grant, key)?)).await?;
-    crate::app::calendar::authorization_changed(&mut tx, id).await?;
+    authorization_changed(&mut tx, id).await?;
     tx.commit().await?;
     if let Some(agent) = account.agent_id {
         Box::pin(super::refresh::after_change(&state, &[agent])).await;
@@ -707,7 +719,7 @@ async fn disconnect(
     let scope = authorization::Revocation::Account(id, selection.purpose.unwrap_or(Purpose::Mcp));
     authorization::revoke(&mut tx, scope, Some(key)).await?;
     if calendar {
-        crate::app::calendar::authorization_changed(&mut tx, id).await?;
+        authorization_changed(&mut tx, id).await?;
     }
     tx.commit().await?;
     if let Some(agent) = account.agent_id {

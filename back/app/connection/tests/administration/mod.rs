@@ -712,6 +712,42 @@ async fn postgres_services_and_connections_http_oauth_rechecks_scope_and_consume
 
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_connection_diagnostics_route_each_protocol_only_for_visible_accounts() {
+    let fixture = fixture(crate::app::connection::test_routes(
+        "https://app.example.invalid".into(),
+    )).await;
+    // Missing provider settings keep this diagnostic entirely local.
+    sqlx::query(
+        "UPDATE public.services SET calendar_config='{}', messenger_config='{\"service\":\"internal\"}'
+         WHERE id=$1",
+    )
+    .bind(fixture.service_id)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    let check = |id: i32| fixture.client
+        .post(format!("{}/{id}/test", fixture.base))
+        .bearer_auth(&fixture.token)
+        .header("Accept-Language", "en")
+        .send();
+    assert_eq!(check(fixture.accounts[1]).await.unwrap().status(), 404);
+    for index in [0, 3] {
+        let report: Value = check(fixture.accounts[index]).await.unwrap()
+            .error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(report["status"], "error");
+        let checks = report["checks"].as_array().unwrap();
+        assert_eq!(checks.len(), 2);
+        assert_eq!(checks[0]["protocol"], "calendar");
+        assert_eq!(checks[0]["status"], "error");
+        assert_eq!(checks[1]["protocol"], "messenger");
+        assert_eq!(checks[1]["status"], "unsupported");
+        assert_eq!(checks[1]["message"].as_str().unwrap().contains("Activate"), index == 0);
+    }
+    fixture.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_services_and_connections_http_inventory_rechecks_permission_kind_and_grants() {
     use axum::response::IntoResponse;
     async fn inventory(Json(call): Json<Value>) -> axum::response::Response {
@@ -1186,12 +1222,7 @@ async fn postgres_personal_workspace_accounts_are_private_and_redacted() {
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_personal_workspace_team_revocation_and_private_appointments() {
-    let f = fixture(
-        crate::app::connection::routes()
-            .merge(crate::app::contact::routes())
-            .merge(crate::app::calendar::routes()),
-    )
-    .await;
+    let f = fixture(crate::workspace_fixtures::routes()).await;
     sqlx::query("INSERT INTO role_privileges(role_id,privilege_id) SELECT $1,id FROM privileges WHERE code IN ('CONTACT_EDIT','CALENDAR_EDIT')")
         .bind(f.role).execute(&f.pool).await.unwrap();
     let api = f.base.trim_end_matches("/connections");
@@ -1302,20 +1333,9 @@ async fn postgres_personal_workspace_team_revocation_and_private_appointments() 
     .fetch_one(&f.pool)
     .await
     .unwrap();
-    let agent_read = || async {
-        use crate::app::contact::mcp;
-        let mut tx = f.pool.begin().await.unwrap();
-        let permit = mcp::authorize(&mut tx, f.agents[0], mcp::Tool::Get)
-            .await
-            .ok()
-            .unwrap();
-        let input = json!({"address_book_connection_id":account,"contact_id":row["id"]});
-        let result = permit
-            .call(&mut tx, input.as_object().unwrap().clone())
-            .await;
-        tx.commit().await.unwrap();
-        result
-    };
+    let agent_read = || crate::workspace_fixtures::read_contact(
+        &f.pool, f.agents[0], json!({"address_book_connection_id":account,"contact_id":row["id"]}),
+    );
     assert_eq!(agent_read().await.ok().unwrap(), row);
     let direct = format!(
         "{}/{account}/sharing?kind=contact&locator={}",

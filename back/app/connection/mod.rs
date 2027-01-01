@@ -153,6 +153,8 @@ pub(crate) fn test_routes(app_host: String) -> axum::Router<crate::core::http::A
 }
 
 pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
+    #[cfg(test)]
+    crate::bind_administration();
     administration::routes()
         .merge(resources::routes())
         .merge(diagnostics::routes())
