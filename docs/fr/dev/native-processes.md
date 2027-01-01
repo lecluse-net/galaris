@@ -296,9 +296,7 @@ champ nullable `document_id` reste réservé à cette reprise de migration.
 
 ## Profil typé v2
 
-Les nouvelles définitions de l'éditeur utilisent `galaris.bpmn/v2`. Les profils sont figés
-dans les snapshots : enregistrer ou convertir une définition ne modifie pas un run admis.
-La conversion d'une définition v1 est explicite et initialise des listes à configurer.
+Le moteur et l’éditeur utilisent uniquement le format `galaris.bpmn/v2`. Chaque lancement fige le graphe utilisé pour son exécution.
 
 Le graphe racine déclare un registre unique `variables`. Les activités et les corps
 FOR/WHILE utilisent ce registre et ne déclarent aucune variable locale. Chaque variable contient
@@ -1585,44 +1583,11 @@ puis lancez `make qualify-process-python`. Le client soumet 112 calculs CPython
 par groupes de quatre et vérifie chaque résultat et reçu d'arrêt. Il conserve
 le débit, la médiane et le p95 dans `artifacts/process-python-qualification/`.
 
-## Profil historique v1
-
-`app.process.bpmn` compile le XML BPMN MODEL, extensions Galaris et placement BPMN DI,
-vers le schéma `galaris.bpmn/v1`. Ce profil est un sous-ensemble exécutable explicite
-de BPMN : les autres éléments sont refusés. Un graphe contient `nodes`, `flows` et
-ses acteurs ; ses identifiants sont uniques, même dans
-les corps imbriqués. Il a un début, au moins une fin, aucun nœud inaccessible ni cycle
-brut. Les cycles métier utilisent FOR/WHILE structurés.
-
-| Nœud | Configuration |
-|---|---|
-| `work` / `human_work` | `prompt`, acteur facultatif pour l'agent ; accès automatique au pool du run. |
-| `if` | Conditions sur les flows, exactement une sortie par défaut sans condition. |
-| `parallel` | Passerelle parallèle BPMN. Elle attend un jeton de chaque flux entrant et émet un jeton sur chaque sortie. |
-| `for` | Expression de tableau `items`, `body` séquentiel. |
-| `while` | `condition` testée avant chaque passage du `body`. |
-| `call` | `process_code` ; données et fichiers actuels copiés vers le run enfant, dernière sauvegarde à l'admission. |
-| `tool_call` | Opération MCP déclarée `tool`, arguments `input`, gouvernance commune. |
-| `program` | `program_uri` et exécuteur qualifié enregistré par son module propriétaire. |
-| `end` | Termine le flux ; sortie égale au JSON courant du run. |
-
-Les arguments des outils peuvent utiliser `{"$expr": "data.amount"}`. Le contexte contient
-`input`, `data`, `results`, `files`, puis selon l'activité `output`, `error`, `item`,
-`index`. Arithmétique simple, booléens, comparaisons et accès JSON sont autorisés ;
-appels, attributs privés, comprehensions et exponentiation sont refusés. Un champ absent
-est nul ; même les branches court-circuitées sont validées. `data` est relu dans le
-run avant chaque activité et condition. Les anciens schémas, affectations et
-formats de résultat sont retirés à la lecture d'une définition, sans effet caché.
+## Données et exécution
 
 Chaque run possède son JSON métier dans `process_runs.data` et ses liens de fichiers dans
 `process_run_files`, sans Dataset ni Document. Les données et pièces jointes héritent des
-droits du processus. Les travaux v1 peuvent écrire `galaris://processes/runs/<uuid>/data` avec
-`expected_revision` et utiliser `galaris://processes/runs/<uuid>/attachments/` pour les fichiers.
-Dans un travail, `file_create` sur cette collection accepte le grant sourcé du run exact,
-sans exiger que l'utilisateur nomme à l'avance l'URI de sa sous-collection. Les droits
-Process restent vérifiés et un run terminé ne reçoit plus de fichiers. Pour les runs
-typés v2, les activités rendent leurs `output_files` au moteur au lieu de publier directement.
-Le moteur ne réécrit pas les modifications v1. États et reçus restent séparés des variables.
+droits du processus. Les activités renvoient leurs `output_files` au moteur. Les états et reçus restent séparés des variables.
 Les URI canoniques ne contiennent jamais de token ou d'URL de transport.
 La première erreur d'exécution non interceptée interdit toute nouvelle admission et demande l'arrêt
 des travaux et Runs enfants actifs. Une fois les arrêts confirmés, le run termine en
@@ -1664,13 +1629,7 @@ non autorisés sont exclus et le total visible est marqué partiel. Le temps éc
 run part de l'admission ; les durées cumulées d'appels LLM restent une mesure séparée,
 sans prétendre mesurer les traitements distants non corrélés.
 
-L'initialisation des données du run est idempotente. En v1, les fichiers entrants sont
-matérialisés via File Sharing puis publiés dans `core.storage` et liés par
-`process_run_files.file_id`. Liens et reçus de copie sont atomiques ; une reprise
-réutilise les reçus. Les URI exposées sont `galaris://processes/runs/<uuid>/attachments/<file-uuid>`.
-Les références conservent URI d'origine, MIME et SHA-256. En v2, les références externes
-conservent leur provider sans copie. Une révocation ou annulation pendant la préparation
-n'admet aucune travail.
+L’initialisation des données est idempotente. Les références externes conservent leur fournisseur sans copie. Une révocation ou une annulation pendant la préparation empêche le lancement du travail.
 Les métadonnées moteur sont réservées au serveur. Les leases et quanta courts ne sont
 pas des budgets métier ; il n'y a pas de plafond Process de coût, tokens, durée,
 itérations ou profondeur. Les programmes documentaires restent conditionnels à leur

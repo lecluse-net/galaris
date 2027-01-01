@@ -13,7 +13,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { activityGroups, activityNodeKind, activityLabelKey, nodeIcons, type ActivityKind } from '../graphEditing'
 
-const props = withDefaults(defineProps<{ typed: boolean; allowStart?: boolean; allowEnd?: boolean }>(), { allowEnd: true })
+const props = withDefaults(defineProps<{ allowStart?: boolean; allowEnd?: boolean }>(), { allowEnd: true })
 const emit = defineEmits<{ select: [kind: ActivityKind] }>()
 const { t } = useI18n()
 
@@ -22,12 +22,10 @@ function activityIcon(kind: ActivityKind): string {
   return nodeIcons[activityNodeKind(kind)]
 }
 
-const typedOnly: ActivityKind[] = ['call', 'foreach', 'timer', 'event_wait']
 const groups = computed(() => activityGroups.map(group => ({
   ...group,
   kinds: group.kinds.filter(kind =>
     (kind !== 'start' || props.allowStart)
-    && (activityNodeKind(kind) !== 'end' || props.allowEnd)
-    && (props.typed || !typedOnly.includes(kind))),
+    && (activityNodeKind(kind) !== 'end' || props.allowEnd)),
 })).filter(group => group.kinds.length > 0))
 </script>

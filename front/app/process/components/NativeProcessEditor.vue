@@ -51,10 +51,6 @@
         </div>
         <q-banner v-if="sharingPending && !saving" role="status">{{ t('nativeProcesses.sharingPending') }}</q-banner>
         <q-input v-model="description" outlined dense hide-bottom-space :readonly="!editable" :label="t('nativeProcesses.description')" />
-        <q-banner v-if="hasDiagram && graph.schema_version === 'galaris.bpmn/v1'">
-          {{ t('nativeProcesses.variables.legacy') }}
-          <template v-if="editable" #action><q-btn outline color="primary"  :label="t('nativeProcesses.variables.upgrade')" @click="upgradeProfile" /></template>
-        </q-banner>
         <q-banner v-for="diagnostic in definition?.diagnostics" :key="diagnostic.node + diagnostic.code">{{ diagnostic.node }} · {{ t(diagnostic.code === 'remote_python_unavailable' ? 'nativeProcesses.remotePythonUnavailable' : diagnostic.code === 'isolated_runner_unavailable' ? 'nativeProcesses.codeUnavailable' : 'nativeProcesses.programUnavailable') }}</q-banner>
         <BpmnCanvas v-if="savedDiagram" :model-value="savedDiagram" readonly auto-fit :show-guide="false" structure-only />
         <q-banner v-else-if="!hasDiagram">{{ t('nativeProcesses.historicalBpmn') }}</q-banner>
@@ -68,7 +64,7 @@
                   :label="t('nativeProcesses.initializeSubprocess')" @click="initializeEmptyScope" />
                 <q-btn v-if="editable" color="primary" icon="save" :label="t('nativeProcesses.save')" :loading="saving" :disable="archiving" @click="save()" />
                 <q-btn v-if="editable" outline color="positive" icon="fact_check" :label="t('nativeProcesses.validate')" :loading="validating" @click="validate" />
-                <q-btn v-if="editable && graph.schema_version === 'galaris.bpmn/v2'" color="primary" icon="science"
+                <q-btn v-if="editable" color="primary" icon="science"
                   :label="t('nativeProcesses.simulation.action')" @click="openSimulation" />
                 <q-btn v-if="editable && definition" :outline="!definition.archived" :color="definition.archived ? 'positive' : 'negative'"
                   :icon="definition.archived ? 'unarchive' : 'archive'" :label="t(definition.archived ? 'nativeProcesses.reactivate' : 'nativeProcesses.archive')"
@@ -153,7 +149,7 @@
                     <q-select v-if="selected.multi_instance" :model-value="selected.multi_instance.is_sequential === false ? 'parallel' : 'sequential'"
                       :options="instanceExecutionOptions" outlined emit-value map-options :readonly="!editable"
                       :label="t('nativeProcesses.multiInstance.execution')" @update:model-value="setInstanceExecution" />
-                    <q-select v-if="selected.multi_instance && graph.schema_version === 'galaris.bpmn/v2'"
+                    <q-select v-if="selected.multi_instance"
                       :model-value="instanceSource"
                       :options="instanceSourceOptions" outlined emit-value map-options :readonly="!editable"
                       :label="t('nativeProcesses.multiInstance.source')" @update:model-value="setInstanceSource" />
@@ -209,7 +205,7 @@
                         </template>
                       </template>
                     </template>
-                    <template v-if="selected.multi_instance && graph.schema_version === 'galaris.bpmn/v2'">
+                    <template v-if="selected.multi_instance">
                       <q-select :model-value="selected.multi_instance.output?.array_variable || null" :options="outputArrayOptions"
                         outlined emit-value map-options clearable :readonly="!editable" :label="t('nativeProcesses.multiInstance.outputArray')"
                         @update:model-value="setOutputArray" />
@@ -222,7 +218,7 @@
                     <q-input v-if="selected.kind === 'while'" :model-value="configString('condition')" outlined :readonly="!editable" :label="t('nativeProcesses.whileCondition')" @update:model-value="setConfig('condition', String($event ?? ''))" />
                     <ProcessCallSelect v-if="settingsOpen && selected.kind === 'call' && canChooseCallTarget" :key="`${selected.id}-target`"
                       :outputs="callOutputs"
-                      :target-code="callTargetCode" :readonly="!editable || graph.schema_version !== 'galaris.bpmn/v2'"
+                      :target-code="callTargetCode" :readonly="!editable"
                       :legacy="selected.config.direct_call !== true" @select="setCallTarget" />
                     <q-input v-else-if="selected.kind === 'call' && !canChooseCallTarget" :model-value="selected.called_element?.name"
                       outlined readonly :label="t('nativeProcesses.callTarget.label')" />
@@ -291,15 +287,14 @@
                     </template>
                     <CodeEditor v-if="selected.kind === 'code' || selected.kind === 'if' && currentMode === 'code'" :key="`${selected.id}-code`" :model-value="configString('code')" language="python" :readonly="!editable" :label="t('nativeProcesses.pythonCode')" @update:model-value="setConfig('code', $event)" />
                     <q-input v-if="selected.kind === 'tool_call'" :model-value="configString('tool')" outlined :readonly="!editable" :label="t('nativeProcesses.tool')" @update:model-value="setConfig('tool', String($event ?? ''))" />
-                    <CodeEditor v-if="selected.kind === 'tool_call' && localGraph.schema_version === 'galaris.bpmn/v2'" :key="`${selected.id}-arguments`" :model-value="configJson('tool_arguments')" language="json" :readonly="!editable" :label="t('nativeProcesses.toolArguments')" @update:model-value="setConfigJson('tool_arguments', $event)" />
+                    <CodeEditor v-if="selected.kind === 'tool_call'" :key="`${selected.id}-arguments`" :model-value="configJson('tool_arguments')" language="json" :readonly="!editable" :label="t('nativeProcesses.toolArguments')" @update:model-value="setConfigJson('tool_arguments', $event)" />
                     <template v-if="selected.kind === 'rest'">
                       <q-input :model-value="configString('service_code')" outlined :readonly="!editable" :label="t('nativeProcesses.restTool')" @update:model-value="setConfig('service_code', String($event ?? ''))" />
                       <CodeEditor :key="`${selected.id}-request`" :model-value="configJson('request')" language="json" :readonly="!editable" :label="t('nativeProcesses.restRequest')" @update:model-value="setConfigJson('request', $event)" />
                     </template>
                     <q-btn outline color="primary" v-if="selected.body" icon="open_in_new"
                       :label="t(selected.kind === 'subprocess' ? 'nativeProcesses.openSubprocess' : 'nativeProcesses.openBody')" @click="openBody" />
-                    <CodeEditor v-if="(selected.kind === 'tool_call' || selected.kind === 'program') && localGraph.schema_version === 'galaris.bpmn/v1'" :key="`${selected.id}-input`" :model-value="configJson('input')" language="json" :readonly="!editable" :label="t('nativeProcesses.toolArguments')" @update:model-value="setConfigJson('input', $event)" />
-                    <template v-if="['tool_call', 'rest', 'program'].includes(selected.kind) && localGraph.schema_version === 'galaris.bpmn/v2'">
+                    <template v-if="['tool_call', 'rest', 'program'].includes(selected.kind)">
                       <CodeEditor :key="`${selected.id}-mapping`" :model-value="configJson('input_mapping')" language="json" :readonly="!editable" :label="t('nativeProcesses.variables.mapping')" @update:model-value="setConfigJson('input_mapping', $event)" />
                       <template v-if="selected.kind === 'tool_call' || selected.kind === 'rest'">
                         <CodeEditor :key="`${selected.id}-external`" :model-value="configJson('external_output')" language="json" :readonly="!editable" :label="t('nativeProcesses.variables.externalOutput')" @update:model-value="setConfigJson('external_output', $event)" />
@@ -415,7 +410,7 @@
         <ProcessActors v-if="hasDiagram" :model-value="graph.actors ?? []" :used="usedActors" :readonly="!editable"
           :agents="agents" :humans="humans" :humans-loading="humansLoading" :humans-error="humansError"
           @update:model-value="graph = { ...graph, actors: $event }" @reload-humans="loadHumans" />
-        <q-card v-if="hasDiagram && graph.schema_version === 'galaris.bpmn/v2'" flat bordered>
+        <q-card v-if="hasDiagram" flat bordered>
           <q-card-section>
             <div class="text-subtitle2 q-mb-sm">{{ t('nativeProcesses.variables.processBoundary') }}</div>
             <ProcessVariableBindings :inputs="processInputs(graph)" :outputs="processOutputs(graph)" :variables="graph.variables ?? []" readonly />
@@ -580,8 +575,8 @@ const simulationDraft = shallowRef<{ graph: BpmnGraph; definition?: DefinitionRe
 const validatedDraft = shallowRef<{ source: BpmnGraph; graph: BpmnGraph; definition: DefinitionRevisionContext } | null>(null)
 const regressionOpen = ref(false), testFailures = ref(0)
 const labPrivileges = usePrivilegeStore()
-const canRunTests = computed(() => graph.value.schema_version === 'galaris.bpmn/v2'
-  && labPrivileges.hasAnyPrivilege([processSimulationReadPrivilege, processSimulationEditPrivilege])
+const canRunTests = computed(() =>
+  labPrivileges.hasAnyPrivilege([processSimulationReadPrivilege, processSimulationEditPrivilege])
   && labPrivileges.hasAnyPrivilege(['PROCESS_READ', 'PROCESS_ADMIN']))
 const retryAction = shallowRef<(() => Promise<void>) | null>(null)
 const validationIssues = ref<DefinitionDiagnostic[]>([])
@@ -656,7 +651,7 @@ const showNodeActor = computed(() => {
 })
 const showNodeVariables = computed(() => {
   const node = selected.value
-  if (!node || graph.value.schema_version !== 'galaris.bpmn/v2') return false
+  if (!node) return false
   const nested = bodyPath.value.length > 0
   return allowsNodeVariableDirection(node, 'inputs', undefined, nested) || allowsNodeVariableDirection(node, 'outputs', undefined, nested)
 })
@@ -740,7 +735,7 @@ const canChooseCallTarget = computed(() => {
 })
 function setCallTarget(code: string): void {
   const node = selected.value
-  if (!editable.value || node?.kind !== 'call' || !canChooseCallTarget.value || graph.value.schema_version !== 'galaris.bpmn/v2') return
+  if (!editable.value || node?.kind !== 'call' || !canChooseCallTarget.value) return
   const config: BpmnNode['config'] = { ...node.config, process_code: code, direct_call: true }
   for (const field of ['input_mapping', 'external_output', 'external_output_typed', 'preprocess', 'postprocess']) delete config[field]
   localGraph.value = { ...localGraph.value,
@@ -949,7 +944,7 @@ const modeEditable = computed(() => {
   const node = selected.value
   if (!node || node.exclusive_gateway && !caseWhenOutputs(node)) return false
   if (['task', 'human_task', 'tool_call'].includes(node.kind)) return true
-  return localGraph.value.schema_version === 'galaris.bpmn/v2' && ['code', 'python', 'rest', 'if'].includes(node.kind)
+  return ['code', 'python', 'rest', 'if'].includes(node.kind)
 })
 const currentMode = computed(() => selected.value ? processingMode(selected.value) : 'ai')
 const processingSelection = computed(() => {
@@ -1019,7 +1014,6 @@ const processingOptions = computed(() => {
   const node = selected.value
   if (!node) return []
   const modes = caseWhenOutputs(node) ? ['conditions', 'llm']
-    : localGraph.value.schema_version !== 'galaris.bpmn/v2' ? ['ai', 'human', 'tool_call']
     : node.kind === 'if' ? [...(node.config.mode && currentMode.value === 'ai' ? ['ai'] : []), 'code', 'llm', 'human']
     : ['human', 'ai', 'llm', 'tool_call', 'rest', 'python']
   const needsErrorHandler = !node.multi_instance && hasErrorBoundary(localGraph.value, node)
@@ -1119,12 +1113,6 @@ function setNodeVariables(direction: VariableDirection, values: string[]): void 
   editNode(node => allowsNodeVariableDirection(node, direction, undefined, bodyPath.value.length > 0) ? withVariableBindings(node, direction, values) : node)
 }
 function setBindingsGraph(value: BpmnGraph): void { if (editable.value) graph.value = value }
-function upgradeProfile(): void {
-  if (!editable.value) return
-  function upgrade(value: BpmnGraph): BpmnGraph { return { ...value, schema_version: 'galaris.bpmn/v2', variables: [], nodes: value.nodes.map(node => ({ ...node,
-    body: node.body ? upgrade(node.body) : null })) } }
-  graph.value = upgrade(graph.value)
-}
 const actorOptions = computed(() => processActors(localGraph.value)
   .filter(actor => selected.value && canAssignActivityActor(selected.value, actor.id, localGraph.value))
   .map(actor => ({ value: actor.id, label: relativeActors.includes(actor) ? t(`nativeProcesses.${actor.name}`) : actor.name })))
@@ -1138,7 +1126,7 @@ const flowSource = computed(() => localGraph.value.nodes.find(node => node.id ==
 const flowTarget = computed(() => localGraph.value.nodes.find(node => node.id === flowSelected.value?.target))
 const branchEventKinds = ['timer', 'event_wait'] as const
 const branchEventOptions = computed(() => branchEventKinds
-  .filter(kind => kind !== 'event_wait' || !flowSource.value?.instantiate && localGraph.value.schema_version === 'galaris.bpmn/v2')
+  .filter(kind => kind !== 'event_wait' || !flowSource.value?.instantiate)
   .map(value => ({ value, label: t(`nativeProcesses.kinds.${value}`) })))
 const editsBranchEvent = computed(() => flowSource.value?.kind === 'event_choice' && !flowSource.value.parallel_event_gateway)
 function branchNeedsEvent(scope: BpmnGraph, flow: BpmnFlow): boolean {

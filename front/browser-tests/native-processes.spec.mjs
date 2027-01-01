@@ -12,7 +12,7 @@ async function saveDiagram(page, name = 'Save') {
   await page.getByRole('button', { name, exact: true }).click()
 }
 
-const graph = () => ({ schema_version: 'galaris.bpmn/v1', input_schema: {}, output_schema: {}, files: {},
+const graph = () => ({ schema_version: 'galaris.bpmn/v2', input_schema: {}, output_schema: {}, files: {},
   nodes: ['start', 'work', 'end'].map((id, index) => ({ id, kind: id === 'work' ? 'task' : id,
     title: '', config: id === 'work' ? { prompt: 'Prepare an invented result' } : {}, body: null, x: 60 + index * 240, y: 100 })),
   flows: [{ id: 'f1', source: 'start', target: 'work', condition: null }, { id: 'f2', source: 'work', target: 'end', condition: null }] })

@@ -32,7 +32,7 @@ export const contactResource = {
   created_at: '2026-01-01T00:00:00Z', updated_at: null,
 }
 export const proposedProcessDiagram = {
-  schema_version: 'galaris.bpmn/v1',
+  schema_version: 'galaris.bpmn/v2',
   nodes: [
     { id: 'start', kind: 'start', title: '', config: {}, x: 0, y: 0 },
     { id: 'review', kind: 'task', title: 'Review application', config: {}, x: 0, y: 0 },

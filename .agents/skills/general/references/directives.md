@@ -221,6 +221,7 @@ et [l’éditeur](../../../../front/app/process/components/NativeProcessEditor.v
 
 | Réf. | Dates | Statut | Portée et consigne |
 |---|---|---|---|
+| R199 | 01/01/2027 | Active | Process — Le module n’a jamais été publié. Conserver uniquement les graphes v2 et leur ordonnanceur commun, sans conversion v1 ni moteur parallèle pour les suites REST. |
 | R197 | 01/01/2027 | Active | Process — Éliminer les cycles sans créer de module process_integration. Les domaines abonnés répondent avec des données typées et gardent leurs propres requêtes SQL. Services gère les autorisations et les comptes des activités REST. Process conserve le résultat nécessaire à la reprise. Voir [0368](../../../../_bmad-output/decisions/0368-module-dependencies.md). |
 | R189 | 01/01/2027 | Active | Goal et Calendar — Émettre un événement à chaque cycle ou échéance à lancer. Les abonnés déclenchent le Work ou le Process configuré pour séparer la planification de l’exécution. Voir [0368](../../../../_bmad-output/decisions/0368-module-dependencies.md). |
 | R188 | 01/01/2027 | Active | Process — Dès son admission, une exécution est autonome. La disparition de l’événement Calendar ou de l’objectif et l’évolution du Work d’origine ne doivent pas empêcher son lancement. Conserver la provenance, les droits à l’admission, les protections propres à Process et l’annulation explicite. Voir [0368](../../../../_bmad-output/decisions/0368-module-dependencies.md). |

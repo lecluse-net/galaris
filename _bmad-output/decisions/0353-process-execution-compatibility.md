@@ -3,6 +3,13 @@
 Date: 2026-12-26
 Status: accepted
 
+## Revision of 2027-01-01
+
+Process has never been released. Only `galaris.bpmn/v2` graphs are supported.
+The XML namespace is independent of the graph version. HTTP and MCP launches
+use the same scheduler for REST sequences and all other activities. This
+supersedes the former compatibility requirement for pre-release graphs.
+
 ## Scope
 
 Galaris defines its process concepts. Keep the existing XML, schema names

@@ -272,9 +272,7 @@ reserved for migration recovery.
 
 ## Typed v2 profile
 
-New definitions in the editor use `galaris.bpmn/v2`. Snapshots freeze their profile;
-saving or converting a definition never changes an admitted run. Converting a v1
-definition is explicit and initializes declaration lists for configuration.
+The engine and editor use only `galaris.bpmn/v2`. Each run freezes its graph at launch.
 
 The root graph declares one `variables` registry. Activities and inline FOR/WHILE bodies
 share that registry and declare no local variables. Each variable has `name`,
@@ -1447,43 +1445,11 @@ For a dedicated test host, export both runner variables in the shell and run
 four concurrent workers and verifies each result and stop receipt. It records
 throughput, median and p95 in `artifacts/process-python-qualification/`.
 
-## Historical v1 profile
-
-`app.process.bpmn` compiles BPMN MODEL XML, Galaris extensions and BPMN DI placement
-into `galaris.bpmn/v1`. This is an explicit executable subset of BPMN; other elements
-are rejected. Graphs contain `nodes`, `flows` and actors. Identifiers are unique across
-nested bodies. Graphs have one start, at least
-one end, no unreachable nodes and no raw cycles. Business loops use structured FOR/WHILE.
-
-| Node | Configuration |
-|---|---|
-| `work` / `human_work` | `prompt`, optional agent actor; automatic access to the run's shared pool. |
-| `if` | Flow conditions and exactly one unconditional default. |
-| `parallel` | BPMN parallel gateway. It waits for one token from each incoming flow and produces one token on each outgoing flow. |
-| `for` | Array expression `items`, sequential `body`. |
-| `while` | `condition` checked before every `body` iteration. |
-| `call` | `process_code`; current data and files copied into the child run, latest save at child admission. |
-| `tool_call` | Declared MCP operation `tool`, arguments `input`, common governance. |
-| `program` | `program_uri` and a qualified executor registered by its owning module. |
-| `end` | Completes the flow; output is the current run JSON. |
-
-Service arguments may use `{"$expr": "data.amount"}`. Context contains `input`, `data`,
-`results`, `files`, and activity-specific `output`, `error`, `item`, `index`.
-Simple arithmetic, boolean operators, comparisons and JSON access are allowed;
-calls, private attributes, comprehensions and exponentiation are rejected. Missing
-fields are null; even short-circuited branches are validated. `data` is reread from the
-run before every activity and condition. Legacy schemas, data mappings and result
-formats are discarded when reading a definition and have no hidden effect.
+## Run data and execution
 
 Each run owns business JSON in `process_runs.data` and file links in `process_run_files`.
 No Dataset or Document is created. Data and attachments inherit the parent Process's
-existing read/edit policy. Historical v1 work items can edit `galaris://processes/runs/<uuid>/data`
-with `expected_revision` and use `galaris://processes/runs/<uuid>/attachments/` for files.
-Within a work item, `file_create` on this collection accepts the exact run's sourced grant
-without requiring the user to name its subcollection URI in advance. Process permissions
-remain checked and terminal runs cannot receive files. For typed v2 runs, activities return
-their `output_files` to the engine instead of publishing directly.
-The engine preserves v1 work edits. Scheduler state and receipts remain separate from
+existing read/edit policy. Activities return `output_files` to the engine. Scheduler state and receipts remain separate from
 business variables. Prompts contain canonical URIs without transport tokens or URLs.
 The first uncaught execution failure prevents new
 admissions and requests cancellation of active work items and child runs. After confirmed
@@ -1525,13 +1491,7 @@ descendants are excluded and the visible total is marked partial. Run elapsed ti
 starts at admission; cumulative LLM call durations remain a separate measurement,
 without claiming to measure uncorrelated remote work.
 
-Run data initialization is idempotent. For v1, File Sharing materializes incoming files;
-the engine publishes managed bytes to `core.storage` and links them through
-`process_run_files.file_id`. File links and copy receipts commit atomically; recovery
-reuses receipts. Exposed URIs are `galaris://processes/runs/<uuid>/attachments/<file-uuid>`.
-References retain origin URI, MIME type and SHA-256. Typed v2 external references keep
-their original provider without a copy. Revocation or cancellation during preparation
-admits no work.
+Run data initialization is idempotent. External references retain their original provider without a copy. Revocation or cancellation during preparation prevents work admission.
 Engine metadata is server-owned. Leases and short scheduling passes are not business
 budgets; Process has no cost, token, duration, iteration or depth ceiling. Documentary
 programs remain conditional on their executor. Native/linked runs are excluded from

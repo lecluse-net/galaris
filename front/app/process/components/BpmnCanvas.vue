@@ -128,13 +128,13 @@
                   <q-list style="min-width: 240px">
                     <template v-if="port.side === 'input' || !adjacent(node.id, port.side, port.outcome).some(flow => flow.loop_return)">
                       <q-item-label v-if="port.side === 'output'" header>{{ t(node.kind === 'event_choice' ? 'nativeProcesses.addBranch' : 'nativeProcesses.continueFlow') }}</q-item-label>
-                      <ProcessActivityMenuItems :typed="typedGraph"
+                      <ProcessActivityMenuItems
                         :allow-start="port.side === 'input' && canInsertStart(node)"
                         :allow-end="port.side === 'output' && !adjacent(node.id, port.side, port.outcome).length"
                         @select="kind => add(node.id, port.side, kind, port.side === 'output' && node.kind === 'event_choice', port.outcome)" />
                     <template v-if="port.side === 'output' && port.outcome === undefined && adjacent(node.id, port.side).length && node.kind !== 'event_choice'">
                       <q-item v-if="!node.synchronization" clickable><q-item-section avatar><q-icon name="call_split" /></q-item-section><q-item-section>{{ t('nativeProcesses.addBranch') }}</q-item-section>
-                        <ContextSubmenu><q-list><ProcessActivityMenuItems :typed="typedGraph"
+                        <ContextSubmenu><q-list><ProcessActivityMenuItems
                           @select="kind => add(node.id, port.side, kind, true)" /></q-list></ContextSubmenu>
                       </q-item>
                     </template>
@@ -699,11 +699,10 @@ function onFullscreenKey(event: KeyboardEvent): void {
   if (event.key === 'Escape' && isFullscreen.value && document.fullscreenElement === null
       && !document.querySelector('[aria-modal="true"]')) setFullscreen(false)
 }
-const typedGraph = computed(() => props.modelValue.schema_version === 'galaris.bpmn/v2')
 function activityTypeLabel(node: BpmnNode): string {
   if (node.instantiate) return t(nodeKindLabelKey(node))
   if (node.kind === 'task' && node.config.ai_mode === 'llm') return t('nativeProcesses.processingModes.llm')
-  if (node.kind === 'task' && typedGraph.value) return t('nativeProcesses.processingModes.ai')
+  if (node.kind === 'task') return t('nativeProcesses.processingModes.ai')
   return t(activityLabelKey(node.kind))
 }
 function add(anchor: string, side: 'input' | 'output', kind: ActivityKind, branch = false, outcome?: BranchOutput): void {

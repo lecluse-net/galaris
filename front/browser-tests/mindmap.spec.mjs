@@ -842,7 +842,7 @@ test('an embedded process scrolls independently and keeps its preview when selec
   await page.route('**/api/processes/internal/resource-preview?*', route => {
     previewRequests++
     return route.fulfill({ json: { uri, process_uri: uri, kind: 'process', id: 'synthetic_review', title, description: '', revision: 1,
-      graph: { schema_version: 'galaris.bpmn/v1', input_schema: {}, output_schema: {}, files: {}, actors: [], nodes: [
+      graph: { schema_version: 'galaris.bpmn/v2', input_schema: {}, output_schema: {}, files: {}, actors: [], nodes: [
         { id: 'start', kind: 'start', title: 'Start', config: {}, x: 0, y: 0, body: null },
         { id: 'end', kind: 'end', title: 'Complete', config: {}, x: 1100, y: 2200, body: null },
       ], flows: [{ id: 'done', source: 'start', target: 'end' }] },

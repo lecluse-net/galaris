@@ -688,7 +688,7 @@ for (const width of [390, 1440]) test(`calendar saves the selected process on an
   await expect(detailPanel.getByRole('button', { name: 'Open Work', exact: true })).toHaveCount(0)
   const runUri = `galaris://processes/runs/${runId}`
   await jsonRoute(page, `**/api/processes/internal/runs/${runId}?*`, { id: runId, label: processName, status: 'success',
-    graph: { schema_version: 'galaris.bpmn/v1', nodes: [], flows: [], actors: [] }, nodes: [], total: 0,
+    graph: { schema_version: 'galaris.bpmn/v2', nodes: [], flows: [], actors: [] }, nodes: [], total: 0,
     page: 1, page_size: 50, events: [], event_cursor: 0, breakpoints: [], node_statuses: {}, can_control: false, paused: false,
     data: {}, files: [], data_revision: 1, data_uri: `${runUri}/data`, attachments_uri: `${runUri}/attachments/` })
   await jsonRoute(page, `**/api/processes/internal/runs/${runId}/metrics*`, { direct: {}, inclusive: {}, work_items: {}, nodes: {}, partial: false })

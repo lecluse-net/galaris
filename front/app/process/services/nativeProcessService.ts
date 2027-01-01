@@ -148,7 +148,7 @@ export interface DiagramPoint { x: number; y: number }
 export interface BpmnFlow { id: string; source: string; target: string; condition: string | null; loop_return?: LoopReturn | null; foreach_branch?: 'each' | 'done'; called_start_event_id?: string; compensation_association?: boolean; waypoints?: DiagramPoint[];
   branch_wait?: { node: BpmnNode; continuation_id: string } }
 export interface BpmnGraph {
-  schema_version: 'galaris.bpmn/v1' | 'galaris.bpmn/v2'; nodes: BpmnNode[]; flows: BpmnFlow[]
+  schema_version: 'galaris.bpmn/v2'; nodes: BpmnNode[]; flows: BpmnFlow[]
   token_semantics?: 'galaris' | 'bpmn'
   variables?: ProcessVariable[]
   local_properties?: { binding: { ref: string; name: string; variable: string; item: BpmnEventItem }; item_namespace?: string | null }[]

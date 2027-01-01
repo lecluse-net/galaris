@@ -57,7 +57,7 @@ test('PDF preserves process diagrams and agent portraits without clickable objec
   await jsonRoute(page, `**/api/documents/${documentId}`, { item: { ...documentFixture, id: documentId, media_type: 'text/html', payload: { text: '<h1>Synthetic preview</h1>' } }, agent_id: null })
   await page.route(`**/api/documents/${documentId}/thumbnail*`, route => route.fulfill({ contentType: 'image/webp', body: Buffer.from('UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=', 'base64') }))
   const processUri = 'galaris://processes/synthetic_pdf_review'
-  const graph = { schema_version: 'galaris.bpmn/v1', input_schema: {}, output_schema: {}, files: {}, actors: [{ id: 'reviewers', name: 'Document review team', kind: 'agent', agent_id: 7, user_id: null }], nodes: [
+  const graph = { schema_version: 'galaris.bpmn/v2', input_schema: {}, output_schema: {}, files: {}, actors: [{ id: 'reviewers', name: 'Document review team', kind: 'agent', agent_id: 7, user_id: null }], nodes: [
     { id: 'start', kind: 'start', title: 'Start', config: {}, x: 0, y: 0, body: null },
     { id: 'review', kind: 'task', title: 'Synthetic PDF review', config: { actor: 'reviewers' }, x: 0, y: 0, body: null },
     { id: 'end', kind: 'end', title: 'Complete', config: {}, x: 0, y: 0, body: null },

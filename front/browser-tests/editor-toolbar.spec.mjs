@@ -361,7 +361,7 @@ for (const width of [390, 1440]) for (const [kind, html, selector] of contextCas
     await page.route('**/api/agents/7/avatar?*', route => route.fulfill({ status: 404 }))
     await jsonRoute(page, '**/api/processes/internal/resource-preview?*', {
       uri: 'galaris://processes/synthetic_context', kind: 'process', id: 'synthetic_context', title: 'Synthetic process', description: '', revision: 1,
-      graph: { schema_version: 'galaris.bpmn/v1', input_schema: {}, output_schema: {}, files: {}, actors: [],
+      graph: { schema_version: 'galaris.bpmn/v2', input_schema: {}, output_schema: {}, files: {}, actors: [],
         nodes: [{ id: 'start', kind: 'start', title: 'Start', config: {}, x: 0, y: 0, body: null }, { id: 'end', kind: 'end', title: 'End', config: {}, x: 320, y: 0, body: null }],
         flows: [{ id: 'done', source: 'start', target: 'end' }] },
     })

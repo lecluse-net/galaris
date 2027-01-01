@@ -3,7 +3,7 @@ import { selectDocumentContext, test, expect, mount, jsonRoute, editorHtml } fro
 const processUri = 'galaris://processes/synthetic_process'
 const runId = '11111111-1111-4111-8111-111111111111'
 const runUri = `galaris://processes/runs/${runId}`
-const graph = { schema_version: 'galaris.bpmn/v1', input_schema: {}, output_schema: {}, files: {}, actors: [], nodes: [
+const graph = { schema_version: 'galaris.bpmn/v2', input_schema: {}, output_schema: {}, files: {}, actors: [], nodes: [
   { id: 'start', kind: 'start', title: 'Start', config: {}, x: 0, y: 0, body: null },
   { id: 'work', kind: 'task', title: 'Synthetic review', config: { prompt: 'Review this invented example.' }, x: 0, y: 0, body: null },
   { id: 'end', kind: 'end', title: 'End', config: {}, x: 0, y: 0, body: null },

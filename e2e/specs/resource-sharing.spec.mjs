@@ -57,7 +57,7 @@ for (const kind of ['document', 'process']) test(`${kind} sharing survives reope
   } else {
     resource = await checked(await request.post('/api/processes/internal/definitions', { headers, data: {
       agent_id: owner.agent_id, title: `Synthetic shared ${suffix}`, owner: 'user', graph: {
-        schema_version: 'galaris.bpmn/v1', actors: [{ id: 'executor', name: 'Synthetic executor', kind: 'agent', agent_id: owner.agent_id }],
+        schema_version: 'galaris.bpmn/v2', actors: [{ id: 'executor', name: 'Synthetic executor', kind: 'agent', agent_id: owner.agent_id }],
         nodes: [{ id: 'start', kind: 'start' }, { id: 'work', kind: 'work', title: 'Synthetic work', config: {
           actor: 'executor', prompt: 'Retain these synthetic instructions.',
         } }, { id: 'end', kind: 'end' }],

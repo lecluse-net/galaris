@@ -331,7 +331,7 @@ export function hasErrorBoundary(graph: BpmnGraph, source: BpmnNode): boolean {
 }
 
 export function canAttachErrorBoundary(graph: BpmnGraph, source: BpmnNode): boolean {
-  return !source.event_subprocess && graph.schema_version === 'galaris.bpmn/v2'
+  return !source.event_subprocess
     && Boolean(source.body || errorSources.includes(source.kind) && !source.multi_instance && !source.standard_loop)
     && hasNormalContinuation(graph, source)
 }
@@ -484,7 +484,7 @@ export function insertActivity(graph: BpmnGraph, anchor: string, side: 'input' |
 
 function loopReturnContinuation(graph: BpmnGraph, source: string, target: string): BpmnFlow | null | undefined {
   const test = graph.nodes.find(node => node.id === target)
-  if (graph.schema_version !== 'galaris.bpmn/v2' || test?.kind !== 'if' || test.exclusive_gateway ||
+  if (test?.kind !== 'if' || test.exclusive_gateway ||
       graph.nodes.some(node => node.id === source && ['start', 'end', 'if', 'foreach', 'event_choice'].includes(node.kind)) ||
       graph.flows.some(flow => flow.target === target && flow.loop_return)) return undefined
   const branches = graph.flows.filter(flow => flow.source === target)
