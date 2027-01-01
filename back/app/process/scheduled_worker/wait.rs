@@ -104,12 +104,7 @@ pub(super) async fn arm_signal(
     if !branch.is_object() {
         return arm(db, run, node, native, pending).await;
     }
-    // Older launch snapshots contain only the integer delay.
-    let config = if branch["duration"].is_object() {
-        branch["duration"].clone()
-    } else {
-        json!({"delay_seconds":branch["seconds"]})
-    };
+    let config = branch["duration"].clone();
     let now = sqlx::query_scalar(statements::ARM_SIGNAL_SELECT)
         .fetch_one(&mut *db)
         .await?;

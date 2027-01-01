@@ -219,7 +219,7 @@
                     <ProcessCallSelect v-if="settingsOpen && selected.kind === 'call' && canChooseCallTarget" :key="`${selected.id}-target`"
                       :outputs="callOutputs"
                       :target-code="callTargetCode" :readonly="!editable"
-                      :legacy="selected.config.direct_call !== true" @select="setCallTarget" />
+                      @select="setCallTarget" />
                     <q-input v-else-if="selected.kind === 'call' && !canChooseCallTarget" :model-value="selected.called_element?.name"
                       outlined readonly :label="t('nativeProcesses.callTarget.label')" />
                     <q-toggle v-if="selected.kind === 'multiple_boundary'" :model-value="selected.cancel_activity !== false" :disable="!editable"
@@ -1073,7 +1073,7 @@ function setProcessingMode(value: unknown): void {
   editNode(node => {
     const config: Record<string, unknown> = { prompt: '', ...node.config }
     delete config.ai_mode
-    if (value === 'llm' && config.llm_profile == null && typeof config.llm_id !== 'number')
+    if (value === 'llm' && config.llm_profile == null)
       config.llm_profile = { model_field: node.kind === 'if' ? 'decision_llm_id' : 'text_standard_llm_id' }
     const kind: BpmnNode['kind'] = node.kind === 'if' ? 'if'
       : value === 'python' || value === 'tool_call' || value === 'rest' ? value : value === 'human' ? 'human_task' : 'task'
@@ -1532,7 +1532,6 @@ function setCancelEnd(enabled: boolean): void {
 function setConfig(key: string, value: unknown): void {
   editNode(node => {
     const config = { ...node.config, [key]: value }
-    if (key === 'llm_profile') delete config.llm_id
     return { ...node, config }
   })
 }
@@ -1606,7 +1605,6 @@ function graphForSave(modeDrafts?: ModeDrafts): BpmnGraph {
     }
     if (mode !== 'llm') {
       delete node.config.llm_profile
-      delete node.config.llm_id
       if (caseWhenOutputs(node)) {
         delete node.config.prompt
         delete node.config.prompt_media_type

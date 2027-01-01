@@ -116,6 +116,8 @@ Inference agrège les consommations des exécutions visibles. Conversation assoc
 les salons aux exécutions. Pour la rétention, Work, Conversation et Lab indiquent
 les références protégées dans la transaction en cours. Les réponses aux
 événements permettent au moteur de poursuivre sans importer ces domaines.
+Les graphes acceptés utilisent le format v2 et les sélections passent par les
+profils de modèles. Le module n’a jamais été publié.
 
 Le serveur lie ces bibliothèques en production. Le banc de tests du
 serveur conserve les scénarios qui assemblent plusieurs domaines, les

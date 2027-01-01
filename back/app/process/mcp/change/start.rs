@@ -268,17 +268,9 @@ pub(super) async fn apply(
         Sha256::digest(json!([before, work, supplied, start]).to_string())
     );
     let label = row.label.clone();
-    // Legacy MCP accepted some names now reserved for internal launches.
-    // Reuse a matching receipt, even when the new key would be encoded.
-    let legacy = args["idempotency_key"]
-        .as_str()
-        .filter(|v| *v != key && v.chars().count() <= 255 && !v.contains('\0'));
     let existing:Option<(Uuid,String,Option<String>,bool)>=sqlx::query_as(
-        "SELECT id,status,engine_run_id,COALESCE(deleted_at IS NULL AND launch_snapshot->>'mcp_dispatch_runtime'='rust'
-         AND launch_snapshot->>'mcp_request'=$4,false) FROM public.process_runs
-         WHERE launcher_agent_id=$1 AND process_id=$2 AND (idempotency_key=$3 OR (idempotency_key=$5 AND launch_snapshot->>'mcp_request'=$4))
-         ORDER BY idempotency_key=$3 DESC LIMIT 1 FOR SHARE")
-        .bind(agent).bind(definition).bind(&key).bind(&fingerprint).bind(legacy).fetch_optional(&mut **tx).await.map_err(database)?;
+        statements::APPLY_SELECT_RUNS)
+        .bind(agent).bind(definition).bind(&key).bind(&fingerprint).fetch_optional(&mut **tx).await.map_err(database)?;
     let (run, status, engine, deduplicated) = match existing {
         Some((run, status, engine, true)) => (run, status, engine, true),
         Some(_) => return Err(DENIED),

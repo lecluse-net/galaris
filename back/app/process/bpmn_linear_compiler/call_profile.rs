@@ -14,7 +14,7 @@ fn interface(xml: &str) -> Option<(Workflow, Vec<Value>)> {
                 .is_none_or(|id| e.id() == Some(id.as_str()))
     })?;
     if matches!(
-        process.attr("isExecutable").map(trim_legacy),
+        process.attr("isExecutable").map(trim_text),
         Some("false" | "0")
     ) {
         return None;

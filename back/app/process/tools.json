@@ -241,9 +241,6 @@
     "schema": {
       "type": "object",
       "properties": {
-        "refresh_if_stale": {
-          "type": "boolean"
-        },
         "run_id": {
           "type": "string"
         }
@@ -255,7 +252,7 @@
     "effect": null,
     "service": "process",
     "name": "process_admin_get_run",
-    "description": "Read the persisted details of any agent's process run. The legacy refresh_if_stale flag only requests a freshness indication.",
+    "description": "Read the persisted details of any agent's process run.",
     "default": "enabled",
     "conversation": true,
     "enabled": false,
@@ -643,7 +640,7 @@
     "effect": null,
     "service": "process",
     "name": "process_respond",
-    "description": "Submit the human’s answer to a pending process activity using its exact reference and declared JSON values. For file outputs use only the exact URI of an upload from this human answer or an earlier incomplete answer to this activity. For historical activities use output={text: summary}. Use this tool alone. Never invent answers or choose between ambiguous requests. If completed is false, keep the activity open and ask for the missing information. Explicit button decisions require the human’s own selection.",
+    "description": "Submit the human’s answer to a pending process activity using its exact reference and declared JSON values. For file outputs use only the exact URI of an upload from this human answer or an earlier incomplete answer to this activity. Use this tool alone. Never invent answers or choose between ambiguous requests. If completed is false, keep the activity open and ask for the missing information. Explicit button decisions require the human’s own selection.",
     "default": "enabled",
     "conversation": true,
     "enabled": true,

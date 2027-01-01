@@ -16,13 +16,15 @@ pub(in crate::app::process) async fn query(
     ids: Option<Vec<i32>>,
     target: Option<i32>,
     id: Option<Uuid>,
-    args: &Value,
+    args: Option<&Value>,
 ) -> Result<Value, CapabilityError> {
     if let Some(target) = target
         && ids.as_ref().is_some_and(|group| !group.contains(&target))
     {
         return Err(DENIED);
     }
+    let assess_freshness = args.is_some();
+    let args = args.unwrap_or(&Value::Null);
     let limit = args["limit"].as_i64().unwrap_or(50);
     if limit < 1 {
         return Err(CapabilityError::InvalidRequest("Invalid Process limit"));
@@ -55,7 +57,7 @@ pub(in crate::app::process) async fn query(
         return Ok(Value::Array(items));
     }
     let mut run = runs.pop().ok_or(DENIED)?;
-    if args["refresh_if_stale"] != false
+    if assess_freshness
         && !matches!(run.status.as_str(), "success" | "error" | "cancelled")
     {
         const PARAM: &str = "PROCESS_REFRESH_STALENESS_SECONDS";

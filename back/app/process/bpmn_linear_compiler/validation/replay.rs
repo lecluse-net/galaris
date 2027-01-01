@@ -24,7 +24,7 @@ pub(in crate::app::process) fn simulation(xml: &str) -> Option<Value> {
     let id = process.id()?.to_owned();
     let declared = process
         .attr("isExecutable")
-        .map(|v| matches!(trim_legacy(v), "true" | "1"));
+        .map(|v| matches!(trim_text(v), "true" | "1"));
     let mut conditions = BTreeMap::new();
     let mut decisions = BTreeMap::new();
     for item in &mut process.items {

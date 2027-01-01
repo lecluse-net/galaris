@@ -370,13 +370,12 @@ pub(super) fn model_condition(config: &BTreeMap<String, Value>, task: bool) -> b
         && config.keys().all(|k| {
             matches!(
                 k.as_str(),
-                "prompt" | "mode" | "ai_mode" | "llm_id" | "llm_profile"
+                "prompt" | "mode" | "ai_mode" | "llm_profile"
             ) || !task && k == "case_when" && config.contains_key("llm_profile")
                 || k == "prompt_media_type" && config[k] == "text/html"
                 || task && k == "actor" && config[k].is_string()
         })
         && crate::app::process::capabilities::Selector::parse(
-            config.get("llm_id"),
             config.get("llm_profile"),
             task,
         )
@@ -1264,7 +1263,6 @@ impl Plan {
         }
         let task = node.kind == NodeKind::Task;
         let selector = crate::app::process::capabilities::Selector::parse(
-            node.config.get("llm_id"),
             node.config.get("llm_profile"),
             task,
         )?;

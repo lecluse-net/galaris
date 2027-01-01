@@ -1,6 +1,6 @@
-//! ISO 8601 timers accepted by the historical BPMN owner.
+//! ISO 8601 timers for Process workflows.
 
-use super::{BPMN, Element, trim_legacy};
+use super::{BPMN, Element, trim_text};
 use chrono::{DateTime, Datelike, Months, NaiveDate, TimeDelta, Utc, Weekday};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -390,7 +390,7 @@ pub(super) fn read(definition: &Element, config: &mut BTreeMap<String, Value>) -
     {
         return None;
     }
-    let value = trim_legacy(&expression.text);
+    let value = trim_text(&expression.text);
     if expression.attr("xsi:type") == Some("tFormalExpression") {
         // Only a valid bare literal without an explicit language is treated
         // as a literal by the owner. XPath's separate evaluator is not used.
@@ -551,5 +551,5 @@ pub(in crate::app::process) fn due(
 }
 
 #[cfg(test)]
-#[path = "tests/bpmn_legacy_timers/mod.rs"]
+#[path = "../tests/bpmn_linear_compiler/timers/mod.rs"]
 mod tests;

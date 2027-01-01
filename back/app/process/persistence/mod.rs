@@ -7,6 +7,8 @@ pub(super) mod call_targets;
 pub(super) mod capabilities;
 pub(super) mod catalogue;
 pub(super) mod children;
+pub(super) mod decisions;
+pub(super) mod definition_archive;
 pub(super) mod definition_detail;
 pub(super) mod definition_history;
 pub(super) mod definition_list;

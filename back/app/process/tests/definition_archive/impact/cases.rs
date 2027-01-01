@@ -1,16 +1,10 @@
 #[test]
-fn confirmation_survives_python_to_rust_handoff_with_non_ascii_titles() {
-    // Produced independently with json.dumps and hashlib.
-    let mut digest = Sha256::new();
-    digest.update(legacy(&json!(["child", 3, "archive"])));
-    digest.update(legacy(&json!([
-        {"code":"parent","title":"Révision 📁","node":"Review","reason":"archived"},
-        ["pool"],"activity"
-    ])));
-    assert_eq!(
-        hex::encode(digest.finalize()),
-        "85049545bf1c0aeaec31d7a4ab70a8b62829027367404c6ded1464ff47c9da6b"
-    );
+fn confirmation_binds_xml_and_sources() {
+    let source = json!({"title":"Synthetic"});
+    let digest = update_digest("<workflow/>", Some(&source));
+    assert_eq!(digest, update_digest("<workflow/>", Some(&source)));
+    assert_ne!(digest, update_digest("<changed/>", Some(&source)));
+    assert_ne!(digest, update_digest("<workflow/>", None));
 }
 
 #[test]

@@ -1,8 +1,7 @@
 <template>
-  <q-select :model-value="legacy ? null : targetCode" :options="result?.options ?? []" option-value="code" option-label="title"
+  <q-select :model-value="targetCode" :options="result?.options ?? []" option-value="code" option-label="title"
     :display-value="displayTitle" :loading="loading" :readonly="readonly" :error="failed || incompatible"
     :error-message="t(failed ? 'nativeProcesses.callTarget.loadError' : 'nativeProcesses.callTarget.incompatible')"
-    :hint="legacy && targetCode ? t('nativeProcesses.callTarget.legacy') : undefined"
     emit-value outlined map-options :label="t('nativeProcesses.callTarget.label')" @update:model-value="emit('select', $event)">
     <template #no-option>
       <q-item><q-item-section>{{ t(loading ? 'common.loading' : 'nativeProcesses.callTarget.empty') }}</q-item-section></q-item>
@@ -20,7 +19,7 @@ import { nativeProcessService, type CallTargets, type ProcessVariable } from '..
 
 const props = defineProps<{
   outputs: ProcessVariable[]; targetCode: string | null
-  readonly: boolean; legacy: boolean
+  readonly: boolean
 }>()
 const emit = defineEmits<{ select: [code: string] }>()
 const { t } = useI18n()

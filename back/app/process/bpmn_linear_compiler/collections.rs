@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use super::{
     BPMN, Cardinality, Element, Node, Registry, Repetition, bool_attribute, boolean_function,
-    exact_integer, formal_xpath, trim_legacy, trim_xpath, valid_id,
+    exact_integer, formal_xpath, trim_text, trim_xpath, valid_id,
 };
 
 #[derive(Serialize)]
@@ -81,7 +81,7 @@ fn logical_name<'a>(element: &'a Element, id: &'a str) -> &'a str {
 }
 
 fn reference<'a>(element: &'a Element, tag: &str) -> Option<&'a str> {
-    let text = trim_legacy(&element.text);
+    let text = trim_text(&element.text);
     (element.is(BPMN, tag) && element.only(&[]) && element.leaf() && valid_id(text)).then_some(text)
 }
 

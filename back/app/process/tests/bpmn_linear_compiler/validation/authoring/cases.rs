@@ -19,19 +19,17 @@ fn saved_calls_preserve_the_target_without_interpreting_a_mapping() {
         "nodes":[{"id":"s","kind":"start"},{"id":"call","kind":"call"},{"id":"e","kind":"end"}],
         "flows":[{"id":"a","source":"s","target":"call"},{"id":"b","source":"call","target":"e"}]
     }});
+    let config = json!({"process_code":"child","direct_call":true});
+    args["graph"]["nodes"][1]["config"] = config.clone();
+    let xml = prepare("parent", &args).unwrap();
+    let saved = inspect(&xml).unwrap();
+    assert_eq!(saved["graph"]["nodes"][1]["config"], config);
+    assert_eq!(
+        prepare("parent", &json!({"graph":saved["graph"]})),
+        Some(xml)
+    );
     for config in [
-        json!({"process_code":"child","direct_call":true}),
-    ] {
-        args["graph"]["nodes"][1]["config"] = config.clone();
-        let xml = prepare("parent", &args).unwrap();
-        let saved = inspect(&xml).unwrap();
-        assert_eq!(saved["graph"]["nodes"][1]["config"], config);
-        assert_eq!(
-            prepare("parent", &json!({"graph":saved["graph"]})),
-            Some(xml)
-        );
-    }
-    for config in [
+        json!({"process_code":"child"}),
         json!({"process_code":"child","input_mapping":{"$expr":"data"}}),
         json!({"process_code":"child","input_mapping":{"$expr":"data.amount"}}),
         json!({"process_code":"child","direct_call":true,"input_mapping":{"$expr":"data"}}),

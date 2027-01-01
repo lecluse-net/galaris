@@ -88,7 +88,6 @@ struct Tier {
 }
 
 pub enum Selector {
-    Explicit(i32),
     Gate {
         profile: Option<i32>,
         alternate: Option<i32>,
@@ -101,48 +100,40 @@ pub enum Selector {
 
 impl Selector {
     pub fn parse(
-        explicit: Option<&Value>,
         profile: Option<&Value>,
         task: bool,
     ) -> Option<Self> {
-        match (explicit, profile) {
-            (Some(value), None) => Some(Self::Explicit(
-                i32::try_from(value.as_i64().filter(|id| *id > 0)?).ok()?,
-            )),
-            (None, Some(profile)) => {
-                let selection: Tier = serde_json::from_value(profile.clone()).ok()?;
-                let tier = selection
-                    .model_field
-                    .unwrap_or_else(|| "text_standard_llm_id".into());
-                if selection.profile_id.is_some_and(|id| id <= 0)
-                    || selection.fallback_profile_id.is_some_and(|id| id <= 0)
-                {
-                    return None;
-                }
-                if !task {
-                    return (tier == "decision_llm_id").then_some(Self::Gate {
-                        profile: selection.profile_id,
-                        alternate: selection.fallback_profile_id,
-                    });
-                }
-                if selection.fallback_profile_id.is_some()
-                    || !matches!(
-                        tier.as_str(),
-                        "text_ultra_low_llm_id"
-                            | "text_low_llm_id"
-                            | "text_standard_llm_id"
-                            | "text_high_llm_id"
-                    )
-                {
-                    return None;
-                }
-                Some(Self::Text {
-                    profile: selection.profile_id,
-                    tier,
-                })
-            }
-            _ => None,
+        let profile = profile?;
+        let selection: Tier = serde_json::from_value(profile.clone()).ok()?;
+        let tier = selection
+            .model_field
+            .unwrap_or_else(|| "text_standard_llm_id".into());
+        if selection.profile_id.is_some_and(|id| id <= 0)
+            || selection.fallback_profile_id.is_some_and(|id| id <= 0)
+        {
+            return None;
         }
+        if !task {
+            return (tier == "decision_llm_id").then_some(Self::Gate {
+                profile: selection.profile_id,
+                alternate: selection.fallback_profile_id,
+            });
+        }
+        if selection.fallback_profile_id.is_some()
+            || !matches!(
+                tier.as_str(),
+                "text_ultra_low_llm_id"
+                    | "text_low_llm_id"
+                    | "text_standard_llm_id"
+                    | "text_high_llm_id"
+            )
+        {
+            return None;
+        }
+        Some(Self::Text {
+            profile: selection.profile_id,
+            tier,
+        })
     }
 
 }
@@ -187,9 +178,6 @@ pub static MODEL_INPUT: Request<
 pub static CALLS: Request<
     for<'a> fn((&'a mut PgConnection, &'a [Uuid])) -> DbReply<'a, Vec<ProcessCall>>,
 > = Request::new("process.model_calls_requested");
-pub static MODELS: Request<
-    for<'a> fn(&'a mut PgConnection) -> DbReply<'a, Vec<Value>>,
-> = Request::new("process.models_requested");
 pub static PROFILES: Request<
     for<'a> fn(&'a mut PgConnection) -> DbReply<'a, Value>,
 > = Request::new("process.profiles_requested");

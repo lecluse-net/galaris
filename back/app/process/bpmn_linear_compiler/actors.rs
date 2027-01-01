@@ -1,6 +1,6 @@
 //! Validate actor assignments carried by Document-era workflow extensions.
 
-use super::{BPMN, Element, trim_legacy, valid_id};
+use super::{BPMN, Element, trim_text, valid_id};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -41,7 +41,7 @@ pub(super) fn validated(local: &[Actor], parent: Option<&Roles>) -> Option<Roles
     let mut identifiers = HashSet::new();
     for actor in local {
         if !valid_id(&actor.id)
-            || trim_legacy(&actor.name).is_empty()
+            || trim_text(&actor.name).is_empty()
             || RESERVED.iter().any(|(id, _)| *id == actor.id)
             || !identifiers.insert(actor.id.as_str())
             || actor
@@ -87,7 +87,7 @@ pub(super) fn is_editor_lane_set(element: &Element) -> bool {
                     reference.is(BPMN, "flowNodeRef")
                         && reference.only(&[])
                         && reference.leaf()
-                        && valid_id(trim_legacy(&reference.text))
+                        && valid_id(trim_text(&reference.text))
                 })
         })
 }

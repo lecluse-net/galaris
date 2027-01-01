@@ -212,6 +212,10 @@ pub(in crate::app::process) const SNAPSHOT_SELECT_DEFINITIONS_7: &str = "SELECT 
 
 pub(in crate::app::process) const APPLY_SELECT: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1,0))";
 
+pub(in crate::app::process) const APPLY_SELECT_RUNS: &str = "SELECT id,status,engine_run_id,COALESCE(deleted_at IS NULL AND launch_snapshot->>'mcp_dispatch_runtime'='rust'
+         AND launch_snapshot->>'mcp_request'=$4,false) FROM public.process_runs
+         WHERE launcher_agent_id=$1 AND process_id=$2 AND idempotency_key=$3 FOR SHARE";
+
 pub(in crate::app::process) const APPLY_UPDATE_RUNS_3: &str = "UPDATE public.process_runs SET requester_user_id=$2 WHERE id=$1";
 
 pub(in crate::app::process) const AUTHORIZE_OBSERVATION_SELECT_DEFINITIONS: &str = "SELECT d.id FROM public.process_definitions d WHERE d.id=ANY($1)

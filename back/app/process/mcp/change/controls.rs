@@ -97,7 +97,7 @@ pub(super) async fn apply(
             ids,
             None,
             Some(id),
-            args,
+            Some(args),
         )
         .await;
     }

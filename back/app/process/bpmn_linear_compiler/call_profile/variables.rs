@@ -79,7 +79,7 @@ fn valid(variable: &Value) -> Option<&str> {
     let kind = variable["type"].as_str()?;
     let nullable = variable["nullable"].as_bool()?;
     if name.is_empty()
-        || super::super::trim_legacy(name) != name
+        || super::super::trim_text(name) != name
         || !supported(kind)
     {
         return None;

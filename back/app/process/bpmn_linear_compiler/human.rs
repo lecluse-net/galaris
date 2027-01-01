@@ -7,7 +7,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{BPMN, Element, XPATH, trim_legacy, valid_id};
+use super::{BPMN, Element, XPATH, trim_text, valid_id};
 
 pub(in crate::app::process::bpmn_linear_compiler) fn binary_config(
     config: &std::collections::BTreeMap<String, Value>,
@@ -26,7 +26,7 @@ pub(in crate::app::process::bpmn_linear_compiler) fn binary_config(
         return inputs.iter().any(|input| input == name).then_some(());
     }
     let prompt = config.get("prompt")?.as_str()?;
-    (!trim_legacy(prompt).is_empty()).then_some(())
+    (!trim_text(prompt).is_empty()).then_some(())
 }
 
 #[derive(Clone, Serialize)]
@@ -74,12 +74,12 @@ pub(super) fn performer(element: &Element) -> Option<HumanPerformer> {
     {
         return None;
     }
-    let expression = trim_legacy(&formal.text);
+    let expression = trim_text(&formal.text);
     let quote = expression
         .chars()
         .next()
         .filter(|ch| matches!(*ch, '\'' | '"'))?;
-    let actor = trim_legacy(expression.strip_prefix(quote)?.strip_suffix(quote)?);
+    let actor = trim_text(expression.strip_prefix(quote)?.strip_suffix(quote)?);
     if !valid_id(actor) {
         return None;
     }

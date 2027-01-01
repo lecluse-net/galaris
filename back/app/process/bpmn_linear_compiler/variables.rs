@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use super::trim_legacy;
+use super::trim_text;
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -74,7 +74,7 @@ impl Registry {
         for variable in variables {
             let name = &variable.name;
             if name.is_empty()
-                || trim_legacy(name) != name
+                || trim_text(name) != name
                 || registry.insert(name.clone(), variable.kind).is_some()
             {
                 return None;

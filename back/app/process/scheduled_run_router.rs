@@ -36,28 +36,12 @@ const READ: &[&str] = &["PROCESS_READ", "PROCESS_EDIT", "PROCESS_ADMIN"];
 
 pub(super) fn profile_routes() -> Router<AppState> {
     Router::new()
-        .route(
-            "/api/processes/internal/decision-models",
-            get(decision_models),
-        )
         .route("/api/processes/internal/llm-profiles", get(llm_profiles))
 }
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/processes/internal/runs/{id}", get(inspect))
-}
-
-async fn decision_models(
-    State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
-) -> Result<Json<Vec<Value>>, ApiError> {
-    authorize::require_any(&state.pool, &actor, &headers, READ).await?;
-    let mut db = state.pool.acquire().await?;
-    Ok(Json(
-        super::capabilities::MODELS.emit(&mut *db).await.map_err(super::capabilities::unavailable)??,
-    ))
 }
 
 async fn llm_profiles(

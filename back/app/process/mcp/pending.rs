@@ -104,7 +104,7 @@ pub async fn verify(
             .and_then(|mut r| r.get_mut("data").map(Value::take))
             .ok_or(DENIED)?;
         let args =
-            json!({"reference":reference,"output":data,"typed_values":!meta["outputs"].is_null()});
+            json!({"reference":reference,"output":data,"typed_values":true});
         super::reply::evaluate(tx, participant, super::reply::Mode::Receipt, args.as_object().ok_or(DENIED)?).await?;
     }
     Ok(())

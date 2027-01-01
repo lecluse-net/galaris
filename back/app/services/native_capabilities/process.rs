@@ -62,7 +62,7 @@ impl ProcessRead {
             },
             Self::RunGet => &Tool {
                 name: "process_admin_get_run",
-                description: "Read the persisted details of any agent's process run. The legacy refresh_if_stale flag only requests a freshness indication.",
+                description: "Read the persisted details of any agent's process run.",
                 default: State::Enabled,
                 conversation: false,
             },

@@ -38,7 +38,7 @@ async fn detail(
         Some(vec![launcher]),
         None,
         Some(id),
-        &json!({"refresh_if_stale":false}),
+        None,
     )
     .await?;
     let signature = format!(

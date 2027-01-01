@@ -49,7 +49,6 @@ pub(super) async fn resolve_selector(
     db: &mut PgConnection,
 ) -> Result<Option<(i32, Option<crate::app::llm::profile_selection::FallbackModel>)>, sqlx::Error> {
     match selector {
-        Selector::Explicit(model) => Ok(Some((*model, None))),
         Selector::Gate { profile, .. } => Ok(gate_profile(db, *profile, false)
             .await?
             .map(|m| (m.llm_id, Some(m)))),
@@ -146,7 +145,7 @@ impl Decision {
             if !self.task && decision {
                 decision_provider(code.as_deref(), &kind).is_some()
             } else {
-                (self.task || self.tier.is_none()) && chat
+                self.task && chat
             }
         }))
     }
@@ -454,18 +453,6 @@ pub(super) async fn authorize(
     Ok(d.agent)
 }
 
-pub(crate) async fn decision_models(db: &mut PgConnection) -> Result<Vec<Value>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',m.id,'label',m.label,'provider',p.name,
-              'chat',m.service_capabilities ? 'chat','decision',m.service_capabilities ? 'decision')
-         FROM public.llms m JOIN public.llm_providers p ON p.id=m.llm_provider_id
-         WHERE m.deleted_at IS NULL AND p.deleted_at IS NULL AND p.is_active
-           AND m.service_capabilities ?| ARRAY['chat','decision'] ORDER BY m.label,m.id",
-    )
-    .fetch_all(db)
-    .await
-}
-
 pub(crate) async fn profiles(db: &mut PgConnection) -> Result<Value, sqlx::Error> {
     let rows: Vec<(bool, Value)> = sqlx::query_as(
         "SELECT is_default_fallback,jsonb_build_object('id',id,'label',label)
@@ -509,8 +496,6 @@ pub(crate) fn subscribe() {
         .expect("unique model input responder");
     capabilities::CALLS.subscribe(|(db, runs)| Box::pin(calls(db, runs)))
         .expect("unique model calls responder");
-    capabilities::MODELS.subscribe(|db| Box::pin(decision_models(db)))
-        .expect("unique models responder");
     capabilities::PROFILES.subscribe(|db| Box::pin(profiles(db)))
         .expect("unique profiles responder");
 }

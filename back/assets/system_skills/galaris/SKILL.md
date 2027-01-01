@@ -1146,8 +1146,7 @@ connections and the agent's permissions. In work items, `work_run` delegates wor
   requests, use messaging. Pass ordinary JSON values such as `output={"age": 27}` or
   `output={"approved": false}`; the server stores typed values. Check pending requests before classifying new text or attachments
   as new work. A file-only message can answer an existing request: preserve its exact source
-  URI in a `File` value. Ask a concise clarification for missing data or ambiguous matches;
-  when a historical activity has `outputs: null`, send `{text: completion_summary}`.
+  URI in a `File` value. Ask a concise clarification for missing data or ambiguous matches.
   If `completed=false`, the activity remains open. Ask for the missing information and wait
   for another human answer. A negative decision or zero can be a complete answer. A promise
   to answer later cannot complete an activity. Only the human may select an explicit button.
@@ -1330,7 +1329,7 @@ select all of those business variables.
 The authenticated requester receives the question through messaging and the work item waits durably.
 Resume with the typed answer, continue the activity, then submit its result. Never invent an
 answer or merely return a question as final text. Submit `output={}` when no variable changes
-are needed; historical typed JSON results remain accepted. Human assignees reply
+are needed. Human assignees reply
 through messaging. The engine validates
 and merges results into the run data; never write typed run data directly. Input mappings
 use `config.input_mapping` with explicit `$expr` leaves, such as `{"local":{"$expr":"data.source"}}`.
@@ -1422,7 +1421,7 @@ to resolve engine data. The personal catalog in the prompt contains only your as
   preparation to that agent instead.
 - `process_admin_list_runs(agent_id: int | None = None, workflow_id: str | None = None, status: str | None = None, limit: int = 20) -> list[dict]`
   lists runs within the effective administrative scope with optional filters.
-- `process_admin_get_run(run_id: str, refresh_if_stale: bool = True) -> dict` returns complete
+- `process_admin_get_run(run_id: str) -> dict` returns complete
   details for a run within the effective administrative scope.
 - `process_admin_refresh_run(run_id: str) -> dict` refreshes an authorized active run from its engine.
 - `process_admin_cancel_run(run_id: str) -> dict` requests cancellation of an authorized active run.

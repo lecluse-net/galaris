@@ -1,9 +1,4 @@
-//! Compile closed historical workflows with plain activities, deterministic
-//! gateways and explicit embedded loop bodies.
-//!
-//! An unfamiliar shape is not invalid; the caller must keep the existing
-//! compiler in charge of it. Archival validation does not imply launch
-//! admission. This compiler never reserializes the input diagram.
+//! Compile the current workflow format without reserializing the input diagram.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -11,23 +6,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use xml::reader::{ParserConfig, XmlEvent};
 
-#[path = "bpmn_legacy_activities.rs"]
 mod activities;
-#[path = "bpmn_legacy_actors.rs"]
 mod actors;
-#[path = "bpmn_legacy_calls.rs"]
 mod calls;
-#[path = "bpmn_legacy_collections.rs"]
 mod collections;
 #[path = "bpmn_document_ports.rs"]
 mod document_ports;
-#[path = "bpmn_legacy_human.rs"]
 mod human;
-#[path = "bpmn_legacy_timers.rs"]
 pub(super) mod timers;
 pub(super) mod complex_error;
 pub(super) mod timer_cycle;
-#[path = "bpmn_legacy_variables.rs"]
 mod variables;
 pub(super) use variables::accepts_event_payload;
 pub(super) mod validation;
@@ -286,7 +274,7 @@ fn flow_index(element: &Element) -> bool {
     (element.is(BPMN, "incoming") || element.is(BPMN, "outgoing"))
         && element.only(&[])
         && element.leaf()
-        && valid_id(trim_legacy(&element.text))
+        && valid_id(trim_text(&element.text))
 }
 
 fn skip_prefix(mut elements: &[Element], predicate: impl Fn(&Element) -> bool) -> &[Element] {
@@ -344,7 +332,7 @@ fn tree(xml: &str) -> Option<Element> {
                             if attr.name.local_name == "calledElement"
                                 && name.local_name == "callActivity"
                                 && name.namespace.as_deref() == Some(BPMN)
-                                && let Some((prefix, _)) = trim_legacy(&attr.value).split_once(':')
+                                && let Some((prefix, _)) = trim_text(&attr.value).split_once(':')
                             {
                                 if prefix.is_empty() {
                                     return None;
@@ -411,7 +399,7 @@ fn tree(xml: &str) -> Option<Element> {
                         {
                             // A textual QName is relative to this XML node,
                             // not to the serialization prefix or to the root.
-                            let (prefix, local) = trim_legacy(&attr.value).split_once(':')?;
+                            let (prefix, local) = trim_text(&attr.value).split_once(':')?;
                             if prefix.is_empty()
                                 || local != "tFormalExpression"
                                 || namespace.get(prefix) != Some(BPMN)
@@ -454,8 +442,8 @@ fn tree(xml: &str) -> Option<Element> {
     root.filter(|_| stack.is_empty())
 }
 
-fn trim_legacy(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
+fn trim_text(text: &str) -> &str {
+    text.trim()
 }
 
 fn trim_xpath(text: &str) -> &str {
@@ -463,7 +451,7 @@ fn trim_xpath(text: &str) -> &str {
 }
 
 fn bool_attribute(text: &str) -> Option<bool> {
-    match trim_legacy(text) {
+    match trim_text(text) {
         "true" | "1" => Some(true),
         "false" | "0" => Some(false),
         _ => None,
@@ -482,7 +470,7 @@ fn exact_integer(text: &str) -> Option<u64> {
 }
 
 fn standard_maximum(text: &str) -> Option<u64> {
-    let text = trim_legacy(text);
+    let text = trim_text(text);
     match text.strip_prefix('-') {
         Some(negative) => exact_integer(negative).filter(|value| *value == 0),
         None => exact_integer(text.strip_prefix('+').unwrap_or(text)),
@@ -585,7 +573,7 @@ fn formal_xpath<'a>(element: &'a Element, tag: &str) -> Option<&'a str> {
     {
         return None;
     }
-    let text = trim_legacy(&element.text);
+    let text = trim_text(&element.text);
     (!text.is_empty()).then_some(text)
 }
 
@@ -847,7 +835,7 @@ fn node<'xml>(
         }
     } else if matches!(kind, "task" | "human_task") {
         let prompt = config.get("prompt")?.as_str()?;
-        if trim_legacy(prompt).is_empty()
+        if trim_text(prompt).is_empty()
             || config.keys().any(|key| {
                 !matches!(key.as_str(), "prompt" | "actor")
                     && !(key == "prompt_media_type" && config[key] == "text/html")
@@ -1245,7 +1233,7 @@ pub(super) fn direct_python_config<'a>(
         && field("prompt").is_none_or(Value::is_string)
         && field("code")
             .and_then(Value::as_str)
-            .is_some_and(|code| !trim_legacy(code).is_empty())
+            .is_some_and(|code| !trim_text(code).is_empty())
         && field("dataset_code").is_none_or(Value::is_boolean)
         && capabilities(field("capabilities")).is_some()
 }
@@ -1477,7 +1465,7 @@ fn compile_process<'a>(
     require_executable: bool,
     messages: &BTreeMap<&str, &str>,
 ) -> Option<(&'a str, Workflow)> {
-    let declaration = process.attr("isExecutable").map(trim_legacy);
+    let declaration = process.attr("isExecutable").map(trim_text);
     if !process.is(BPMN, "process")
         || !process.only(&["id", "name", "isExecutable", "definitionalCollaborationRef"])
         || !process.quiet()
@@ -1628,7 +1616,7 @@ fn project_main(root: &mut Element) -> Option<()> {
         first
     } else {
         let mut executable = processes
-            .filter(|p| matches!(p.attr("isExecutable").map(trim_legacy), Some("true" | "1")));
+            .filter(|p| matches!(p.attr("isExecutable").map(trim_text), Some("true" | "1")));
         let chosen = executable.next()?;
         if executable.next().is_some() {
             return None;
@@ -1699,7 +1687,7 @@ fn prepared_root(xml: &str) -> Option<Element> {
 
 fn compile_root(root: Element, require_executable: bool) -> Option<Workflow> {
     let namespace = root.attr("targetNamespace").unwrap_or("");
-    if trim_legacy(namespace) != namespace {
+    if trim_text(namespace) != namespace {
         return None;
     }
     let elements = skip_prefix(&root.items, documentation);

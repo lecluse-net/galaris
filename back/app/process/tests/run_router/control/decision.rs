@@ -3,12 +3,10 @@ use crate::app::inference::{store::InferenceStore, worker};
 use axum::{Json, routing::post};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-async fn verify_legacy_prompt(pool: &PgPool, store: &InferenceStore, id: Uuid) {
+async fn verify_prompt_binding(pool: &PgPool, store: &InferenceStore, id: Uuid) {
     use crate::app::inference::process::{Decision, authorize_decision};
     use sha2::{Digest, Sha256};
 
-    // Reproduce the original attempt representation in a rollback-only
-    // transaction. Both representations must reject a changed prompt.
     let request = store.read(id).await.unwrap().request;
     let prompt = request["prompt"].as_str().unwrap();
     let mut tx = pool.begin().await.unwrap();
@@ -24,25 +22,8 @@ async fn verify_legacy_prompt(pool: &PgPool, store: &InferenceStore, id: Uuid) {
     let system = request["system_prompt"].as_str().unwrap();
     assert_eq!(digest, hex::encode(Sha256::digest(system.as_bytes())));
     let decision: Decision = serde_json::from_value(owner).unwrap();
-    for (legacy, text, valid) in [
-        (false, "changed", false),
-        (true, prompt, true),
-        (true, "changed", false),
-    ] {
-        let input = if legacy {
-            request["process_inputs"].clone()
-        } else {
-            json!({"process_model_prompt_sha256": "wrong"})
-        };
-        sqlx::query("UPDATE process_node_attempts SET prompt=$2,input=$3 WHERE id=$1")
-            .bind(decision.attempt)
-            .bind(legacy.then_some(text))
-            .bind(input)
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-        assert_eq!(authorize_decision(&mut tx, &decision, prompt).await.unwrap(), valid);
-    }
+    assert!(authorize_decision(&mut tx, &decision, prompt).await.unwrap());
+    assert!(!authorize_decision(&mut tx, &decision, "changed").await.unwrap());
     tx.rollback().await.unwrap();
 }
 
@@ -181,19 +162,30 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
         INSERT INTO llms(llm_provider_id,code,llm_name,label,cost_per_input_token,cost_per_output_token)
         SELECT id,$1,'synthetic-structured','Synthetic decision',1000,2000 FROM provider RETURNING id")
         .bind(format!("gate-{marker}")).bind(&endpoint).fetch_one(&pool).await.unwrap();
+    crate::app::llm::fixture_catalog::with_catalog_slot(&pool,"openrouter",async {
+        let specialist:i32=sqlx::query_scalar("WITH provider AS (
+            INSERT INTO llm_providers(name,catalog_code,provider_type,base_url,api_key)
+            VALUES($1,'openrouter','openai_compatible',$2,'synthetic-key') RETURNING id)
+            INSERT INTO llms(llm_provider_id,code,llm_name,label,primary_capability,service_capabilities)
+            SELECT id,$1,'synthetic-gate-decision','Synthetic IF','decision','[\"decision\"]' FROM provider RETURNING id")
+            .bind(format!("gate-decision-{marker}"))
+            .bind(endpoint.replace("/v1","/api/v1")).fetch_one(&pool).await.unwrap();
+        let initial:i32=sqlx::query_scalar("INSERT INTO public.llm_profiles(code,label,created_at,updated_at,decision_llm_id,text_standard_llm_id)
+            VALUES($1,$1,now(),now(),$2,$3) RETURNING id")
+            .bind(format!("gate-profile-{marker}")).bind(specialist).bind(model).fetch_one(&pool).await.unwrap();
     let xml=r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:g="https://galaris.ai/bpmn/v1">
         <process id="Process" isExecutable="true">
         <extensionElements><g:workflow>{"schema_version":"galaris.bpmn/v2","token_semantics":"galaris",
         "variables":[{"name":"amount","type":"int","nullable":false,"default":{"type":"int","value":12}}]}</g:workflow></extensionElements>
         <startEvent id="Start"><extensionElements><g:variables>{"inputs":["amount"],"outputs":[]}</g:variables><g:config>{}</g:config></extensionElements></startEvent>
         <exclusiveGateway id="Gate"><extensionElements><g:variables>{"inputs":["amount"],"outputs":[]}</g:variables>
-        <g:config>{"mode":"ai","ai_mode":"llm","llm_id":MODEL,"prompt":"Is the amount positive?"}</g:config></extensionElements></exclusiveGateway>
+        <g:config>{"mode":"ai","ai_mode":"llm","llm_profile":{"profile_id":MODEL,"model_field":"decision_llm_id"},"prompt":"Is the amount positive?"}</g:config></extensionElements></exclusiveGateway>
         <endEvent id="Yes"><extensionElements><g:variables>{"inputs":[],"outputs":["amount"]}</g:variables><g:config>{}</g:config></extensionElements></endEvent>
         <endEvent id="No"><extensionElements><g:variables>{"inputs":[],"outputs":[]}</g:variables><g:config>{}</g:config></extensionElements></endEvent>
         <sequenceFlow id="Review" sourceRef="Start" targetRef="Gate"/>
         <sequenceFlow id="Positive" sourceRef="Gate" targetRef="Yes"><conditionExpression>decision</conditionExpression></sequenceFlow>
         <sequenceFlow id="Negative" sourceRef="Gate" targetRef="No"/>
-        </process></definitions>"#.replace(":MODEL",&format!(":{model}"));
+        </process></definitions>"#.replace(":MODEL",&format!(":{initial}"));
     let parsed = crate::app::process::execution_plan::Plan::compile(&xml)
         .unwrap()
         .0;
@@ -221,12 +213,12 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
     let shutdown = CancellationToken::new();
     let invoke = |id| Box::pin(worker::execute(id, &store, &pool, None, &shutdown));
     let (run, id) = launch().await;
-    Box::pin(verify_legacy_prompt(&pool, &store, id)).await;
+    Box::pin(verify_prompt_binding(&pool, &store, id)).await;
     assert!(!store.can_access(id, Some(owner.id), None).await.unwrap());
     for _ in 0..2 {
         invoke(id).await.unwrap();
     }
-    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_eq!(count.load(Ordering::SeqCst), 0);
     for _ in 0..2 {
         assert!(scheduled_worker::step(&pool).await.unwrap());
     }
@@ -256,7 +248,7 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
         assert_eq!(status, StatusCode::OK, "{body}");
     }
     invoke(pending).await.unwrap();
-    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_eq!(count.load(Ordering::SeqCst), 0);
     assert_eq!(
         store.read(pending).await.unwrap().status,
         crate::app::inference::store::InferenceState::Stopped
@@ -266,13 +258,13 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
     let (yes, _) = after.split_once("<endEvent id=\"No\"").unwrap();
     let task = before.to_string()
         + r#"<task id="Gate"><extensionElements><g:variables>{"inputs":["amount"],"outputs":["amount"]}</g:variables>
-        <g:config>{"ai_mode":"llm","llm_id":MODEL,"prompt":"Increment the amount"}</g:config></extensionElements></task>"#
+        <g:config>{"ai_mode":"llm","llm_profile":{"profile_id":MODEL,"model_field":"text_standard_llm_id"},"prompt":"Increment the amount"}</g:config></extensionElements></task>"#
         + yes
         + r#"
         <sequenceFlow id="Review" sourceRef="Start" targetRef="Gate"/>
         <sequenceFlow id="Positive" sourceRef="Gate" targetRef="Yes"/>
         </process></definitions>"#;
-    let task = task.replace(":MODEL", &format!(":{model}"));
+    let task = task.replace(":MODEL", &format!(":{initial}"));
     for valid in [true, false] {
         let task = if valid {
             task.clone()
@@ -297,7 +289,7 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
         assert_eq!(data["amount"]["value"], if valid { 13 } else { 12 });
         assert_eq!(changes, if valid { 1 } else { 0 });
     }
-    assert_eq!(count.load(Ordering::SeqCst), 3);
+    assert_eq!(count.load(Ordering::SeqCst), 2);
     let profile: i32 = sqlx::query_scalar(
         "INSERT INTO public.llm_profiles(code,label,created_at,updated_at,text_low_llm_id)
         VALUES($1,$1,now(),now(),$2) RETURNING id",
@@ -308,9 +300,10 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
     .await
     .unwrap();
     let tier = task.replace(
-        &format!(r#""llm_id":{model}"#),
+        &format!(r#""llm_profile":{{"profile_id":{initial},"model_field":"text_standard_llm_id"}}"#),
         &format!(r#""llm_profile":{{"profile_id":{profile},"model_field":"text_low_llm_id"}}"#),
     );
+    assert_ne!(tier, task);
     sqlx::query("UPDATE public.process_definitions SET bpmn_xml=$2 WHERE id=$1")
         .bind(definition)
         .bind(tier)
@@ -339,7 +332,7 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
                 .unwrap();
         assert_eq!(status, if changed { "error" } else { "success" });
         assert_eq!(data["amount"]["value"], if changed { 12 } else { 13 });
-        assert_eq!(count.load(Ordering::SeqCst), 4);
+        assert_eq!(count.load(Ordering::SeqCst), 3);
     }
     sqlx::query("UPDATE public.process_definitions SET bpmn_xml=$2 WHERE id=$1")
         .bind(definition)
@@ -347,15 +340,7 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
         .execute(&pool)
         .await
         .unwrap();
-    crate::app::llm::fixture_catalog::with_catalog_slot(&pool,"openrouter",async {
-        let specialist:i32=sqlx::query_scalar("WITH provider AS (
-            INSERT INTO llm_providers(name,catalog_code,provider_type,base_url,api_key)
-            VALUES($1,'openrouter','openai_compatible',$2,'synthetic-key') RETURNING id)
-            INSERT INTO llms(llm_provider_id,code,llm_name,label,primary_capability,service_capabilities)
-            SELECT id,$1,'synthetic-gate-decision','Synthetic IF','decision','[\"decision\"]' FROM provider RETURNING id")
-            .bind(format!("gate-decision-{marker}"))
-            .bind(endpoint.replace("/v1","/api/v1")).fetch_one(&pool).await.unwrap();
-        let specialized=xml.replace(&format!(r#""llm_id":{model}"#),&format!(r#""llm_id":{specialist}"#));
+        let specialized=xml.clone();
         sqlx::query("UPDATE public.process_definitions SET bpmn_xml=$2 WHERE id=$1")
             .bind(definition).bind(specialized).execute(&pool).await.unwrap();
         for changed in [false,true]{
@@ -379,8 +364,11 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
                 "SELECT llm_id,total_tokens,cost FROM llm_calls WHERE process_run_id=$1")
                 .bind(run).fetch_all(&pool).await.unwrap();
             assert_eq!(calls,if changed{vec![]}else{vec![(specialist,10,0.02)]});
-            assert_eq!(count.load(Ordering::SeqCst),4,"no silent fallback to Chat");
+            assert_eq!(count.load(Ordering::SeqCst),3,"no silent fallback to Chat");
         }
+        sqlx::query("UPDATE public.llms SET service_capabilities='[\"decision\"]' WHERE id=$1")
+            .bind(specialist).execute(&pool).await.unwrap();
+        {
         let previous:Option<i32>=sqlx::query_scalar("UPDATE public.llm_profiles SET is_default_fallback=false WHERE is_default_fallback RETURNING id")
             .fetch_optional(&pool).await.unwrap();
         let mut selected=vec![];
@@ -394,7 +382,7 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
                 .fetch_one(&pool).await.unwrap();
             selected.push(id);
         }
-        let xml=xml.replace(&format!(r#""llm_id":{model}"#),
+        let xml=xml.replace(&format!(r#""llm_profile":{{"profile_id":{initial},"model_field":"decision_llm_id"}}"#),
             &format!(r#""llm_profile":{{"profile_id":{},"model_field":"decision_llm_id"}}"#,selected[0]));
         sqlx::query("UPDATE public.process_definitions SET bpmn_xml=$2 WHERE id=$1")
             .bind(definition).bind(&xml).execute(&pool).await.unwrap();
@@ -461,8 +449,8 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
             "SELECT status,(SELECT count(*) FROM llm_calls WHERE process_run_id=$1) FROM process_runs WHERE id=$1")
             .bind(stale).fetch_one(&pool).await.unwrap();
         assert_eq!((status.as_str(),count_calls),("error",0));
-        assert_eq!(count.load(Ordering::SeqCst),4);
-    }).await;
+        assert_eq!(count.load(Ordering::SeqCst),3);
+        }
     sqlx::query("UPDATE public.process_definitions SET bpmn_xml=$2 WHERE id=$1")
         .bind(definition)
         .bind(&xml)
@@ -493,7 +481,7 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
     .await
     .unwrap();
     assert_eq!((status.as_str(), released), ("error", false));
-    assert_eq!(count.load(Ordering::SeqCst), 5);
+    assert_eq!(count.load(Ordering::SeqCst), 3);
     let (revoked, pending) = launch().await;
     sqlx::query("UPDATE public.process_definitions SET archived=true WHERE id=$1")
         .bind(definition)
@@ -508,7 +496,8 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
         .await
         .unwrap();
     assert_eq!(failed, "error");
-    assert_eq!(count.load(Ordering::SeqCst), 5);
+    assert_eq!(count.load(Ordering::SeqCst), 3);
     browser.close().await;
+    }).await;
     server.abort();
 }

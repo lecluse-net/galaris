@@ -243,7 +243,7 @@ et [l’éditeur](../../../../front/app/process/components/NativeProcessEditor.v
 
 | Réf. | Dates | Statut | Consigne |
 |---|---|---|---|
-| R201 | 01/01/2027 | Active | Process — Le transport vers le runner appartient au crate app.process_runner. Pour éliminer les cycles, Services prépare les appels REST à leur exécution, Inference calcule les consommations, Conversation fournit les liens et Work, Conversation et Lab signalent les références à conserver. Regrouper le SQL du moteur dans sa persistance. Voir [0368](../../../../_bmad-output/decisions/0368-module-dependencies.md). |
+| R201 | 01/01/2027 | Active | Process — Le transport vers le runner appartient au crate app.process_runner. Pour éliminer les cycles, Services prépare les appels REST à leur exécution, Inference calcule les consommations, Conversation fournit les liens et Work, Conversation et Lab signalent les références à conserver. Regrouper le SQL du moteur dans sa persistance et supprimer les mécanismes de compatibilité des formats jamais publiés. Voir [0368](../../../../_bmad-output/decisions/0368-module-dependencies.md). |
 | R077 | 01/10 · 11/10 | Active | Réserver Process aux processus métier. L’état d’un outil, sa durée ou ses reprises ne justifient pas de l’envelopper dans un processus. |
 | R078 | 26/12 · 01/01/2027 | Adaptée | Employer les concepts Galaris. Préserver les définitions v2 et leur format XML existant (R199). La conformité BPMN n’est pas un objectif produit. |
 | R199 | 01/01/2027 | Active | Process n’ayant jamais été publié, seul `galaris.bpmn/v2` est pris en charge. Un seul ordonnanceur pour toutes les activités, y compris les suites REST, sans conversion v1. |

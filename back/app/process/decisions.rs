@@ -1,4 +1,5 @@
 //! A model may decide only the current occurrence of a frozen conditional.
+use crate::app::process::persistence::decisions as statements;
 use super::{
     execution_plan::Plan,
     scheduled_admission::{PROFILE, visible_definition},
@@ -10,8 +11,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 // Model attempts keep a digest of their frozen prompt, which includes
-// the typed inputs. Other attempt types and historical rows retain their
-// original payloads. A typed process variable cannot be a bare digest.
+// the typed inputs. A typed process variable cannot be a bare digest.
 fn input_marker(prompt: &str) -> Value {
     json!({"process_model_prompt_sha256":hex::encode(Sha256::digest(prompt.as_bytes()))})
 }
@@ -63,18 +63,7 @@ pub(super) async fn apply(
         .map(|(name, _)| name.as_str())
         .collect();
     sqlx::query(
-        "WITH history AS (
-             INSERT INTO public.process_variable_changes(run_id,occurrence_id,name,origin,previous,value)
-             SELECT r.id,$2,key,'run',r.data->key,($3::jsonb)->key
-             FROM public.process_runs r CROSS JOIN unnest($4::text[]) AS names(key)
-             WHERE r.id=$1 ORDER BY key COLLATE \"C\"
-         )
-         UPDATE public.process_runs SET data=data||$3::jsonb,data_revision=data_revision+1,
-             execution_state=jsonb_set(execution_state,'{data_writers}',
-                 COALESCE(execution_state->'data_writers','{}') || COALESCE(
-                     (SELECT jsonb_object_agg(key,$2::uuid) FROM jsonb_object_keys($3::jsonb) AS names(key)),
-                     '{}'))
-         WHERE id=$1",
+        statements::APPLY_INSERT_VARIABLE_CHANGES,
     )
     .bind(run)
     .bind(node)
@@ -88,9 +77,7 @@ pub(super) async fn apply(
 pub(super) use super::capabilities::ModelReply as Outcome;
 
 async fn defer(db: &mut PgConnection, run: uuid::Uuid) -> Result<Outcome, sqlx::Error> {
-    sqlx::query("UPDATE public.process_runs SET engine_metadata=jsonb_set(engine_metadata,
-        '{native,decision_poll_after}',to_jsonb(clock_timestamp()+interval '1 second')),updated_at=clock_timestamp()
-        WHERE id=$1").bind(run).execute(db).await?;
+    sqlx::query(statements::DEFER_UPDATE_RUNS).bind(run).execute(db).await?;
     Ok(Outcome::Deferred)
 }
 
@@ -106,8 +93,7 @@ pub(super) async fn advance(
 ) -> Result<Outcome, sqlx::Error> {
     let (attempt, pending) = if started {
         let Some(attempt) = sqlx::query_scalar(
-            "SELECT id FROM public.process_node_attempts
-             WHERE node_run_id=$1 AND number=1 AND status='llm_waiting'",
+            statements::ADVANCE_SELECT_NODE_ATTEMPTS,
         ).bind(node).fetch_optional(&mut **tx).await? else {
             return Ok(Outcome::Failed);
         };
@@ -127,12 +113,12 @@ pub(super) async fn advance(
         Outcome::Deferred => defer(tx, run).await,
         Outcome::Failed if !started => {
             // Do not retain a digest for inputs that were never submitted.
-            sqlx::query("UPDATE public.process_node_attempts SET input='{}' WHERE id=$1")
+            sqlx::query(statements::ADVANCE_UPDATE_NODE_ATTEMPTS)
                 .bind(attempt).execute(&mut **tx).await?;
             Ok(Outcome::Failed)
         }
         Outcome::Waiting => {
-            sqlx::query("UPDATE public.process_runs SET updated_at=clock_timestamp() WHERE id=$1")
+            sqlx::query(statements::ADVANCE_UPDATE_RUNS)
                 .bind(run).execute(&mut **tx).await?;
             Ok(Outcome::Waiting)
         }
@@ -144,8 +130,7 @@ pub async fn record_attempt(
     db: &mut PgConnection, node: Uuid, attempt: Uuid, identity: Uuid, prompt: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO public.process_node_attempts(id,node_run_id,number,status,input)
-        VALUES($1,$2,1,'llm_waiting',$3)",
+        statements::RECORD_ATTEMPT_INSERT_NODE_ATTEMPTS,
     )
     .bind(attempt)
     .bind(node)
@@ -153,8 +138,7 @@ pub async fn record_attempt(
     .execute(&mut *db)
     .await?;
     sqlx::query(
-        "UPDATE public.process_node_runs SET started_at=clock_timestamp(),
-        context=context||jsonb_build_object('llm_inference_id',$2::uuid) WHERE id=$1",
+        statements::RECORD_ATTEMPT_UPDATE_NODE_RUNS,
     )
     .bind(node)
     .bind(identity)
@@ -168,40 +152,14 @@ pub async fn authorize_decision(
     d: &Occurrence,
     prompt: &str,
 ) -> Result<Option<Selector>, sqlx::Error> {
-    // Send only the bounded digest to PostgreSQL. Historical attempts
-    // return their original text for the same exact comparison in Rust.
-    let active: Option<(i32, Value, Value, String, Option<String>)> = sqlx::query_as(
-        "SELECT r.process_id,r.launch_snapshot,r.data || coalesce(r.engine_metadata->'native'->'iteration_inputs',jsonb_build_object()) AS data,n.node_key,a.prompt
-         FROM public.process_runs r JOIN public.process_node_runs n ON n.run_id=r.id
-         JOIN public.process_node_attempts a ON a.node_run_id=n.id
-         JOIN public.agents g ON g.id=r.launcher_agent_id
-         JOIN public.users u ON u.id=g.user_id
-         WHERE r.id=$1 AND n.id=$2 AND a.id=$3 AND g.id=$4 AND u.id=$5 AND u.is_active
-           AND r.deleted_at IS NULL AND g.deleted_at IS NULL AND r.engine_code='galaris'
-           AND r.status='running' AND n.status='ready' AND a.status='llm_waiting'
-           AND (a.prompt IS NOT NULL OR a.input=$6)
-           AND n.context->>'llm_inference_id'=$7 AND (r.launch_snapshot->>'calendar_dispatch_runtime'='rust'
-                  OR (r.launch_snapshot->>'http_dispatch_runtime'='rust' AND r.requester_user_id=$5)
-                  OR ((r.launch_snapshot->>'event_dispatch_runtime'='rust' OR r.launch_snapshot->>'calendar_dispatch_runtime'='rust')
-                      AND r.launch_snapshot->'native_scheduled_requester'=to_jsonb(r.requester_user_id)
-                      AND r.launch_snapshot->'native_work_requester'=to_jsonb(r.requester_user_id))
-               OR (r.launch_snapshot->>'mcp_dispatch_runtime'='rust' AND r.launch_snapshot ? 'mcp_request'
-                      AND r.launch_snapshot->'native_mcp_requester'=to_jsonb(r.requester_user_id)
-                      AND r.launch_snapshot->'native_work_requester'=to_jsonb(r.requester_user_id))
-               OR (r.launch_snapshot->>'mcp_dispatch_runtime'='rust' AND r.launch_snapshot ? 'native_dossier'
-                      AND r.requester_user_id=$5 AND r.launch_snapshot->'native_participant'=to_jsonb(r.requester_user_id)))
-           AND r.engine_metadata#>>'{native,execution_profile}'=$8
-           AND (r.engine_metadata#>'{native,cancel_requested}') IS DISTINCT FROM 'true'::jsonb
-         FOR SHARE OF r,n,a,g,u"
+    let active: Option<(i32, Value, Value, String)> = sqlx::query_as(
+        statements::AUTHORIZE_DECISION_SELECT_RUNS
     ).bind(d.run).bind(d.node).bind(d.attempt).bind(d.agent).bind(d.requester).bind(input_marker(prompt))
      .bind(d.identity.to_string()).bind(PROFILE)
      .fetch_optional(&mut *db).await?;
-    let Some((definition, snapshot, data, node, legacy)) = active else {
+    let Some((definition, snapshot, data, node)) = active else {
         return Ok(None);
     };
-    if legacy.as_deref().is_some_and(|text| text != prompt) {
-        return Ok(None);
-    }
     let interactive = super::native_launch::interactive(&snapshot);
     let Some(plan) = Plan::in_run(&snapshot, d.run, d.agent)
         .filter(|plan| plan.is_scheduled() || interactive && plan.is_interactive())

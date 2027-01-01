@@ -1,6 +1,6 @@
 //! Validate the activity extension without resolving or executing its contents.
 
-use super::{actors, trim_legacy};
+use super::{actors, trim_text};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -21,22 +21,6 @@ pub(super) fn read(
     config: &mut BTreeMap<String, Value>,
     roles: &actors::Roles,
 ) -> Option<()> {
-    for key in [
-        "input_schema",
-        "output_schema",
-        "output_mapping",
-        "output",
-        "result_format",
-        "result_condition",
-        "files",
-        "catch",
-        "retry",
-    ] {
-        config.remove(key);
-    }
-    if !matches!(kind, "tool_call" | "program") {
-        config.remove("input");
-    }
     if config.keys().any(|key| {
         // The editor retains the task's instructions when the operator
         // switches processing mode. They are never REST or MCP arguments.
@@ -86,9 +70,9 @@ pub(super) fn read(
         }
     }
     match kind {
-        "tool_call" if trim_legacy(config.get("tool")?.as_str()?).is_empty() => return None,
-        "rest" if trim_legacy(config.get("service_code")?.as_str()?).is_empty() => return None,
-        "code" if trim_legacy(config.get("code")?.as_str()?).is_empty() => return None,
+        "tool_call" if trim_text(config.get("tool")?.as_str()?).is_empty() => return None,
+        "rest" if trim_text(config.get("service_code")?.as_str()?).is_empty() => return None,
+        "code" if trim_text(config.get("code")?.as_str()?).is_empty() => return None,
         _ => (),
     }
     Some(())

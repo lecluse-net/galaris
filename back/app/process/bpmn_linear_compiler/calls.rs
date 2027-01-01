@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{
-    BPMN, Element, GALARIS, Node, Workflow, actors, documentation, human, trim_legacy, valid_id,
+    BPMN, Element, GALARIS, Node, Workflow, actors, documentation, human, trim_text, valid_id,
 };
 
 #[derive(Serialize)]
@@ -66,7 +66,7 @@ pub(super) fn local_atomic_task(element: &Element, namespace: &str) -> Option<Gl
         let mut performer = None;
         for child in &element.items {
             if documentation(child) {
-                let note = trim_legacy(&child.text);
+                let note = trim_text(&child.text);
                 if !note.is_empty() {
                     notes.push(note);
                 }
@@ -141,7 +141,7 @@ pub(super) fn reference(
     if let Some(raw) = element.attr("calledElement") {
         // Resolve the namespace at the element but do not assume that a bare
         // name is a registered code. The document validates targets separately.
-        let value = trim_legacy(raw);
+        let value = trim_text(raw);
         let name = value.split_once(':').map_or(value, |(_, local)| local);
         if !code(name)
             || !name
@@ -159,11 +159,10 @@ pub(super) fn reference(
             namespace: element.called_namespace.clone(),
         }));
     }
-    if !code(trim_legacy(config.get("process_code")?.as_str()?)) {
+    if !code(trim_text(config.get("process_code")?.as_str()?)) {
         return None;
     }
     match (config.len(), config.get("direct_call")) {
-        (1, None) => Some(None),
         (2, Some(Value::Bool(true))) => Some(None),
         _ => None,
     }
@@ -292,7 +291,7 @@ pub(super) fn named_entry(extension: &Element) -> Option<String> {
     let [reference] = extension.items.as_slice() else {
         return None;
     };
-    let id = trim_legacy(&reference.text);
+    let id = trim_text(&reference.text);
     (reference.is(GALARIS, "calledStartEvent")
         && reference.only(&[])
         && reference.leaf()

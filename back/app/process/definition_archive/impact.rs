@@ -1,6 +1,7 @@
 //! Recheck accessible direct callers on every confirmation. Never expose an
 //! inaccessible definition or accept a stale confirmation after a caller edit.
-use std::{collections::HashMap, fmt::Write};
+use crate::app::process::persistence::definition_archive as statements;
+use std::collections::HashMap;
 
 use futures_util::TryStreamExt;
 use sha2::{Digest, Sha256};
@@ -9,7 +10,6 @@ use super::*;
 use crate::app::process::{
     bpmn_linear_compiler::compile_with_admission,
     call_targets::accepts,
-    run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG},
 };
 
 fn items(value: &Value) -> &[Value] {
@@ -114,43 +114,8 @@ fn reason(old: &Value, new: Option<&Value>, parent: &Value, node: &Value) -> Opt
     })
 }
 
-// The browser may submit a confirmation issued by Python. Preserve the
-// sorted keys, separator spacing and ASCII escapes of its JSON digest.
-fn legacy(value: &Value) -> String {
-    match value {
-        Value::Array(values) => format!(
-            "[{}]",
-            values.iter().map(legacy).collect::<Vec<_>>().join(", ")
-        ),
-        Value::Object(fields) => {
-            let mut keys: Vec<_> = fields.keys().collect();
-            keys.sort_unstable();
-            format!(
-                "{{{}}}",
-                keys.into_iter()
-                    .map(|k| format!("{}: {}", legacy(&json!(k)), legacy(&fields[k])))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        }
-        _ => {
-            let mut out = String::new();
-            for c in value.to_string().chars() {
-                if c < '\u{7f}' {
-                    out.push(c);
-                } else {
-                    for unit in c.encode_utf16(&mut [0; 2]) {
-                        write!(out, "\\u{unit:04x}").unwrap();
-                    }
-                }
-            }
-            out
-        }
-    }
-}
-
 pub(in crate::app::process) fn update_digest(xml: &str, sources: Option<&Value>) -> String {
-    hex::encode(Sha256::digest(legacy(&json!([xml, sources]))))
+    hex::encode(Sha256::digest(json!([xml, sources]).to_string()))
 }
 
 pub(in crate::app::process) async fn check(
@@ -169,17 +134,11 @@ pub(in crate::app::process) async fn check(
         None => ("archive".into(), None),
     };
     let mut digest = Sha256::new();
-    digest.update(legacy(&json!([code, row.revision, change])));
+    digest.update(json!([code, row.revision, change]).to_string());
     let mut callers = vec![];
     let mut truncated = false;
     let (global, admin) = super::super::run_access::Grants::read(&mut *tx, actor).await?.management();
-    let sql = format!(
-        "{PRINCIPALS}
-        SELECT d.code,d.label,d.bpmn_xml FROM public.process_definitions d {SHARE_CONFIG}
-        WHERE d.id<>$1 AND d.code IS NOT NULL AND d.deleted_at IS NULL AND NOT d.archived
-          AND strpos(d.bpmn_xml,$6)>0 AND strpos(d.bpmn_xml,'callActivity')>0 AND {NATIVE_ACL}
-        ORDER BY d.label,d.id"
-    );
+    let sql = statements::check_select_definitions();
     let mut rows = sqlx::query_as::<_, (String, String, String)>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(row.id)
         .bind(actor.user.id)
@@ -233,7 +192,7 @@ pub(in crate::app::process) async fn check(
                     &node["title"]
                 };
                 let entry = json!({"code":caller,"title":title,"node":label,"reason":reason});
-                digest.update(legacy(&json!([entry, path, node["id"]])));
+                digest.update(json!([entry, path, node["id"]]).to_string());
                 if callers.len() < 50 {
                     callers.push(entry);
                 } else {

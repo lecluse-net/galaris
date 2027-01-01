@@ -103,14 +103,6 @@ async fn postgres_process_run_detail_applies_live_scope_and_never_exposes_execut
     let profile: i32 = sqlx::query_scalar("INSERT INTO public.llm_profiles(code,label,created_at,updated_at)
         VALUES($1,$2,now(),now()) RETURNING id")
         .bind(format!("p{marker}")).bind(&profile_label).fetch_one(&pool).await.unwrap();
-    let provider_label = format!("Process provider {marker}");
-    let provider: i32 = sqlx::query_scalar("INSERT INTO public.llm_providers(name,catalog_code,base_url,api_key)
-        VALUES($1,'openai-api','https://invalid.example','synthetic-private-key') RETURNING id")
-        .bind(&provider_label).fetch_one(&pool).await.unwrap();
-    let label = format!("process-model-{marker}");
-    let model: i32 = sqlx::query_scalar("INSERT INTO public.llms(llm_provider_id,code,llm_name,label,service_capabilities)
-        VALUES($1,$2,'synthetic',$2,'[\"chat\",\"decision\"]') RETURNING id")
-        .bind(provider).bind(&label).fetch_one(&pool).await.unwrap();
     let options = |root:&str, path:&str, actor:&User| client.get(format!("{root}/internal/{path}"))
         .bearer_auth(actor.token(&key)).send();
     crate::app::process::catalogue::verify(
@@ -119,20 +111,12 @@ async fn postgres_process_run_detail_applies_live_scope_and_never_exposes_execut
     ).await;
     {
         let root = &base;
-        for path in ["decision-models","llm-profiles"] {
-            assert_eq!(options(root,path,&denied).await.unwrap().status(),StatusCode::FORBIDDEN);
-        }
+        assert_eq!(options(root,"llm-profiles",&denied).await.unwrap().status(),StatusCode::FORBIDDEN);
         let payload = options(root,"llm-profiles",&reader).await.unwrap().json::<Value>().await.unwrap();
         assert!(payload.get("current_profile_id").is_some());
         assert!(payload.get("default_fallback_profile_id").is_some());
         assert!(payload["profiles"].as_array().unwrap().contains(&json!({"id":profile,"label":profile_label})));
-        let models = options(root,"decision-models",&reader).await.unwrap().json::<Vec<Value>>().await.unwrap();
-        assert!(models.contains(&json!({"id":model,"label":label,"provider":provider_label,"chat":true,"decision":true})));
     }
-    sqlx::query("UPDATE public.llm_providers SET is_active=false WHERE id=$1")
-        .bind(provider).execute(&pool).await.unwrap();
-    let models = options(&base,"decision-models",&reader).await.unwrap().json::<Vec<Value>>().await.unwrap();
-    assert!(models.iter().all(|m|m["id"]!=model));
 
     // The provider's persisted total may differ from input plus output.
     sqlx::query(

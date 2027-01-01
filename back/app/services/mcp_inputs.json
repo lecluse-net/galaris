@@ -105,10 +105,6 @@
     "properties": {
       "run_id": {
         "type": "string"
-      },
-      "refresh_if_stale": {
-        "default": true,
-        "type": "boolean"
       }
     },
     "required": [

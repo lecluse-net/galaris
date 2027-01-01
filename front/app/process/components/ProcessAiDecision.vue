@@ -1,29 +1,21 @@
 <template>
   <div class="process-dialog-fields">
-    <template v-if="legacyModelId !== null">
-      <q-input :model-value="t('nativeProcesses.legacyLlm', { id: legacyModelId })" outlined readonly
-        :label="t('nativeProcesses.llmModel')" />
-      <q-btn v-if="!readonly" outline color="primary" :label="t('nativeProcesses.useLlmProfiles')"
-        @click="changeProfile()" />
-    </template>
-    <template v-else>
-      <q-select :model-value="profileId('profile_id')" :options="primaryOptions" emit-value map-options outlined
-        :readonly="readonly" :loading="loading" :label="t('nativeProcesses.primaryLlmProfile')"
-        hide-bottom-space :error="error" :error-message="t('nativeProcesses.llmProfilesError')"
-        @update:model-value="changeProfile('profile_id', $event)" />
-      <q-select :model-value="profileId('fallback_profile_id')" :options="fallbackOptions" emit-value map-options outlined
-        :readonly="readonly" :loading="loading" :label="t('nativeProcesses.fallbackLlmProfile')"
-        @update:model-value="changeProfile('fallback_profile_id', $event)" />
-      <q-select v-if="!decision" :model-value="modelField" :options="tierOptions" emit-value map-options outlined
-        :readonly="readonly" :label="t('nativeProcesses.llmTextTier')" @update:model-value="changeProfile('model_field', $event)" />
-      <q-btn v-if="error" outline color="primary" :label="t('nativeProcesses.retry')" @click="load" />
-    </template>
+    <q-select :model-value="profileId('profile_id')" :options="primaryOptions" emit-value map-options outlined
+      :readonly="readonly" :loading="loading" :label="t('nativeProcesses.primaryLlmProfile')"
+      hide-bottom-space :error="error" :error-message="t('nativeProcesses.llmProfilesError')"
+      @update:model-value="changeProfile('profile_id', $event)" />
+    <q-select :model-value="profileId('fallback_profile_id')" :options="fallbackOptions" emit-value map-options outlined
+      :readonly="readonly" :loading="loading" :label="t('nativeProcesses.fallbackLlmProfile')"
+      @update:model-value="changeProfile('fallback_profile_id', $event)" />
+    <q-select v-if="!decision" :model-value="modelField" :options="tierOptions" emit-value map-options outlined
+      :readonly="readonly" :label="t('nativeProcesses.llmTextTier')" @update:model-value="changeProfile('model_field', $event)" />
+    <q-btn v-if="error" outline color="primary" :label="t('nativeProcesses.retry')" @click="load" />
     <div class="text-caption">{{ t(config.case_when ? 'nativeProcesses.caseLlmHint' : decision ? 'nativeProcesses.simpleLlmHint' : 'nativeProcesses.workLlmHint') }}</div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { nativeProcessService, type ProcessProfileOptions } from '../services/nativeProcessService'
 
@@ -37,7 +29,6 @@ let pending: AbortController | null = null
 
 const tierFields = ['text_ultra_low_llm_id', 'text_low_llm_id', 'text_standard_llm_id', 'text_high_llm_id'] as const
 const tierOptions = computed(() => tierFields.map(value => ({ value, label: t(`nativeProcesses.llmTextTiers.${value}`) })))
-const legacyModelId = computed(() => typeof props.config.llm_id === 'number' ? props.config.llm_id : null)
 const selection = computed(() => props.config.llm_profile as Record<string, unknown> | undefined)
 const modelField = computed(() => props.decision ? 'decision_llm_id' : selection.value?.model_field ?? 'text_standard_llm_id')
 function profileId(key: 'profile_id' | 'fallback_profile_id'): number | null {
@@ -90,6 +81,6 @@ async function load(): Promise<void> {
   }
 }
 
-watch(legacyModelId, id => { if (id === null) void load() }, { immediate: true })
+onMounted(load)
 onBeforeUnmount(() => { pending?.abort(); pending = null })
 </script>

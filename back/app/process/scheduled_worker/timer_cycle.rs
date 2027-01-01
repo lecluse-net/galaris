@@ -4,7 +4,7 @@ use crate::app::process::persistence::scheduled_worker as statements;
 use super::*;
 use super::super::bpmn_linear_compiler::timer_cycle::Schedule;
 use chrono::{DateTime, Utc};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 
 #[derive(serde::Deserialize, serde::Serialize, Default)]
 struct Cursor {
@@ -12,12 +12,6 @@ struct Cursor {
     counts: BTreeMap<String, i64>,
     #[serde(default)]
     inner_start: Option<Uuid>,
-    // Resume old snapshots that kept every unconsumed id. New firings
-    // derive their identity from the scope, input and ordinal.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    queues: BTreeMap<String, VecDeque<Uuid>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    next: Option<i64>,
 }
 
 fn occurrence(scope: Uuid, key: &str, ordinal: i64) -> Uuid {
@@ -25,28 +19,7 @@ fn occurrence(scope: Uuid, key: &str, ordinal: i64) -> Uuid {
 }
 
 impl Cursor {
-    fn restore(&mut self, schedule: &Schedule) -> Option<()> {
-        if let Some(total) = self.next.take() {
-            // Previous versions supported one join and no direct branches.
-            let inputs = schedule.joins.values().next()?;
-            let backlog = self.queues.values().try_fold(0i64, |sum, queue| {
-                sum.checked_add(i64::try_from(queue.len()).ok()?)
-            })?;
-            let consumed = total.checked_sub(backlog)?;
-            let width = i64::try_from(inputs.len()).ok()?;
-            (consumed >= 0 && consumed % width == 0).then_some(())?;
-            for key in inputs {
-                let left = self.queues.get(key).map_or(0, VecDeque::len);
-                self.counts.insert(
-                    key.clone(),
-                    (consumed / width).checked_add(i64::try_from(left).ok()?)?,
-                );
-            }
-        }
-        Some(())
-    }
-
-    fn group(&mut self, scope: Uuid, inputs: &[String], ordinal: i64) -> Option<Vec<Uuid>> {
+    fn group(&self, scope: Uuid, inputs: &[String], ordinal: i64) -> Option<Vec<Uuid>> {
         if inputs
             .iter()
             .any(|key| self.counts.get(key).copied().unwrap_or_default() < ordinal)
@@ -56,12 +29,7 @@ impl Cursor {
         Some(
             inputs
                 .iter()
-                .map(|key| {
-                    self.queues
-                        .get_mut(key)
-                        .and_then(VecDeque::pop_front)
-                        .unwrap_or_else(|| occurrence(scope, key, ordinal))
-                })
+                .map(|key| occurrence(scope, key, ordinal))
                 .collect(),
         )
     }
@@ -127,9 +95,6 @@ pub(super) async fn advance(
     let (anchor, now): (DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
         statements::ADVANCE_SELECT_NODE_RUNS_2)
         .bind(node.id).fetch_one(&mut *db).await?;
-    if cursor.restore(schedule).is_none() {
-        return Ok(Progress::Invalid);
-    }
     let Some(until) = schedule.deadline(anchor) else {
         return Ok(Progress::Invalid);
     };

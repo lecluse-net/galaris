@@ -451,7 +451,7 @@ pub(crate) async fn choice_access(tx:&mut Transaction<'_,Postgres>,agent:i32)->R
     Ok((service,connection))
 }
 
-pub(crate) const PROCESS_RESPOND:Tool=read("process_respond","Submit the human’s answer to a pending process activity using its exact reference and declared JSON values. For file outputs use only the exact URI of an upload from this human answer or an earlier incomplete answer to this activity. For historical activities use output={text: summary}. Use this tool alone. Never invent answers or choose between ambiguous requests. If completed is false, keep the activity open and ask for the missing information. Explicit button decisions require the human’s own selection.");
+pub(crate) const PROCESS_RESPOND:Tool=read("process_respond","Submit the human’s answer to a pending process activity using its exact reference and declared JSON values. For file outputs use only the exact URI of an upload from this human answer or an earlier incomplete answer to this activity. Use this tool alone. Never invent answers or choose between ambiguous requests. If completed is false, keep the activity open and ask for the missing information. Explicit button decisions require the human’s own selection.");
 pub(crate) const PROCESS_QUESTION:Tool=Tool{name:"process_activity_question",description:"Ask the requester one question during your current native Process activity. Select a nonempty subset of its declared inputs or outputs in variables. Use this tool alone. When waiting_for_human is true, stop until the answer arrives.",default:State::Enabled,conversation:false};
 mod review;
 pub(crate) use review::{ReviewOperation,ASK_REFERRER,referrer_account};

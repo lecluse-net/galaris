@@ -125,7 +125,7 @@ pub async fn read_observed(
         Op::RunList|Op::RunGet=>{
             let selected=if data["agent_id"].is_null(){None}else{Some(integer(&data["agent_id"])?)};
             let id=if op==Op::RunGet{Some(run_id(&data["run_id"])?)}else{None};
-            super::run_router::catalogue::query(tx,agent,personal,ids,selected,id,&data).await?
+            super::run_router::catalogue::query(tx,agent,personal,ids,selected,id,Some(&data)).await?
         },
         Op::Validate=>super::bpmn_linear_compiler::validation::validate(&data).ok_or(INVALID)?,
         Op::Metrics=>{
