@@ -13,23 +13,55 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 
 use super::{EDIT, normalize, replace_avatar_in, require_target};
-use crate::{
-    app::image::generation::{self, Dispatch, Error},
-    core::{
-        authorize,
-        http::{ApiError, AppState, localized},
-        user::Actor,
-    },
+use crate::core::{
+    authorize,
+    http::{ApiError, AppState, localized},
+    user::Actor,
 };
 
-pub(super) fn availability() -> Router<AppState> {
-    Router::new().route("/api/agents/avatar-generation", get(available))
+pub(crate) enum Error {
+    Unavailable,
+    Forbidden,
+    Capacity,
+    Budget,
+    Changed,
+    Storage,
+    ProviderRejected { model: String, status: u16 },
+    ProviderFailed,
 }
 
-pub(super) fn routes() -> Router<AppState> {
+pub(crate) enum Dispatch<R> {
+    Generated(Vec<u8>),
+    Retry(R),
+}
+
+/// An admitted attempt can be sent only after the caller commits.
+/// A retry requires a new admission under the original target's lock.
+#[async_trait::async_trait]
+pub(crate) trait PortraitAttempt: Sized + Send + 'static {
+    type Retry: Send;
+
+    async fn available(
+        tx: &mut Transaction<'_, Postgres>, state: &AppState, requester: i32,
+    ) -> Result<bool, Error>;
+
+    async fn prepare(
+        tx: &mut Transaction<'_, Postgres>, state: &AppState,
+        requester: i32, target: i32, prompt: String,
+    ) -> Result<Self, Error>;
+
+    async fn dispatch(self, state: &AppState) -> Result<Dispatch<Self::Retry>, Error>;
+
+    async fn readmit(
+        retry: Self::Retry, tx: &mut Transaction<'_, Postgres>, state: &AppState,
+    ) -> Result<Self, Error>;
+}
+
+pub(crate) fn routes<A: PortraitAttempt>() -> Router<AppState> {
     Router::new()
-        .route("/api/agents/{id}/avatar/generate", post(generate))
+        .route("/api/agents/{id}/avatar/generate", post(generate::<A>))
         .layer(DefaultBodyLimit::disable())
+        .route("/api/agents/avatar-generation", get(available::<A>))
 }
 
 #[derive(Deserialize)]
@@ -54,7 +86,7 @@ struct Snapshot {
     job_description: Option<String>,
 }
 
-async fn available(
+async fn available<A: PortraitAttempt>(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -62,14 +94,14 @@ async fn available(
     let mut tx = state.pool.begin().await?;
     lock_editor(&mut tx, &actor, &headers).await?;
     let available =
-        generation::portrait_available_in(&mut tx, state.encryption.as_deref(), actor.user.id)
+        A::available(&mut tx, &state, actor.user.id)
             .await
             .map_err(|error| map_error(error, &headers))?;
     tx.commit().await?;
     Ok(Json(json!({"available":available})))
 }
 
-async fn generate(
+async fn generate<A: PortraitAttempt>(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -98,9 +130,9 @@ async fn generate(
     let mut tx = state.pool.begin().await?;
     let snapshot = target_in(&mut tx, &actor, &headers, id).await?;
     let prompt = portrait_prompt(&snapshot, &instructions);
-    let prepared = generation::prepare_portrait_in(
+    let prepared = A::prepare(
         &mut tx,
-        state.encryption.as_deref(),
+        &state,
         actor.user.id,
         id,
         prompt,
@@ -110,7 +142,7 @@ async fn generate(
     tx.commit().await?;
 
     let dispatch = prepared
-        .dispatch(state.pool.clone(), state.shutdown.clone())
+        .dispatch(&state)
         .await
         .map_err(|error| map_error(error, &headers))?;
     let bytes = match dispatch {
@@ -120,13 +152,12 @@ async fn generate(
             if target_in(&mut tx, &actor, &headers, id).await? != snapshot {
                 return Err(conflict(&headers));
             }
-            let prepared = retry
-                .admit_in(&mut tx, state.encryption.as_deref())
+            let prepared = A::readmit(retry, &mut tx, &state)
                 .await
                 .map_err(|error| map_error(error, &headers))?;
             tx.commit().await?;
             match prepared
-                .dispatch(state.pool.clone(), state.shutdown.clone())
+                .dispatch(&state)
                 .await
                 .map_err(|error| map_error(error, &headers))?
             {

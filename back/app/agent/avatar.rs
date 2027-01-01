@@ -40,8 +40,6 @@ pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/agents/{id}/avatar", post(upload).delete(remove))
         .layer(DefaultBodyLimit::disable())
-        .merge(generation::availability())
-        .merge(generation::routes())
 }
 
 async fn upload(

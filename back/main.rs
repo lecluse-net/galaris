@@ -438,7 +438,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             .merge(app::agent::openai::routes())
             .merge(app::orchestration::work::native_text::openai::routes()
                 .layer(axum::Extension(app::process::execution_lookup())))
-            .merge(app::agent::avatar::routes())
+            .merge(agent_avatar_routes())
             .merge(app::agent::preparation::routes(
                 app::harnesses::driver_catalogue,
             ))
@@ -671,6 +671,65 @@ fn subscribe_agent_events() {
     app::connection::subscribe_to_accounts_and_agents();
     app::agent::lifecycle::subscribe_to_users();
     app::console::subscribe_to_agents();
+}
+
+fn agent_avatar_routes() -> axum::Router<AppState> {
+    use app::{agent::avatar, image::generation::Prepared};
+    avatar::routes().merge(avatar::generation::routes::<Prepared>())
+}
+
+mod portrait_adapter {
+    use super::app::{agent::avatar::generation::{Dispatch, Error, PortraitAttempt}, image::generation};
+    use super::AppState;
+    use sqlx::{Postgres, Transaction};
+
+    impl From<generation::Error> for Error {
+        fn from(error: generation::Error) -> Self {
+            match error {
+                generation::Error::Unavailable => Self::Unavailable,
+                generation::Error::Forbidden => Self::Forbidden,
+                generation::Error::Capacity => Self::Capacity,
+                generation::Error::Budget => Self::Budget,
+                generation::Error::Changed => Self::Changed,
+                generation::Error::Storage => Self::Storage,
+                generation::Error::ProviderRejected { model, status } => Self::ProviderRejected { model, status },
+                generation::Error::ProviderFailed => Self::ProviderFailed,
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl PortraitAttempt for generation::Prepared {
+        type Retry = generation::Retry;
+
+        async fn available(
+            tx: &mut Transaction<'_, Postgres>, state: &AppState, requester: i32,
+        ) -> Result<bool, Error> {
+            generation::portrait_available_in(tx, state.encryption.as_deref(), requester)
+                .await.map_err(Into::into)
+        }
+
+        async fn prepare(
+            tx: &mut Transaction<'_, Postgres>, state: &AppState,
+            requester: i32, target: i32, prompt: String,
+        ) -> Result<Self, Error> {
+            generation::prepare_portrait_in(tx, state.encryption.as_deref(), requester, target, prompt)
+                .await.map_err(Into::into)
+        }
+
+        async fn dispatch(self, state: &AppState) -> Result<Dispatch<Self::Retry>, Error> {
+            Ok(match self.dispatch(state.pool.clone(), state.shutdown.clone()).await? {
+                generation::Dispatch::Generated(bytes) => Dispatch::Generated(bytes),
+                generation::Dispatch::Retry(retry) => Dispatch::Retry(retry),
+            })
+        }
+
+        async fn readmit(
+            retry: Self::Retry, tx: &mut Transaction<'_, Postgres>, state: &AppState,
+        ) -> Result<Self, Error> {
+            retry.admit_in(tx, state.encryption.as_deref()).await.map_err(Into::into)
+        }
+    }
 }
 
 fn agent_write_routes() -> axum::Router<AppState> {
