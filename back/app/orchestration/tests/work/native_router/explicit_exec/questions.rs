@@ -39,8 +39,24 @@ async fn postgres_work_ask_question_resumes_with_the_authenticated_answer() {
 pub(super) async fn serve(Json(request): Json<Value>) -> impl IntoResponse {
     let last = request["messages"].as_array().unwrap().last().unwrap();
     let continued = last["role"] == "tool";
+    let messages = request["messages"].to_string();
     let delta = if continued {
-        assert!(last.to_string().contains("blue") || last.to_string().contains("chat://"));
+        let answer = last.to_string();
+        if messages.contains("Ask for the cover") {
+            assert!(
+                ["blue", "red", "ocean"]
+                    .iter()
+                    .any(|value| answer.contains(value))
+            );
+        } else if messages.contains("Ask for the background") {
+            assert!(answer.contains("red"));
+        } else if messages.contains("Ask for the city") {
+            assert!(answer.contains("Lisbon"));
+        } else if messages.contains("Ask for a document") {
+            assert!(answer.contains("chat://"));
+        } else {
+            assert!(answer.contains("blue"));
+        }
         json!({"role":"assistant","content":ANSWER_BODY})
     } else {
         assert!(
@@ -50,10 +66,11 @@ pub(super) async fn serve(Json(request): Json<Value>) -> impl IntoResponse {
                 .iter()
                 .any(|t| t["function"]["name"] == "ask_question")
         );
-        let args = if request["messages"]
-            .to_string()
-            .contains("Ask for a document")
-        {
+        let args = if messages.contains("Ask for the cover") {
+            json!({"question":"Which cover?","type":"choice","options":["blue","red"]})
+        } else if messages.contains("Ask for the city") {
+            json!({"question":"Which city?","type":"text"})
+        } else if messages.contains("Ask for a document") {
             json!({"question":"Please attach the document","type":"attachment"})
         } else {
             json!({"question":"Which color?","type":"choice","options":["blue","red"]})
@@ -73,14 +90,39 @@ pub(super) async fn serve(Json(request): Json<Value>) -> impl IntoResponse {
 }
 
 pub(super) async fn decide(Json(input): Json<Value>) -> Json<Value> {
+    let criteria = input["questions"]["reply"]["criteria"].as_object().unwrap();
+    let message = input["state"].as_str().unwrap();
     assert!(
-        input["questions"]["reply"]["criteria"]["0"]
-            .as_str()
-            .unwrap()
-            .contains("blue")
+        criteria
+            .values()
+            .any(|value| value.as_str().unwrap().contains("blue"))
     );
-    let selected = if input["state"].as_str().unwrap().contains("ocean") {
-        "0"
+    if message.contains("cover") {
+        for topic in ["Which color?", "Which cover?"] {
+            for color in ["blue", "red"] {
+                assert!(criteria.values().any(|value| {
+                    let criterion = value.as_str().unwrap();
+                    criterion.contains(topic) && criterion.contains(color)
+                }));
+            }
+        }
+    }
+    let selected = if message.contains("ocean") {
+        let topic = if message.contains("cover") {
+            "Which cover?"
+        } else {
+            "Which color?"
+        };
+        criteria
+            .iter()
+            .find(|(_, value)| {
+                value
+                    .as_str()
+                    .is_some_and(|s| s.contains(topic) && s.contains("blue"))
+            })
+            .expect("Expected the requested question and option in the decision")
+            .0
+            .as_str()
     } else {
         "none"
     };
@@ -97,6 +139,8 @@ pub(super) async fn journey<T>(
     editor: i32,
     token: &str,
     provider: i32,
+    scenario: Journey,
+    other_token: &str,
     restart: impl std::future::Future<Output = T>,
 ) -> T {
     use crate::app::messenger::questions::{Routing, classify};
@@ -124,7 +168,23 @@ pub(super) async fn journey<T>(
         ON CONFLICT(code) DO NOTHING").execute(pool).await.unwrap();
     sqlx::query("INSERT INTO connections(agent_id,service_id,active) SELECT $1,id,true FROM services WHERE code='chat'")
         .bind(agent).execute(pool).await.unwrap();
-    let work = process_wait::start(pool, client, base, agent, token, "Ask for a color").await;
+    if let Journey::ParallelQuestions(case) = scenario {
+        return Box::pin(parallel_questions::exercise(
+            case,
+            state,
+            actor,
+            client,
+            base,
+            agent,
+            token,
+            other_token,
+            restart,
+        ))
+        .await;
+    }
+    let historical = (!scenario.uses_claude()).then_some(pool);
+    let work =
+        process_wait::start_work(historical, client, base, agent, token, "Ask for a color").await;
     let (room,prompt):(String,String)=tokio::time::timeout(Duration::from_secs(30),async {
         loop {
             let (status,error):(String,Option<String>)=sqlx::query_as("SELECT status::text,last_error FROM work WHERE id=$1")
@@ -229,7 +289,8 @@ pub(super) async fn journey<T>(
         .bind(work).fetch_one(pool).await.unwrap();
     assert_eq!(count, 1);
     let document =
-        process_wait::start(pool, client, base, agent, token, "Ask for a document").await;
+        process_wait::start_work(historical, client, base, agent, token, "Ask for a document")
+            .await;
     let destination:String=tokio::time::timeout(Duration::from_secs(30),async {
         loop {
             if let Some(room)=sqlx::query_scalar("SELECT room_id FROM messenger_interactions

@@ -345,7 +345,7 @@ pub(super) fn option_id(options: &Value, text: &str) -> Option<String> {
 // The selected key can only designate a question (and optionally an option)
 // from the authenticated snapshot. The model never supplies the answer text.
 fn criteria(rows: &[Candidate]) -> (Value, Vec<(usize, Option<String>)>) {
-    let mut map = json!({"none":"Independent request, unclear, ambiguous, or no matching answer"});
+    let mut map = json!({"none":"Unclear or unrelated"});
     let mut keys = Vec::new();
     for (index, q) in rows.iter().enumerate() {
         let body = model_text(&q.body);
@@ -354,12 +354,12 @@ fn criteria(rows: &[Candidate]) -> (Value, Vec<(usize, Option<String>)>) {
             && !options.is_empty()
         {
             for option in options {
-                map[keys.len().to_string()] =
-                    json!(format!("Answer to {body:?}: {}", option["label"]));
+                let label = option["label"].as_str().unwrap_or_default();
+                map[keys.len().to_string()] = json!(format!("{label} — {body}"));
                 keys.push((index, option["id"].as_str().map(String::from)));
             }
         } else {
-            map[keys.len().to_string()] = json!(format!("Reply to {body:?}"));
+            map[keys.len().to_string()] = json!(body);
             keys.push((index, None));
         }
     }
@@ -471,11 +471,13 @@ pub(super) async fn decide(
 ) -> Result<Routing, sqlx::Error> {
     let (criteria, keys) = criteria(&rows);
     let questions:DecisionQuestions=serde_json::from_value(json!({"reply":{
-        "instructions":"Identify the question answered by the incoming message and, for a choice, its exact option. Choose none if uncertain.",
+        "instructions":"Select the answer or none",
         "criteria":criteria
     }})).map_err(|e|sqlx::Error::Protocol(e.to_string()))?;
-    let prompt =
-        json!({"incoming_message":model_text(text),"has_attachments":has_files}).to_string();
+    let mut prompt = model_text(text);
+    if has_files {
+        prompt = json!({"incoming_message":prompt,"has_attachments":true}).to_string();
+    }
     let result = DECIDE
         .emit((state, sender, agent, room, prompt, questions))
         .await;

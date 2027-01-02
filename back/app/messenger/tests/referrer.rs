@@ -41,6 +41,18 @@ async fn execution(
     assert_eq!(headers["x-api-key"], executor::KEY);
     assert_eq!(request["model"], executor::MODEL);
     let messages = request["messages"].to_string();
+    if messages.contains("Decision questions (JSON):") {
+        // The configured text fallback is a decision, not a new Goal turn.
+        if messages.contains("provider outage") {
+            use axum::response::IntoResponse;
+            return axum::http::StatusCode::BAD_REQUEST.into_response();
+        }
+        let selection = json!({"selections":{"reply":"none"}});
+        if let Some(name) = request["tools"][0]["name"].as_str() {
+            return fixture::propose(executor::MODEL, 1, name, selection);
+        }
+        return fixture::answer(executor::MODEL, 1, &selection.to_string());
+    }
     if let Some((_, rest)) = messages.split_once("Read observed attachment [") {
         let uri = rest.split_once(']').unwrap().0;
         let last = request["messages"].as_array().unwrap().last().unwrap();
@@ -126,18 +138,61 @@ async fn postgres_goal_referrer_waits_reminds_and_resumes_once()
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
-async fn postgres_ask_question_matches_unquoted_matrix_answer()->Result<(),Box<dyn std::error::Error>>{
+async fn postgres_ask_question_matches_unquoted_matrix_answer() -> Result<(), Box<dyn std::error::Error>> {
+    unquoted("matrix").await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
+async fn postgres_ask_question_matches_unquoted_telegram_answer() -> Result<(), Box<dyn std::error::Error>> {
+    unquoted("telegram").await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
+async fn postgres_ask_question_matches_unquoted_whatsapp_answer() -> Result<(), Box<dyn std::error::Error>> {
+    unquoted("whatsapp").await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
+async fn postgres_ask_question_matches_unquoted_one_bot_answer() -> Result<(), Box<dyn std::error::Error>> {
+    unquoted("one_bot").await
+}
+
+#[cfg(room_polling)]
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
+async fn postgres_ask_question_matches_unquoted_talk_answer() -> Result<(), Box<dyn std::error::Error>> {
+    unquoted(env!("ROOM_PROTOCOL")).await
+}
+
+async fn unquoted(platform: &'static str) -> Result<(), Box<dyn std::error::Error>> {
     crate::subscribe_response_events();
     crate::core::tls::install_default();
     let pool=PgPoolOptions::new().max_connections(12).connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
-    with_catalog_slot(&pool,"anthropic-api",exercise_referrer(pool.clone(),true,"matrix",true)).await
+    with_catalog_slot(&pool,"anthropic-api",exercise_referrer(pool.clone(),true,platform,true)).await
 }
 
-async fn decision(Json(request):Json<Value>)->Json<Value>{
+async fn decision(Json(request): Json<Value>) -> (axum::http::StatusCode, Json<Value>) {
+    use axum::http::StatusCode;
     assert!(request["questions"]["reply"]["criteria"]["0"].as_str().unwrap().contains("Which option?"));
-    let answer=if request["state"].as_str().unwrap().contains("Option Amber"){"0"}else{"none"};
-    Json(json!({"model":"fixture-decision","id":"fixture",
-        "answers":{"reply":{"choice":answer}},"usage":{"input_tokens":8,"output_tokens":2}}))
+    let state = request["state"].as_str().unwrap();
+    if state.contains("provider outage") {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"Unavailable"})));
+    }
+    if state.contains("broken response") {
+        return (StatusCode::OK, Json(json!({"answers":null})));
+    }
+    let answer = if state.contains("Option Amber") {
+        "0"
+    } else if state.contains("unknown choice") {
+        "999"
+    } else {
+        "none"
+    };
+    (StatusCode::OK, Json(json!({"model":"fixture-decision","id":"fixture",
+        "answers":{"reply":{"choice":answer}},"usage":{"input_tokens":8,"output_tokens":2}})))
 }
 
 async fn exercise_referrer(
@@ -220,7 +275,7 @@ async fn exercise_referrer(
         None
     };
     let adapter = if let Some(scope)=channel.filter(|s|s.protocol=="one_bot"){
-        Some(external::adapter(&pool,&key,scope,reviewer,&base).await?)
+        Some(external::adapter(&pool,&key,scope,reviewer,&base,implicit).await?)
     }else{None};
     if let Some(scope)=channel.filter(|s|matches!(s.protocol,"whatsapp"|"one_bot")){
         let shutdown=CancellationToken::new();
@@ -417,10 +472,21 @@ async fn exercise_referrer(
         }
     })
     .await?;
+    if implicit {
+        let answers: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+            "SELECT m.text,m.reply_to,EXISTS(SELECT FROM conversation_round_messages l
+               WHERE l.message_id=m.id AND l.role='input')
+             FROM messenger_interactions i JOIN messenger_messages m
+               ON i.resolution->'message_id'=to_jsonb(m.id) AND m.metadata->'native_goal_reply'=to_jsonb(i.id)
+             WHERE i.metadata->'await_work_id'=to_jsonb($1::uuid) AND i.status='RESOLVED'
+               AND m.status='admitted' AND NOT m.metadata ? 'question_matching'")
+            .bind(child).fetch_all(&pool).await?;
+        assert_eq!(answers, vec![("Option Amber".into(), None, false)], "{platform}");
+    }
     if let Some(scope) = channel.filter(|s| s.protocol == "telegram") {
         external::late_reply(&pool, scope).await?;
     }
-    if let Some(scope) = channel.filter(|s| Some(s.protocol) == crate::modules::ROOM_PROTOCOL) {
+    if let Some(scope) = channel.filter(|s| !implicit && Some(s.protocol) == crate::modules::ROOM_PROTOCOL) {
         external::reopen(&pool, &key, scope, &room).await?;
         let channel_state=AppState{pool:pool.clone(),encryption:Some(key.clone()),secure_cookies:false,shutdown:stop.clone()};
         // Wait for the first empty scan before enabling Talk. A wake must

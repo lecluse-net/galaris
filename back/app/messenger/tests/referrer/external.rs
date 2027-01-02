@@ -239,13 +239,31 @@ async fn record(
     scope: Scope,
     reply: bool,
 ) -> Result<Uuid, Error> {
+    record_input(tx, scope, reply, false).await
+}
+
+async fn record_input(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    scope: Scope,
+    reply: bool,
+    implicit: bool,
+) -> Result<Uuid, Error> {
     let mut event = observation(reply);
+    if implicit {
+        event.reply_to = None;
+    }
+    if Some(scope.protocol) == crate::modules::ROOM_PROTOCOL {
+        event.room_id = "review";
+        event.sender_id = peer(scope.protocol);
+        event.recipient_id = "helper";
+        event.remote_id = "15";
+    }
     if scope.protocol == "telegram" {
         event.room_id = "20";
         event.sender_id = peer(scope.protocol);
         event.recipient_id = "123456";
         event.remote_id = if reply { "20:4" } else { "20:1" };
-        event.reply_to = reply.then_some("20:3");
+        event.reply_to = (reply && !implicit).then_some("20:3");
         let receipt = external_ingress::record(
             tx,
             scope,
@@ -439,7 +457,10 @@ pub(super) async fn reply(
         }
     })
     .await?;
-    if Some(scope.protocol) == crate::modules::ROOM_PROTOCOL || scope.protocol == "one_bot" {
+    if implicit && scope.protocol == "matrix" {
+        unrelated_messages(pool, scope, room).await?;
+    }
+    if (!implicit && Some(scope.protocol) == crate::modules::ROOM_PROTOCOL) || scope.protocol == "one_bot" {
         sqlx::query("UPDATE work SET data=jsonb_set(data,'{awaiting_reply,next_action_at}',to_jsonb(clock_timestamp()-interval '1 minute')) WHERE id=$1")
             .bind(child).execute(pool).await?;
         question::advance(pool).await?;
@@ -465,12 +486,17 @@ pub(super) async fn reply(
             }
         })
         .await?;
-        let body=json!({"object":"whatsapp_business_account","entry":[{"changes":[{"field":"messages","value":{
+        let mut body=json!({"object":"whatsapp_business_account","entry":[{"changes":[{"field":"messages","value":{
             "metadata":{"phone_number_id":"800"},
             "statuses":[{"id":"wa.question.0","status":"read"},{"id":"wa.question.1","status":"delivered"}],
             "messages":[{"id":"wa.answer","from":"123","type":"text","text":{"body":"Option Amber"},"context":{"id":"wa.question.1"}}]
-        }}]}]}).to_string();
-        webhook(base, scope, body).await?;
+        }}]}]});
+        if implicit {
+            body["entry"][0]["changes"][0]["value"]["messages"][0].as_object_mut().unwrap().remove("context");
+            webhook(base, scope, body.to_string()).await?;
+            return Ok(());
+        }
+        webhook(base, scope, body.to_string()).await?;
         assert!(
             sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT FROM messenger_messages m
@@ -504,7 +530,7 @@ pub(super) async fn reply(
             sender_id: "21",
             recipient_id: "123456",
             remote_id: "21:4",
-            reply_to: Some("20:3"),
+            reply_to: (!implicit).then_some("20:3"),
             text: "Other review",
             ..observation(true)
         };
@@ -539,16 +565,42 @@ pub(super) async fn reply(
             .bind(room).execute(&mut *tx).await?;
         assert_eq!(queued.rows_affected(), 1);
     }
-    let message = if implicit {
-        let mut event=observation(true);
-        event.reply_to=None;
-        push::record(&mut tx,scope,event,None).await?
-    } else {record(&mut tx, scope, true).await?};
+    let message = record_input(&mut tx, scope, true, implicit).await?;
     for _ in 0..2 {
         assert_eq!(
             request_external(&mut tx, scope, message).await?,
             Admission::GoalReply
         );
+    }
+    if implicit && scope.protocol == "matrix" {
+        use crate::app::messenger::referrer::authorize_implicit;
+        use sqlx::Acquire;
+        let user: i32 = sqlx::query_scalar(
+            "SELECT requester_user_id FROM messenger_messages WHERE id=$1",
+        )
+        .bind(message)
+        .fetch_one(&mut *tx)
+        .await?;
+        let room_id = Uuid::parse_str(room)?;
+        let agent = scope.agent_id;
+        authorize_implicit(&mut tx, agent, user, room_id, message).await.unwrap();
+        for (person, target) in [(user + 1, room_id), (user, Uuid::new_v4())] {
+            assert!(authorize_implicit(&mut tx, agent, person, target, message).await.is_err());
+        }
+        // Even a matching external user, room and reference cannot bind to a
+        // prompt delivered by another protocol. Restore it for the real reply.
+        let mut crossed = tx.begin().await?;
+        let changed = sqlx::query(
+            "UPDATE messenger_messages p SET platform='telegram'
+             FROM messenger_interactions i WHERE i.prompt_message_id=p.id::text
+             AND i.room_id=$1 AND i.status='PENDING' AND p.platform='matrix'",
+        )
+        .bind(room)
+        .execute(&mut *crossed)
+        .await?;
+        assert_eq!(changed.rows_affected(), 1);
+        assert!(authorize_implicit(&mut crossed, agent, user, room_id, message).await.is_err());
+        crossed.rollback().await?;
     }
     assert!(
         !sqlx::query_scalar::<_, bool>(
@@ -562,12 +614,55 @@ pub(super) async fn reply(
     Ok(())
 }
 
+async fn unrelated_messages(pool: &PgPool, scope: Scope, room: &str) -> Result<(), Error> {
+    for (remote_id, text) in [
+        ("$unrelated", "What time is it?"),
+        ("$ambiguous", "Maybe, I am unsure."),
+        ("$outage", "Message during provider outage"),
+        ("$invalid", "Message with broken response"),
+        ("$unknown", "Message with unknown choice"),
+    ] {
+        let mut tx = pool.begin().await?;
+        let event = ObservedText { remote_id, text, reply_to: None, ..observation(true) };
+        let id = push::record(&mut tx, scope, event, None).await?;
+        for _ in 0..2 {
+            assert_eq!(request_external(&mut tx, scope, id).await?, Admission::GoalReply);
+        }
+        tx.commit().await?;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let routed: bool = sqlx::query_scalar(
+                    "SELECT metadata ? 'question_checked' AND NOT metadata ? 'question_matching'
+                     FROM messenger_messages WHERE id=$1")
+                    .bind(id).fetch_one(pool).await.unwrap();
+                if routed { break; }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }).await?;
+        let counts: (i64,i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM conversation_round_messages WHERE message_id=$1 AND role='input'),
+                    (SELECT count(*) FROM messenger_interactions WHERE room_id=$2 AND status='PENDING'
+                        AND NOT metadata ? 'matrix_answer')")
+            .bind(id).bind(room).fetch_one(pool).await?;
+        assert_eq!(counts, (1,1), "{remote_id}");
+        let saved: String = sqlx::query_scalar(
+            "SELECT text FROM messenger_messages WHERE id=$1 AND NOT metadata ? 'native_goal_reply'",
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(saved, text);
+    }
+    Ok(())
+}
+
 pub(super) async fn adapter(
     pool: &PgPool,
     key: &Arc<Encryption>,
     scope: Scope,
     reviewer: i32,
     base: &str,
+    implicit: bool,
 ) -> Result<tokio::task::JoinHandle<()>, Error> {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::{
@@ -710,11 +805,15 @@ pub(super) async fn adapter(
                     if prompts == 2 {
                         let answer = event(
                             "answer",
-                            json!([{"type":"reply","data":{"id":"question-2"}},{"type":"text","data":{"text":"Option Amber"}}]),
+                            if implicit {
+                                json!([{"type":"text","data":{"text":"Option Amber"}}])
+                            } else {
+                                json!([{"type":"reply","data":{"id":"question-2"}},{"type":"text","data":{"text":"Option Amber"}}])
+                            },
                         );
                         let mut wrong = answer.clone();
                         wrong["self_id"] = json!("other");
-                        wrong["message"][1]["data"]["text"] = json!("Wrong recipient");
+                        wrong["message"][if implicit { 0 } else { 1 }]["data"]["text"] = json!("Wrong recipient");
                         for item in [wrong, answer.clone(), answer] {
                             socket
                                 .send(Message::Text(item.to_string().into()))

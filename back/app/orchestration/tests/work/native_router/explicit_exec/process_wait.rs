@@ -67,6 +67,17 @@ pub(super) async fn start(
     token: &str,
     label: &str,
 ) -> Uuid {
+    start_work(Some(pool),client,base,agent,token,label).await
+}
+
+pub(super) async fn start_work(
+    historical: Option<&PgPool>,
+    client: &reqwest::Client,
+    base: &str,
+    agent: i32,
+    token: &str,
+    label: &str,
+) -> Uuid {
     let row = response(
         client
             .post(base)
@@ -80,7 +91,9 @@ pub(super) async fn start(
     )
     .await;
     let work: Uuid = serde_json::from_value(row["id"].clone()).unwrap();
-    native_text::historical::forced(pool, work).await;
+    if let Some(pool)=historical {
+        native_text::historical::forced(pool, work).await;
+    }
     response(
         client.post(format!("{base}/{work}/run")).bearer_auth(token),
         StatusCode::OK,

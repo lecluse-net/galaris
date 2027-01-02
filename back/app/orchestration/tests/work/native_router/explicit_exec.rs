@@ -27,6 +27,8 @@ mod mixed_media;
 mod process_wait;
 #[path = "explicit_exec/questions.rs"]
 mod questions;
+#[path = "explicit_exec/parallel_questions.rs"]
+mod parallel_questions;
 #[path = "explicit_exec/browser.rs"]
 mod browser;
 #[path = "explicit_exec/recovery.rs"]
@@ -44,6 +46,7 @@ enum Journey {
     ProcessWait,
     Question,
     ClaudeQuestion,
+    ParallelQuestions(parallel_questions::Case),
     Browser,
     Summary(Uuid),
     RigHistory,
@@ -207,7 +210,7 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_url = format!("http://{}/v1", listener.local_addr().unwrap());
     let slot = Arc::new(Mutex::new(String::new()));
-    let upstream_app = if matches!(journey, Journey::Question | Journey::ClaudeQuestion) {
+    let upstream_app = if matches!(journey, Journey::Question | Journey::ClaudeQuestion | Journey::ParallelQuestions(_)) {
         Router::new()
             .route("/v1/chat/completions", post(questions::serve))
             .route("/v1/messages", post(questions::claude))
@@ -367,7 +370,7 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
     let (mut stop, mut settle, mut work_worker, mut inference_worker) = start_workers();
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
-    if matches!(journey, Journey::Question | Journey::ClaudeQuestion) {
+    if matches!(journey, Journey::Question | Journey::ClaudeQuestion | Journey::ParallelQuestions(_)) {
         let restart = async {
             stop.cancel();
             work_worker.await.unwrap();
@@ -375,7 +378,7 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
             start_workers()
         };
         let (_, _, work, inference) = Box::pin(questions::journey(
-            &question_state, &operator, client, &base, agent, editor, &owner_token, standard_provider, restart,
+            &question_state, &operator, client, &base, agent, editor, &owner_token, standard_provider, journey, &other_token, restart,
         )).await;
         shutdown.cancel();
         work.await.unwrap();
@@ -385,7 +388,7 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
         return;
     }
     let tool_journey: Option<futures_util::future::LocalBoxFuture<'_, ()>> = match journey {
-        Journey::Question | Journey::ClaudeQuestion => unreachable!(),
+        Journey::Question | Journey::ClaudeQuestion | Journey::ParallelQuestions(_) => unreachable!(),
         Journey::ProcessWait => Some(Box::pin(process_wait::journey(
             &pool,
             client,
