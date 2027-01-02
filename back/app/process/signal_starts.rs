@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 pub(super) mod projection;
-#[cfg(all(test, galaris_server))]
+#[cfg(test)]
 #[path = "tests/signal_starts/mod.rs"]
 pub(super) mod tests;
 

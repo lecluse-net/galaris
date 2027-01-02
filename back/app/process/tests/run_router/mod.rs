@@ -1,21 +1,25 @@
-use std::{sync::Arc, time::Duration};
-
 use axum::http::{HeaderValue, header};
-use jsonwebtoken::{EncodingKey, Header, encode};
-use reqwest::Client;
 use serde_json::json;
-use sqlx::PgPool;
-use tokio_util::sync::CancellationToken;
-
-use crate::core::{crypto::Encryption, params};
+#[cfg(galaris_server)]
+use {
+    crate::app::process::scheduled_admission::PROFILE,
+    crate::core::{crypto::Encryption, params},
+    jsonwebtoken::{EncodingKey, Header, encode},
+    reqwest::Client,
+    sqlx::PgPool,
+    std::{sync::Arc, time::Duration},
+    tokio_util::sync::CancellationToken,
+};
 
 use super::*;
 
+#[cfg(galaris_server)]
 mod analysis;
 mod control;
+#[cfg(galaris_server)]
 mod lab;
+#[cfg(galaris_server)]
 mod realtime;
-use crate::app::process::scheduled_admission::PROFILE;
 
 #[test]
 fn summaries_use_the_requested_language() {
@@ -25,6 +29,7 @@ fn summaries_use_the_requested_language() {
     assert_eq!(summary("queued", &headers), "Le processus est en file d’attente.");
 }
 
+#[cfg(galaris_server)]
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_process_run_detail_applies_live_scope_and_never_exposes_execution_secrets() {
@@ -321,6 +326,7 @@ async fn postgres_process_run_detail_applies_live_scope_and_never_exposes_execut
     server.await.unwrap().unwrap();
 }
 
+#[cfg(galaris_server)]
 async fn linked_external_room(pool: &PgPool, run: Uuid, users: [i32; 3]) -> (Uuid, Uuid) {
     let room = Uuid::new_v4();
     let anchor = Uuid::new_v4();
@@ -371,12 +377,14 @@ async fn linked_external_room(pool: &PgPool, run: Uuid, users: [i32; 3]) -> (Uui
     (room, anchor)
 }
 
+#[cfg(galaris_server)]
 struct User {
     id: i32,
     email: String,
     role: i32,
 }
 
+#[cfg(galaris_server)]
 impl User {
     fn token(&self, key: &str) -> String {
         encode(
@@ -389,6 +397,7 @@ impl User {
     }
 }
 
+#[cfg(galaris_server)]
 pub(in crate::app::process) async fn operation_fixture(pool: &PgPool) -> (i32, i32, i32, i32) {
     let marker = Uuid::new_v4().simple().to_string();
     let owner = user(pool, format!("broker-{marker}"), Some("PROCESS_LAUNCH")).await;
@@ -414,6 +423,7 @@ pub(in crate::app::process) async fn operation_fixture(pool: &PgPool) -> (i32, i
     (owner.id, owner.role, agent, definition)
 }
 
+#[cfg(galaris_server)]
 async fn user(pool: &PgPool, name: String, privilege: Option<&str>) -> User {
     let email = format!("{name}@example.invalid");
     let (id, role): (i32, i32) = sqlx::query_as(
@@ -440,6 +450,7 @@ async fn user(pool: &PgPool, name: String, privilege: Option<&str>) -> User {
     User { id, email, role }
 }
 
+#[cfg(galaris_server)]
 pub(in crate::app::process) async fn seed_run(pool: &PgPool, agent: i32, work: Uuid, native: bool) -> (Uuid, Uuid) {
     let (share, run) = (Uuid::new_v4(), Uuid::new_v4());
     let code = format!("process-fixture-{run}");

@@ -5,14 +5,9 @@ use std::{
 };
 
 use super::{
-    catalogue::{page_info, page_list, read_page},
+    catalogue::{catalogue, page_info, page_list, read_page},
     corpus::{SourceError, load_root},
-    readiness::{check_corpus, command},
-};
-#[cfg(galaris_server)]
-use super::{
-    catalogue::catalogue,
-    readiness::refresh_and_check,
+    readiness::{check_corpus, command, refresh_and_check},
     search::{EmbeddingQuery, SearchError, SearchFilters, index_embeddings, index_status, search},
 };
 
@@ -347,7 +342,6 @@ async fn mounted_snapshots_refresh_without_restarting_and_packaged_views_stay_im
     assert!(after.page_at(current).unwrap().content().contains("mauve"));
 }
 
-#[cfg(galaris_server)]
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_documentation_search_rebuild_and_reopen_translated_source()
@@ -534,7 +528,6 @@ async fn postgres_documentation_search_rebuild_and_reopen_translated_source()
     Ok(())
 }
 
-#[cfg(galaris_server)]
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_documentation_search_deduplicates_translations_without_hiding_native_plans()
@@ -589,7 +582,6 @@ async fn postgres_documentation_search_deduplicates_translations_without_hiding_
     Ok(())
 }
 
-#[cfg(galaris_server)]
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_documentation_refresh_does_not_wait_for_in_flight_embeddings_or_restore_retired_rows()

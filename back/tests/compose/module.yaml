@@ -1,0 +1,16 @@
+services:
+    unit:
+        build:
+            target: module-tests
+            # Supply the same local CLI to the existing reference build.
+            additional_contexts:
+                release: ${MODULE_TEST_DIR:?Missing module binaries}
+        volumes:
+            - type: bind
+              source: ${MODULE_TEST_DIR:?Missing module binaries}/rust-tests
+              target: /build/rust-tests
+              read_only: true
+            - type: bind
+              source: ${MODULE_TEST_DIR:?Missing module binaries}/build/galaris-backend
+              target: /build/galaris-backend
+              read_only: true

@@ -1,24 +1,35 @@
+#[cfg(galaris_server)]
 use std::time::Duration;
 
+#[cfg(galaris_server)]
 use crate::app::process::{scheduled_admission::admit, scheduled_worker};
 
-use super::{realtime::seed_definition, *};
+use super::*;
+#[cfg(galaris_server)]
+use super::realtime::seed_definition;
 
+#[cfg(galaris_server)]
 #[path = "control/decision.rs"]
 mod decision;
+#[cfg(galaris_server)]
 #[path = "control/events.rs"]
 mod events;
 #[path = "control/wait.rs"]
 mod wait;
+#[cfg(galaris_server)]
 #[path = "control/activity.rs"]
 mod activity;
+#[cfg(galaris_server)]
 #[path = "control/launch.rs"]
 mod launch;
+#[cfg(galaris_server)]
 #[path = "control/retry.rs"]
 mod retry;
+#[cfg(galaris_server)]
 #[path = "control/human.rs"]
 mod human;
 
+#[cfg(galaris_server)]
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_process_pause_resume_replays_and_keeps_terminal_run_immutable() {
@@ -107,6 +118,7 @@ async fn postgres_process_pause_resume_replays_and_keeps_terminal_run_immutable(
     browser.close().await;
 }
 
+#[cfg(galaris_server)]
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_process_breakpoints_stop_exact_frozen_occurrences_with_live_control_policy() {
@@ -261,6 +273,7 @@ async fn postgres_process_breakpoints_stop_exact_frozen_occurrences_with_live_co
     browser.close().await;
 }
 
+#[cfg(galaris_server)]
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_process_step_consumes_one_occurrence_under_live_rights_and_worker_contention() {
@@ -391,6 +404,7 @@ async fn postgres_process_step_consumes_one_occurrence_under_live_rights_and_wor
     browser.close().await;
 }
 
+#[cfg(galaris_server)]
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_process_cancel_confirms_only_local_stops_under_live_control_rights() {
@@ -535,6 +549,7 @@ async fn postgres_process_cancel_confirms_only_local_stops_under_live_control_ri
     browser.close().await;
 }
 
+#[cfg(galaris_server)]
 async fn disposable_database() -> PgPool {
     crate::subscribe_process_events();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
@@ -550,6 +565,7 @@ async fn disposable_database() -> PgPool {
     pool
 }
 
+#[cfg(galaris_server)]
 struct ControlServer {
     http: Client,
     key: String,
@@ -558,6 +574,7 @@ struct ControlServer {
     server: tokio::task::JoinHandle<std::io::Result<()>>,
 }
 
+#[cfg(galaris_server)]
 impl ControlServer {
     async fn start(pool: &PgPool) -> Self {
         let master = std::env::var("ENCRYPTION_MASTER_KEY")

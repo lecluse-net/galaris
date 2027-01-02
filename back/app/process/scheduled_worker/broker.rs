@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-#[cfg(all(test, galaris_server))]
+#[cfg(test)]
 #[path = "../tests/scheduled_worker/broker/mod.rs"]
 mod tests;
 

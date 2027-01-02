@@ -31,4 +31,6 @@ tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+galaris-core-database = { path = "../../core/database" }
+galaris-core-settings = { path = "../../core/settings" }
 uuid.workspace = true

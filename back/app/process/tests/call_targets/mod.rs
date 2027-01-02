@@ -1,10 +1,14 @@
 use super::*;
+#[cfg(galaris_server)]
 use crate::{
     app::process::sharing_router::tests::{token, user},
     core::{crypto::Encryption, params},
 };
+#[cfg(galaris_server)]
 use sqlx::PgPool;
+#[cfg(galaris_server)]
 use tokio_util::sync::CancellationToken;
+#[cfg(galaris_server)]
 use uuid::Uuid;
 
 const CHILD: &str = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:g="https://galaris.ai/bpmn/v1">
@@ -87,6 +91,7 @@ fn typed_declarations_reject_ambiguous_defaults_and_validate_references() {
     assert!(!declarations(&[variable]));
 }
 
+#[cfg(galaris_server)]
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_process_call_targets_hides_private_titles_and_retains_archived_selection() {

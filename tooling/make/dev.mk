@@ -120,11 +120,11 @@ tests: tests-rust ## Run the Rust backend tests (ARGS accepts a test name or sui
 .PHONY: tests
 
 # Load the whole runner before the tests start so concurrent edits cannot move Bash's file position.
-tests-rust: ## Test the Rust backend with an independent, disposable PostgreSQL instance
-	@bash -c 'source "$$0"' bin/test-back.sh "$$ARGS"
+tests-rust: ## Test the Rust server with disposable PostgreSQL (optional MODULE and ARGS)
+	@if [ -n "$$MODULE" ]; then bash bin/test-rust-module.sh --server; else bash -c 'source "$$0"' bin/test-back.sh "$$ARGS"; fi
 .PHONY: tests-rust
 
-tests-rust-module: ## Run local Rust unit tests without the server (MODULE=core/editorial, optional ARGS filter)
+tests-rust-module: ## Run Rust module tests (MODULE=app/connection, optional ARGS filter), or workspace library units without MODULE
 	@bash bin/test-rust-module.sh
 .PHONY: tests-rust-module
 

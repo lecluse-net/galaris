@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::json;
 
+#[cfg(galaris_server)]
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
 async fn postgres_process_imports_leave_room_for_other_runs_and_stop_on_cancel()

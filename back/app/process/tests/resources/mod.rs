@@ -1,5 +1,7 @@
 use super::*;
+#[cfg(galaris_server)]
 use crate::core::{database, settings::Settings};
+#[cfg(galaris_server)]
 use uuid::Uuid;
 
 #[test]
@@ -25,6 +27,7 @@ fn process_directory_summary_omits_configuration_and_hidden_values() {
     assert!(!metadata.to_string().contains("private-marker"));
 }
 
+#[cfg(galaris_server)]
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_process_directory_definitions_recheck_grants_and_assignment()

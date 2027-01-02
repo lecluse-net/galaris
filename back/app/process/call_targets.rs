@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 use bpmn_linear_compiler::call_profile::declarations;
-#[cfg(all(test, galaris_server))]
+#[cfg(test)]
 #[path = "tests/call_targets/mod.rs"]
 mod tests;
 

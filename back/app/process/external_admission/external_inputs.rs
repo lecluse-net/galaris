@@ -133,6 +133,6 @@ impl Request {
     }
 }
 
-#[cfg(all(test, galaris_server))]
+#[cfg(test)]
 #[path = "../tests/external_admission/external_inputs/mod.rs"]
 mod tests;

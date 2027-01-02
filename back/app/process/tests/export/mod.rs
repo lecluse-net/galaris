@@ -1,14 +1,16 @@
-use std::{sync::Arc, time::Duration};
-
-use serde_json::Value;
-use sqlx::PgPool;
-use tokio_util::sync::CancellationToken;
-use uuid::Uuid;
-
 use super::*;
-use crate::app::process::sharing_router::tests::{token, user};
-use crate::core::{crypto::Encryption, params};
+#[cfg(galaris_server)]
+use {
+    crate::app::process::sharing_router::tests::{token, user},
+    crate::core::{crypto::Encryption, params},
+    serde_json::Value,
+    sqlx::PgPool,
+    std::{sync::Arc, time::Duration},
+    tokio_util::sync::CancellationToken,
+    uuid::Uuid,
+};
 
+#[cfg(galaris_server)]
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_process_run_export_checks_scope_and_masks_credentials() {

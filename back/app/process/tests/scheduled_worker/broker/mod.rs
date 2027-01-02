@@ -70,6 +70,7 @@ fn broker_accepts_distinct_handles_and_never_reissues_an_expired_invocation() {
     assert!(!can_submit(&job, 11));
 }
 
+#[cfg(galaris_server)]
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
 async fn postgres_process_runner_rechecks_call_identity_and_service_access()

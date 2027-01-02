@@ -234,6 +234,6 @@ fn launch_schema(metadata: &mut Value, graph: &Value) {
     }
 }
 
-#[cfg(all(test, galaris_server))]
+#[cfg(test)]
 #[path = "tests/resources/mod.rs"]
 mod tests;

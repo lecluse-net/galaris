@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(galaris_server)]
 #[tokio::test]
 async fn external_launch_retains_business_input_and_uses_stable_file_identity() {
     crate::subscribe_process_events();

@@ -57,6 +57,7 @@ fn message_flow_requires_exact_qualified_route_and_receiver() {
     assert!(!route.matches(&xml.replace("t:notice", "t:unknown"), None));
 }
 
+#[cfg(galaris_server)]
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_process_message_flows_recheck_owners_defer_ambiguity_and_deliver_once()

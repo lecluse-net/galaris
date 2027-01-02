@@ -193,6 +193,6 @@ async fn read(
     Ok(Json(metrics().snapshot()))
 }
 
-#[cfg(all(test, galaris_server))]
+#[cfg(test)]
 #[path = "tests/metrics/mod.rs"]
 mod tests;

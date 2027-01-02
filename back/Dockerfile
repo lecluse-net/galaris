@@ -109,10 +109,21 @@ COPY bpmn-schemas.sha256 ./
 RUN --network=none sha256sum --check --strict bpmn-schemas.sha256
 
 # Keep test utilities independent of application sources and the server binary.
-FROM rust-dependencies AS quick-unit
+FROM rust-dependencies AS quick-tools
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg poppler-utils jq libxml2-utils postgresql-client \
     && rm -rf /var/lib/apt/lists/*
+COPY --from=bpmn-schemas /opt/galaris-bpmn/ /opt/galaris-bpmn/
+
+# Module tests mount the selected libtest executable and the schema CLI.
+FROM quick-tools AS module-tests
+COPY --from=dbadmin-reference /build-dbadmin/reference.json /opt/galaris-dbadmin.json
+COPY --from=dbadmin-reference /build-dbadmin/reference.sha256 /opt/galaris-dbadmin.sha256
+COPY --from=skills_source . /opt/galaris/skills
+COPY --from=service_catalog_source . /opt/galaris/service-catalog
+COPY tests/rust-suites.sh ./
+
+FROM quick-tools AS quick-unit
 ARG RUST_TEST_COVERAGE=0
 RUN if [ "$RUST_TEST_COVERAGE" = 1 ]; then rustup component add llvm-tools-preview; fi
 COPY --from=builder /build/ ./
@@ -134,7 +145,6 @@ COPY --from=dbadmin-reference /build-dbadmin/reference.json /opt/galaris-dbadmin
 COPY --from=dbadmin-reference /build-dbadmin/reference.sha256 /opt/galaris-dbadmin.sha256
 COPY --from=skills_source . /opt/galaris/skills
 COPY --from=service_catalog_source . /opt/galaris/service-catalog
-COPY --from=bpmn-schemas /opt/galaris-bpmn/ /opt/galaris-bpmn/
 COPY tests/rust-suites.sh tests/coverage.sh tests/coverage-lines.awk ./
 COPY tests/check-rust-suites.sh ./
 RUN --network=none bash ./check-rust-suites.sh

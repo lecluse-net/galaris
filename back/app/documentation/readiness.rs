@@ -235,6 +235,6 @@ pub async fn command(
     }
 }
 
-#[cfg(all(test, galaris_server))]
+#[cfg(test)]
 #[path = "tests/readiness/mod.rs"]
 mod tests;

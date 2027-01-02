@@ -66,13 +66,31 @@ téléchargement. Dans les builds sur archive, le cache conserve la date du
 dernier changement de contenu de chaque crate, même si les fichiers restaurés
 ont des dates plus anciennes.
 
-- `make tests-rust-module` lance les tests unitaires des huit bibliothèques.
-- `make tests-rust-module MODULE=core/editorial` cible une seule bibliothèque.
-  `ARGS=project_cards` restreint la sélection aux noms contenant ce texte.
-  Les noms sont relatifs à la bibliothèque.
+### Exécution par module du 1er janvier 2027
+
+- `make tests-rust-module` lance les tests unitaires des bibliothèques du workspace.
+- `make tests-rust-module MODULE=core/editorial ARGS=project_cards` cible les tests
+  dont le nom contient `project_cards` dans cette bibliothèque.
+- `make tests-rust-module MODULE=app/documentation` lance les tests du module, y compris
+  ses scénarios PostgreSQL. `ARGS=postgres_documentation` sélectionne ces scénarios.
+- `make tests-rust MODULE=app/connection ARGS=postgres_messenger_account` teste
+  le compte de messagerie avec le catalogue des services fourni par le serveur.
+- `make tests-rust MODULE=app/connection ARGS=postgres_services_and_connections_http`
+  cible les scénarios du module dans le serveur assemblé. Tant que le module
+  n’a pas son propre manifeste, `tests-rust-module` annonce et utilise ce parcours.
 
 La commande locale réutilise les artefacts Cargo du volume Docker
 `galaris-rust-module-tests`. Le serveur lie les bibliothèques. La suite
 agrégée et la couverture compilent leurs sources dans le module historique
 pour conserver les filtres, les hooks de test et les cartes de lignes.
-Les tests nécessitant PostgreSQL restent dans cette suite.
+
+Chaque bibliothèque produit un seul binaire de tests avec `cargo test --lib`.
+Les tests restent sous `tests/` et conservent leurs chemins Rust. Dans les suites
+mixtes, réserver `galaris_server` aux scénarios et aux fixtures nécessitant la
+composition du serveur. Un test local doit rester accessible avec `cfg(test)`.
+
+La commande ciblée lit l’inventaire de libtest. Si la sélection comprend des
+tests ignorés nommés `postgres_*`, elle réutilise le même binaire avec une base
+jetable par scénario. Le CLI du serveur prépare le schéma. Ce parcours ne compile
+pas le binaire de tests global. Les scénarios qui nécessitent un environnement
+spécifique, par exemple SSH, conservent leurs commandes dédiées.

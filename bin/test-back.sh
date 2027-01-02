@@ -9,13 +9,22 @@ scope="${1:-}"
 export RUST_TEST_COVERAGE=0
 coverage_filter=""
 coverage_dir=""
-if [[ "$scope" == --coverage ]]; then
+filter=""
+module_filter=""
+if [[ "$scope" == --module-server ]]; then
+    scope=--filter
+    filter=$2
+    module_filter=${3:-}
+    shift 2
+elif [[ "$scope" == --module-postgres ]]; then
+    filter=${2:-}
+    shift
+elif [[ "$scope" == --coverage ]]; then
     export RUST_TEST_COVERAGE=1
     scope=--quick
     coverage_filter="${2:-}"
     shift
 fi
-filter=""
 usage() {
     printf 'Usage: %s [TEST_FILTER|--live-image|--quick|--coverage [--main|TEST_FILTER]|--events|--events-consumers|--agentic|--agent-browser|--process-python|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade]\n' "$0" >&2
     exit 2
@@ -28,6 +37,7 @@ else
     (($# <= 1)) || usage
 fi
 case "$scope" in
+    --module-postgres|--filter) [[ -n "$filter" || "$scope" == --module-postgres ]] || usage ;;
     ""|--live-image|--quick|--events|--events-consumers|--agentic|--agent-browser|--process-python|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade) ;;
     *)
         [[ "$scope" =~ ^[[:alnum:]_:]+$ ]] || usage
@@ -41,6 +51,7 @@ export GALARIS_RUST_TEST_NETWORK="${project}-network"
 network_created=false
 browser_network_created=false
 compose=(docker compose --env-file /dev/null -p "$project" -f back/tests/compose/base.yaml)
+if [[ "$scope" == --module-postgres ]]; then compose+=(-f back/tests/compose/module.yaml); fi
 if [[ "$scope" == "--checkout" ]]; then compose+=(--profile checkout); fi
 if [[ "$scope" == "--console-admin" ]]; then compose+=(-f back/tests/compose/console.yaml); fi
 if [[ "$scope" == "--process-python" ]]; then compose+=(-f back/tests/compose/process.yaml); fi
@@ -102,6 +113,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 network_options=()
+if [[ "$scope" == --module-postgres ]]; then network_options+=(--internal); fi
 if [[ "$scope" == "--process-python" || "$scope" == "--filter" || "$scope" == "--quick" || "$scope" == --events* || "$scope" == "--agent-browser" || "$scope" == --auth* || "$scope" == "--checkout" || "$scope" == "--console-admin" || "$scope" == "--upgrade" ]]; then network_options+=(--internal); fi
 source bin/test-network.sh
 create_test_network "$GALARIS_RUST_TEST_NETWORK" "${network_options[@]}"
@@ -183,7 +195,11 @@ agent_database_tests() {
         options+=(-v "$coverage_dir:/reports" -e RUST_TEST_COVERAGE=1)
     fi
     if [[ -z "$scope" || "$scope" == --work || "$scope" == --agentic || "$coverage_filter" == --main ||
-          ( "$scope" == --filter && ( "$browser_test" == *"$filter"* || "$claude_browser_test" == *"$filter"* || "$html_test" == *"$filter"* ) ) ]]; then
+          ( "$scope" == --filter && (
+              ( "$browser_test" == *"$filter"* && "$browser_test" == *"$module_filter"* ) ||
+              ( "$claude_browser_test" == *"$filter"* && "$claude_browser_test" == *"$module_filter"* ) ||
+              ( "$html_test" == *"$filter"* && "$html_test" == *"$module_filter"* )
+          ) ) ]]; then
         start_browser_executor
         options+=(--use-aliases)
     fi
@@ -193,6 +209,10 @@ agent_database_tests() {
         -e 'GALARIS_INFERENCE_TEST_DATABASE_URL=postgres://rust_test:synthetic%40rust%3Atest%2Fonly@postgres:5432/rust_test' \
         unit bash -eo pipefail -c '
             source /build/rust-suites.sh
+            if [ "$1" = --module-postgres ]; then
+                module_postgres_tests "$4"
+                exit 0
+            fi
             if [ "$1" = "--quick" ]; then
                 if [ "${RUST_TEST_COVERAGE:-0}" = 1 ]; then
                     export LLVM_PROFILE_FILE="$TMPDIR/rust-%m.profraw"
@@ -243,7 +263,7 @@ agent_database_tests() {
                     printf "%s\n" "0.2.0" > /opt/galaris-version
                     export PLUGIN_TRUSTED_PUBLISHERS="$2" PLUGIN_EXECUTABLE_PUBLISHERS="$3"
                 fi
-                filtered_tests "$4"
+                filtered_tests "$4" "$5"
                 exit 0
             fi
             if [ "$1" = "--project" ]; then
@@ -320,7 +340,7 @@ agent_database_tests() {
                 dbadmin_tests required_test
             fi
             if [ "$4" = --main ]; then bash /build/coverage.sh main; fi
-        ' _ "$scope" '{"synthetic":"ee45ecb9aca01a0abd83ef56dd985c8c874e6e7f4aebcedf20bd8d88c2a0add7"}' '["synthetic"]' "$filter"
+        ' _ "$scope" '{"synthetic":"ee45ecb9aca01a0abd83ef56dd985c8c874e6e7f4aebcedf20bd8d88c2a0add7"}' '["synthetic"]' "$filter" "$module_filter"
 }
 
 checkout_database_test() {
@@ -537,7 +557,7 @@ if [[ "$scope" == --quick ]]; then
     exit 0
 fi
 
-if [[ "$scope" == "--filter" || "$scope" == "--events-consumers" || "$scope" == "--events" || "$scope" == "--agentic" || "$scope" == "--work" || "$scope" == "--project" || "$scope" == "--memory" || "$scope" == "--calendar" ]]; then
+if [[ "$scope" == --module-postgres || "$scope" == "--filter" || "$scope" == "--events-consumers" || "$scope" == "--events" || "$scope" == "--agentic" || "$scope" == "--work" || "$scope" == "--project" || "$scope" == "--memory" || "$scope" == "--calendar" ]]; then
     start_unit_database
     if [[ "$scope" == --filter ]]; then prepare_dbadmin_databases "$filter"; fi
     if [[ "$scope" == --events-consumers ]]; then

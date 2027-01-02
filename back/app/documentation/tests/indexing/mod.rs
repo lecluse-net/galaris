@@ -8,7 +8,6 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use tokio::{net::TcpListener, sync::Notify};
 
-use crate::app::inference::configured_embeddings;
 use super::super::{
     Corpus,
     corpus::load_root,
@@ -188,10 +187,8 @@ async fn exercise_worker(pool: PgPool) -> TestResult {
     let snapshot = corpus()?;
     let mut db = pool.acquire().await?;
     synchronize(&snapshot, &mut db).await?;
-    let key = configured_embeddings::current(&mut db)
-        .await?
-        .unwrap()
-        .key();
+    crate::bind_domain_adapters();
+    let key = EMBEDDING_MODEL.emit(&mut *db).await??.unwrap().key;
     drop(db);
 
     let snapshots = Snapshots::fixture(sources.0.clone(), false);
@@ -218,11 +215,11 @@ async fn exercise_worker(pool: PgPool) -> TestResult {
         assert_eq!(provider.requests.lock().unwrap().len(), 1);
         time::timeout(Duration::from_secs(2), async {
             let mut db = pool.acquire().await?;
-            let active = configured_embeddings::current(&mut db).await?.unwrap();
+            let active = EMBEDDING_MODEL.emit(&mut *db).await??.unwrap();
             let query = "partager";
-            let vector = active
-                .embed(None, vec![query.into()])
-                .await?;
+            let vector = (active.embed)(None, vec![query.into()])
+                .await
+                .map_err(|_| "documentation query embedding failed")?;
             let response = search(
                 &snapshot,
                 query,

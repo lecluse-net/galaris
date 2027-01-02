@@ -1,9 +1,11 @@
 use super::*;
+#[cfg(galaris_server)]
 use crate::{
     app::process::{scheduled_worker, sharing_router::tests::user},
     core::{database, settings::Settings},
 };
 
+#[cfg(galaris_server)]
 pub(in crate::app::process) async fn fixture(pool: &PgPool, xml: &str) -> (i32, i32, i32) {
     let code = format!("signal-{}", Uuid::new_v4().simple());
     let owner = user(pool, &code, true).await;
@@ -82,6 +84,7 @@ fn selects_the_addressed_entry_and_preserves_a_payload() {
     assert_eq!(graph["nodes"].as_array().unwrap().len(), 3);
 }
 
+#[cfg(galaris_server)]
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL after DbAdmin and BPMN schemas"]
 async fn postgres_process_signal_starts_rechecks_owner_entry_and_delivers_once()

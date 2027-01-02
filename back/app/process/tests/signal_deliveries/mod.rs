@@ -1,7 +1,10 @@
 use super::*;
+#[cfg(galaris_server)]
 use crate::app::process::{run_router::tests::seed_run, sharing_router::tests::user};
+#[cfg(galaris_server)]
 use sqlx::Acquire;
 
+#[cfg(galaris_server)]
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_process_signal_delivery_preserves_scope_deadline_order_and_one_receipt()
@@ -187,6 +190,7 @@ fn signal_chain_keeps_each_declaration_and_long_timer() {
     assert!(profile::execution(&source.replace("p:Cancel", "p:Absent")).is_none());
 }
 
+#[cfg(galaris_server)]
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_process_noninterrupting_signals_preserve_the_original_deadline() -> Result<()> {

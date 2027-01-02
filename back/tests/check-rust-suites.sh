@@ -161,6 +161,42 @@ checkout=$(test_batch claude_checkout_with_ssh --ignored --test-threads=1)
 test "$(grep -c 'DROP DATABASE rust_test$' <<< "$checkout")" = 2
 grep -q '2 executed, 0 failed' <<< "$checkout"
 
+# A module binary can have shorter names and ignored tests requiring
+# dedicated infrastructure. Only the PostgreSQL scenarios use the clones.
+rust_tests() {
+    case "$*" in
+        "--ignored --list -- fixture")
+            printf '%s: test\n' fixture::postgres_first fixture::postgres_second fixture::live
+            echo '3 tests, 0 benchmarks'
+            ;;
+        "--ignored --exact fixture::postgres_first"|"--ignored --exact fixture::postgres_second")
+            echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
+            ;;
+        *) return 1 ;;
+    esac
+}
+module=$(module_postgres_tests fixture)
+test "$(grep -c 'DROP DATABASE rust_test$' <<< "$module")" = 2
+grep -q '2 executed, 0 failed' <<< "$module"
+
+rust_tests() {
+    case "$*" in
+        "--list app::example::")
+            printf '%s: test\n' app::example::nested::needle app::example::nested::need
+            echo '2 tests, 0 benchmarks'
+            ;;
+        "--list app::example::nested::needle --include-ignored --test-threads=1")
+            printf 'app::example::nested::needle: test\n1 test, 0 benchmarks\n'
+            ;;
+        "app::example::nested::needle --include-ignored --test-threads=1")
+            echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out"
+            ;;
+        *) return 1 ;;
+    esac
+}
+filtered_tests app::example:: needle >/dev/null
+if filtered_tests app::example:: absent 2>/dev/null; then exit 1; fi
+
 # LLVM can count a closure and its containing function separately in LF.
 # Use each executable server line once and discard test-only source lines.
 coverage_map() {

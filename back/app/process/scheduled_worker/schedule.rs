@@ -406,6 +406,6 @@ pub async fn serve_with_key(
     }
 }
 
-#[cfg(all(test, galaris_server))]
+#[cfg(test)]
 #[path = "../tests/scheduled_worker/schedule/mod.rs"]
 mod tests;

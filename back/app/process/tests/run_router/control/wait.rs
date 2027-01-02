@@ -42,6 +42,7 @@ fn named_wait_requires_a_declared_message_and_string_correlation() {
     }
 }
 
+#[cfg(galaris_server)]
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_process_named_wait_consumes_one_delivery_and_stops_on_cancel() {
@@ -199,6 +200,7 @@ async fn postgres_process_named_wait_consumes_one_delivery_and_stops_on_cancel()
     browser.close().await;
 }
 
+#[cfg(galaris_server)]
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_process_timer_keeps_one_deadline_across_pause_and_worker_recovery() {

@@ -85,6 +85,20 @@ postgres_cases() {
     isolated_postgres_cases run_postgres_case "$@"
 }
 
+# The library harness omits the server's layer prefix. Use its own libtest
+# names, keeping opt-in SSH, live and dedicated database suites separate.
+module_postgres_tests() {
+    local listing name label
+    local -a cases=()
+    listing=$(rust_tests --ignored --list -- "$1") || return "$?"
+    while read -r name label; do
+        if [[ "$label" == test && "${name%:}" =~ (^|::)postgres_[[:alnum:]_]+$ ]]; then
+            cases+=("${name%:}")
+        fi
+    done <<< "$listing"
+    postgres_cases "${cases[@]}"
+}
+
 # Isolate integration cases as separate processes and fresh copies of the
 # DbAdmin schema. A failed case must not alter another test's starting state.
 isolated_postgres_cases() (
@@ -227,9 +241,29 @@ media_store_test() (
 )
 
 filtered_tests() {
-    local filter=$1 selected isolated name count prepared=0
+    local filter=$1 within=${2:-} selected isolated name count prepared=0
     local options=(--include-ignored --test-threads=1)
+    local filters=("$filter")
     selected=$(rust_tests --list "$filter") || return "$?"
+    # libtest combines positive filters with OR. Intersect the module and
+    # the requested substring before dispatching special fixtures.
+    if [[ -n "$within" ]]; then
+        local inventory=$selected label
+        selected=""
+        filters=()
+        while read -r name label; do
+            [[ "$label" == test ]] || continue
+            name=${name%:}
+            if [[ "$name" == "$filter"* && "$name" == *"$within"* ]]; then
+                selected+="$name: test"$'\n'
+                filters+=("$name")
+            fi
+        done <<< "$inventory"
+        if (( ${#filters[@]} == 0 )); then
+            printf 'No Rust test executed for %s matching %s\n' "$filter" "$within" >&2
+            return 1
+        fi
+    fi
     if [[ "$selected" == *"$live_image_test"* ]]; then
         echo "Use bin/test-back.sh --live-image for the live provider scenario." >&2
         options+=(--skip "$live_image_test")
@@ -260,19 +294,20 @@ filtered_tests() {
         echo "The first signup observer needs make tests-rust-auth." >&2
         options+=(--skip "$account_test")
     fi
-    if [[ "$selected" == *"$benchmark_test"* && "$filter" != *benchmark* && "$filter" != *compare_run_journals* ]]; then
+    if [[ "$selected" == *"$benchmark_test"* && "$filter$within" != *benchmark* && "$filter$within" != *compare_run_journals* ]]; then
         echo "Use make tests ARGS=compare_run_journals for the opt-in benchmark." >&2
         options+=(--skip "$benchmark_test")
     fi
-    if [[ "$media_test" == *"$filter"* ]]; then
+    if [[ "$media_test" == *"$filter"* && "$media_test" == *"$within"* ]]; then
         media_store_test || return "$?"
         prepared=1
         options+=(--skip "$media_test")
     fi
     isolated=$(dbadmin_tests echo "$filter") || return "$?"
     if [[ -n "$isolated" ]]; then
-        dbadmin_tests required_test "$filter" || return "$?"
         for name in $isolated; do
+            [[ "$name" == *"$within"* ]] || continue
+            dbadmin_tests required_test "$name" || return "$?"
             options+=(--skip "$name")
             prepared=$((prepared + 1))
         done
@@ -281,7 +316,7 @@ filtered_tests() {
         count=$(printf '%s\n' "$selected" | awk '/: test$/ { count++ } END { print count+0 }')
         if (( count == prepared )); then return 0; fi
     fi
-    test_batch "$filter" "${options[@]}"
+    test_batch "${filters[@]}" "${options[@]}"
 }
 
 # The host uses this same list to create only the selected disposable databases.

@@ -16,6 +16,7 @@ fn duration_window_drops_old_samples_before_aggregation() {
     );
 }
 
+#[cfg(galaris_server)]
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_process_metrics_require_global_scope_and_separate_replayed_callbacks()

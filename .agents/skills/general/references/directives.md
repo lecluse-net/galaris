@@ -94,7 +94,7 @@ Le [découpage initial](../../../../_bmad-output/decisions/0355-backend-module-b
 | Réf. | Dates | Statut | Consigne |
 |---|---|---|---|
 | R034 | 04/12 | Adaptée | Le serveur est en Rust. Préserver les contrats du front ou adapter ensemble les consommateurs concernés lors d’une évolution approuvée. |
-| R207 | 01/01/2027 | Active | Organiser les tests Rust par module. Éviter la compilation optimisée du binaire de tests pour réduire le délai avant l’exécution des scénarios ciblés. |
+| R207 | 01/01/2027 | Active | Organiser les tests Rust par module. Éviter la compilation optimisée du binaire de tests pour réduire le délai avant l’exécution des scénarios ciblés. Chaque crate doit pouvoir exécuter ses tests unitaires et PostgreSQL dans son propre binaire. Conserver les scénarios transversaux dans le serveur et permettre une sélection par module pendant la migration (0358). |
 | R173 | 31/12/2026 | Active | Côté serveur et interface, `core` se construit, démarre et fonctionne sans `app` ni `bridge`. Garder la composition applicative hors de `core`. |
 | R174 | 31/12/2026 | Active | Éliminer les cycles directs et indirects entre modules, toutes couches confondues, côté serveur et interface. Les dépendances partagées restent possibles. |
 | R161 | 30/12/2026 · 31/12/2026 | Adaptée | Dans `back/{core,app,bridge,plugins}/`, viser un module et une crate bibliothèque Rust par sous-répertoire direct, modules internes compris. Appliquer à App le modèle de Core. Résoudre les cycles, tests compris, pour sortir du regroupement provisoire dans le serveur. |

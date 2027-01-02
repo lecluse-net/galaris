@@ -274,6 +274,6 @@ pub(super) fn summary(status: &str, headers: &HeaderMap) -> &'static str {
     localized(headers, messages)
 }
 
-#[cfg(all(test, galaris_server))]
+#[cfg(test)]
 #[path = "tests/run_router/mod.rs"]
 pub(super) mod tests;

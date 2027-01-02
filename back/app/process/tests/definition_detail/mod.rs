@@ -1,7 +1,10 @@
+#[cfg(galaris_server)]
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+#[cfg(galaris_server)]
 use uuid::Uuid;
 
+#[cfg(galaris_server)]
 pub(in crate::app::process) async fn verify(
     pool: &sqlx::PgPool,
     client: &reqwest::Client,

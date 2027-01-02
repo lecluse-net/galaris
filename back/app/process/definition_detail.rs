@@ -131,7 +131,7 @@ impl Saved {
     }
 }
 
-#[cfg(all(test, galaris_server))]
+#[cfg(test)]
 #[path = "tests/definition_detail/mod.rs"]
 mod tests;
 #[cfg(all(test, galaris_server))]
