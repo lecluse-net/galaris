@@ -27,7 +27,7 @@
     </div>
     <small v-if="!choice.is_authorization">#{{ choice.reference }}</small>
     <p v-if="status !== 'PENDING'" class="interaction-status" role="status">
-      {{ t(`chatInteraction.${status.toLowerCase()}`) }}
+      {{ choice.connection_unavailable ? t('chatInteraction.connectionUnavailable') : t(`chatInteraction.${status.toLowerCase()}`) }}
     </p>
     <p v-else-if="choice.free_text && canAnswer" class="interaction-status">
       {{ t('chatInteraction.freeText') }}

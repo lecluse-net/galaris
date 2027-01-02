@@ -2046,6 +2046,9 @@ fn bind_administration() {
         probes::CONSOLE.subscribe(|(state, id, values)| {
             Box::pin(app::console::test_saved_connection(state, id, values))
         }).expect("unique console diagnostic");
+        app::connection::DENY_PENDING
+            .subscribe(|(db, id)| Box::pin(app::services::authorization_read::reconciliation::deny_pending(db, id)))
+            .expect("unique connection denial responder");
         app::connection::calendar_oauth::AUTHORIZATION_CHANGED
             .subscribe(|(db, id)| Box::pin(app::calendar::authorization_changed(db, id)))
             .expect("unique calendar authorization responder");

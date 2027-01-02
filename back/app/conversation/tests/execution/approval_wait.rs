@@ -286,6 +286,23 @@ async fn postgres_agent_claude_deep_approval_parks_and_resolves_exactly_once() {
     );
     expired.rollback().await.unwrap();
 
+    let mut disconnected = db.begin().await.unwrap();
+    sqlx::query("UPDATE connections SET active=false WHERE id=$1")
+        .bind(scope.connection_id).execute(&mut *disconnected).await.unwrap();
+    crate::bind_administration();
+    crate::app::connection::DENY_PENDING.emit((&mut *disconnected, scope.connection_id))
+        .await.unwrap().unwrap();
+    let refusal = candidates(&mut disconnected, None).await.unwrap().into_iter()
+        .find(|entry| entry.request_id == request_id).unwrap();
+    assert!(reserve_ready(&mut disconnected, &store, &encryption, &refusal)
+        .await.unwrap().is_none());
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT d.state='failed' AND a.status='denied' AND a.encrypted_receipt IS NULL
+         FROM deep_submissions d CROSS JOIN service_action_authorizations a
+         WHERE d.id=$1 AND a.id=$2",
+    ).bind(deep.submission_id).bind(request_id).fetch_one(&mut *disconnected).await.unwrap());
+    disconnected.rollback().await.unwrap();
+
     let mut invalidated = db.begin().await.unwrap();
     sqlx::query("UPDATE connection_function_state SET state='disabled',enabled=false WHERE connection_id=$1 AND function_name='team_list'")
         .bind(scope.connection_id)

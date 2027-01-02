@@ -161,6 +161,7 @@ pub async fn apply(
             return (catalogue().details)(tx, agent, &config.code, id).await;
         }
         Change::Delete => {
+            super::availability::deny_pending(tx, account()?).await.map_err(storage)?;
             sqlx::query("DELETE FROM public.connections WHERE id=$1")
                 .bind(account()?)
                 .execute(&mut **tx)

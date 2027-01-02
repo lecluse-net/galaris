@@ -11,6 +11,7 @@ pub(super) const PROJECTION: &str = "jsonb_build_object(
     'id',i.id,'reference',i.reference,'title',i.title,'body',i.body,
     'kind',i.kind,'options',i.options,'free_text',i.free_text,
     'status',i.status,'expires_at',i.expires_at,'selected_option',i.resolution->'option_id',
+    'connection_unavailable',i.kind='tool_action_authorization' AND i.resolution->'connection_unavailable'='true'::jsonb,
     'body_html',i.metadata->'_body_html',
     'process_diagram',i.metadata->'_authorization_process_diagram')";
 
@@ -71,6 +72,7 @@ struct StoredPrompt {
     status: String,
     expires_at: Option<DateTime<Utc>>,
     selected_option: Option<Value>,
+    connection_unavailable: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -92,6 +94,8 @@ pub(crate) struct Prompt {
     status: String,
     expires_at: Option<DateTime<Utc>>,
     selected_option_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connection_unavailable: Option<bool>,
     can_answer: bool,
     is_authorization: bool,
 }
@@ -121,6 +125,7 @@ pub(super) fn project(value: &str, rights: Option<Rights>) -> Option<Prompt> {
         options: prompt.options,
         free_text: prompt.free_text,
         can_answer: allowed && status == "PENDING",
+        connection_unavailable: prompt.connection_unavailable.filter(|v| *v),
         status,
         expires_at: prompt.expires_at,
         selected_option_id: prompt

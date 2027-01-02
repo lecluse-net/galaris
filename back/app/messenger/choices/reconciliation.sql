@@ -2,7 +2,9 @@
 -- lost a race, recover the original private prompt by its idempotency key.
 WITH decisions AS (
     SELECT i.id, a.source, coalesce(u.language,i.metadata->>'language','fr') AS language,
-        CASE WHEN a.decision_source='human' AND a.decided_at IS NOT NULL THEN
+        a.status='denied' AND a.decision_source='connection_off' AS disconnected,
+        CASE WHEN a.status='denied' AND a.decision_source='connection_off' THEN 'deny'
+        WHEN a.decision_source='human' AND a.decided_at IS NOT NULL THEN
             (CASE WHEN a.status='denied' THEN 'deny' ELSE 'allow' END) ||
             (CASE WHEN a.runtime_permission_id IS NOT NULL
                     OR (a.mode IN ('enabled','disabled') AND a.policy_source='connection')
@@ -19,7 +21,12 @@ WITH decisions AS (
     WHERE ($1::uuid IS NULL OR a.id=$1) AND a.status<>'pending'
       AND i.kind='tool_action_authorization' AND i.status IN ('PENDING','PROCESSING')
 ), prompts AS (
-    SELECT i.id,d.choice,coalesce(
+    SELECT i.id,d.choice,d.disconnected,coalesce(
+        CASE WHEN d.disconnected THEN CASE d.language
+            WHEN 'en' THEN 'Denied because the connection is unavailable.'
+            WHEN 'zh' THEN '连接不可用，已拒绝请求。'
+            ELSE 'Demande refusée car la connexion est indisponible.'
+        END END,
         (SELECT item->>'label' FROM jsonb_array_elements(
             CASE WHEN jsonb_typeof(i.options)='array' THEN i.options ELSE '[]'::jsonb END
         ) item WHERE item->>'id'=d.choice LIMIT 1),
@@ -41,7 +48,7 @@ WITH decisions AS (
     ) AS label
     FROM decisions d JOIN public.messenger_interactions i ON i.id=d.id
 ), selected AS (
-    SELECT i.id,p.choice,p.label
+    SELECT i.id,p.choice,p.label,p.disconnected
     FROM public.messenger_interactions i JOIN prompts p ON i.id=p.id
     WHERE (p.choice IS NOT NULL AND p.label IS NOT NULL AND i.status IN ('PENDING','PROCESSING'))
        OR (p.choice IS NULL AND i.status='PENDING' AND (i.expires_at IS NULL OR i.expires_at>statement_timestamp()))
@@ -55,6 +62,6 @@ UPDATE public.messenger_interactions i SET
     resolution=CASE WHEN s.choice IS NULL THEN i.resolution ELSE
         jsonb_build_object('interaction_id',i.id,'kind',i.kind,'option_id',s.choice,
             'metadata',i.metadata-'_body_html'-'_authorization_process_diagram'-'_reminder_delays'-'_reminder_due',
-            'text',s.label)
+            'text',s.label) || CASE WHEN s.disconnected THEN '{"connection_unavailable":true}'::jsonb ELSE '{}'::jsonb END
         END
 FROM selected s WHERE i.id=s.id RETURNING i.room_id,nullif(i.prompt_message_id,'')

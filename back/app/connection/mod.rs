@@ -6,7 +6,7 @@ pub use account_params::{lock_management_account, lock_param};
 mod administration;
 mod authorization;
 mod availability;
-pub use availability::AVAILABILITY_CHANGED;
+pub use availability::{AVAILABILITY_CHANGED, DENY_PENDING};
 pub mod diagnostics;
 pub mod refresh;
 pub mod resources;

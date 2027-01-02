@@ -16,6 +16,7 @@ struct ArchivedAction {
     policy_version: i32,
     configuration_fingerprint: String,
     status: String,
+    decision_source: Option<String>,
     expired: bool,
     before_dispatch: bool,
     cancelled: bool,
@@ -48,6 +49,7 @@ pub(crate) async fn inactive_status(
     let status = match row.status.as_str() {
         "expired" => InactiveStatus::Expired,
         "invalidated" => InactiveStatus::Invalidated,
+        "denied" if row.decision_source.as_deref() == Some("connection_off") => InactiveStatus::Invalidated,
         "pending" | "approved" if row.expired => InactiveStatus::Expired,
         _ => return Ok(None),
     };
@@ -180,7 +182,7 @@ async fn verify_action(
         LockAction::Exclusive => "FOR UPDATE",
     };
     let row = sqlx::query_as::<_, ArchivedAction>(sqlx::AssertSqlSafe(format!(
-        "SELECT approver_user_id, policy_version, configuration_fingerprint, status,
+        "SELECT approver_user_id, policy_version, configuration_fingerprint, status, decision_source,
                 COALESCE(expires_at <= clock_timestamp(),false) AS expired,
                 (claimed_at IS NULL AND dispatch_claimed_at IS NULL AND encrypted_receipt IS NULL) AS before_dispatch,
                 (cancelled_at IS NOT NULL AND finished_at IS NOT DISTINCT FROM cancelled_at AND encrypted_arguments IS NULL

@@ -16,6 +16,7 @@ export interface MessengerInteraction {
   status: 'PENDING' | 'PROCESSING' | 'RESOLVED' | 'EXPIRED'
   expires_at: string | null
   selected_option_id: string | null
+  connection_unavailable?: boolean
   can_answer: boolean
   is_authorization?: boolean
 }

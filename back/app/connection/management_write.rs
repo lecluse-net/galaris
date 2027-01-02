@@ -199,6 +199,7 @@ impl Owner {
             .execute(&mut *db)
             .await?;
         }
+        super::availability::deny_pending(db, id).await?;
         sqlx::query("DELETE FROM public.connections WHERE id=$1 AND (agent_id=$2 OR user_id=$3)")
             .bind(id)
             .bind(agent)

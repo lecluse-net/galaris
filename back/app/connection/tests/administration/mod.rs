@@ -1719,3 +1719,66 @@ async fn postgres_service_signal_only_committed_availability_changes() {
     f.close().await;
     assert_eq!(changes, [(id, false), (id, true)]);
 }
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL"]
+async fn postgres_service_signal_denies_only_pending_requests_for_the_lost_connection() {
+    let f = fixture(crate::app::connection::routes()).await;
+    let mut tx = f.pool.begin().await.unwrap();
+    let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+    for (index, id) in ids.iter().enumerate() {
+        let account = if index == 3 { 1 } else { 3 };
+        sqlx::query(
+            "INSERT INTO public.service_action_authorizations
+             (id,operation_key,agent_id,approver_user_id,service_id,connection_id,
+              source,capability_kind,capability_name,runtime,context_key,fingerprint,
+              configuration_fingerprint,policy_source,mode,status,policy_version,
+              preview,encrypted_arguments,notification_due_at)
+             VALUES ($1,$2,$3,$4,$5,$6,'mcp','tool','test','internal','test','test',
+                     'test','connection','ask',$7,1,'test','synthetic',now())",
+        )
+        .bind(id).bind(id.to_string()).bind(f.agents[account])
+        .bind(if account == 1 { f.other } else { f.owner })
+        .bind(f.service_id).bind(f.accounts[account])
+        .bind(if index == 2 { "approved" } else { "pending" })
+        .execute(&mut *tx).await.unwrap();
+    }
+    let prompt = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO messenger_interactions(id,reference,kind,agent_id,user_id,title,metadata,options)
+         VALUES($1,$2,'tool_action_authorization',$3,$4,'Synthetic permission',$5,
+                '[{\"id\":\"deny\",\"label\":\"Deny\"}]')",
+    ).bind(prompt).bind(&prompt.simple().to_string()[..12]).bind(f.agents[3])
+        .bind(format!("user:{}", f.owner))
+        .bind(json!({"authorization_request_id":ids[0],"idempotency_key":format!("authorization:{}", ids[0])}))
+        .execute(&mut *tx).await.unwrap();
+    let id = f.accounts[3];
+    let mut attempt = sqlx::Acquire::begin(&mut tx).await.unwrap();
+    management_write::update_personal(&mut attempt, id, true, Some(false), false).await.unwrap();
+    attempt.rollback().await.unwrap();
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM service_action_authorizations WHERE id=ANY($1) AND status='pending'",
+    ).bind(&ids[..]).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(pending, 3);
+    management_write::update_personal(&mut tx, id, true, Some(false), false).await.unwrap();
+    management_write::update_personal(&mut tx, id, false, Some(true), false).await.unwrap();
+    let rows: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT status, coalesce(decision_source='connection_off' AND decided_at IS NOT NULL
+            AND finished_at IS NOT NULL AND wake_due_at IS NOT NULL
+            AND notification_due_at IS NULL AND encrypted_arguments IS NULL,false)
+         FROM service_action_authorizations WHERE id=ANY($1) ORDER BY array_position($1,id)",
+    ).bind(&ids[..]).fetch_all(&mut *tx).await.unwrap();
+    assert_eq!(rows, [("denied".into(), true), ("denied".into(), true),
+                      ("approved".into(), false), ("pending".into(), false)]);
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT status='RESOLVED' AND resolution->>'option_id'='deny'
+                AND resolution->'connection_unavailable'='true'::jsonb
+         FROM messenger_interactions WHERE id=$1",
+    ).bind(prompt).fetch_one(&mut *tx).await.unwrap());
+    management_write::Owner::Agent(f.agents[1]).remove(&mut tx, f.accounts[1]).await.unwrap();
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT status='denied' AND connection_id IS NULL FROM service_action_authorizations WHERE id=$1",
+    ).bind(ids[3]).fetch_one(&mut *tx).await.unwrap());
+    tx.rollback().await.unwrap();
+    f.close().await;
+}
