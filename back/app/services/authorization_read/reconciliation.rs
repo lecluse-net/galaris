@@ -1,6 +1,6 @@
 //! Close elapsed grants before projecting decisions into Chat. Work and
 //! conversation supervisors own resumption and acknowledgement of wake_due_at.
-use crate::app::messenger::choices;
+use crate::app::services::providers::messenger::choices;
 use sqlx::{Connection, PgConnection, PgPool};
 
 pub(crate) async fn deny_pending(db: &mut PgConnection, connection: i32) -> Result<(), sqlx::Error> {

@@ -79,7 +79,7 @@ async fn postgres_external_chat_uses_chat_wire_for_api_keys_without_loosening_co
     let codex: i32 = sqlx::query_scalar(
         "INSERT INTO public.llm_providers(name,catalog_code,provider_type,base_url,user_id,subscription_acknowledged,oauth_credentials)
          VALUES($1,'openai-chatgpt','openai_chatgpt',$2,$3,true,'synthetic-not-an-oauth-session') RETURNING id",
-    ).bind(format!("wire-codex-{suffix}")).bind(crate::bridge::openai::CHATGPT_PROFILE.base_url).bind(subscription_owner)
+    ).bind(format!("wire-codex-{suffix}")).bind(crate::modules::SUBSCRIPTION.base_url).bind(subscription_owner)
         .fetch_one(&pool).await.unwrap();
     let codex_code = format!("wire-codex-{suffix}");
     sqlx::query(
@@ -150,7 +150,7 @@ async fn postgres_external_chat_uses_chat_wire_for_api_keys_without_loosening_co
     assert!(!response.headers().contains_key("x-galaris-inference-id"));
     assert_eq!(unexpected.load(Ordering::Relaxed), 0);
     assert_eq!(provider.sent.lock().unwrap().len(), fixtures.len());
-    let png = crate::app::messenger::native_resources::image_fixture::PNG;
+    let png = super::PNG;
     let url = format!("data:image/png;base64,{png}");
     let vision = async |url: &str| {
         client

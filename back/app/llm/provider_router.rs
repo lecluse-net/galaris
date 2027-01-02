@@ -17,7 +17,6 @@ use super::{
     provider_catalog, provider_resources, provider_signed, provider_specialized,
 };
 use crate::{
-    bridge,
     core::{
         authorize,
         http::{ApiError, AppState},
@@ -457,7 +456,7 @@ async fn confirm_read(
                 current.oauth_credentials.as_deref(),
                 selected.oauth_credentials.as_deref(),
             )
-            && crate::bridge::openai::codex::same_account(provider_admin::encryption(state)?, a, b)
+            && (super::codex_accounts::device().same_account)(provider_admin::encryption(state)?, a, b)
         {
             current.oauth_credentials = selected.oauth_credentials.clone();
             current.updated_at = selected.updated_at;
@@ -965,11 +964,11 @@ async fn start_device(
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<i32>,
-    payload: Option<Json<bridge::openai::codex::catalog::DeviceStart>>,
+    payload: Option<Json<super::codex_accounts::DeviceStart>>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     actor.require_web_session(&headers)?;
     let owner = payload.and_then(|body| body.0.on_behalf_of);
-    let reply = bridge::openai::codex::catalog::start(&state, id, &actor, &headers, owner).await;
+    let reply = (super::codex_accounts::device().start)(&state, id, &actor, &headers, owner).await;
     device_reply(&state, &actor, &headers, id, owner, reply).await
 }
 
@@ -978,11 +977,11 @@ async fn poll_device(
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<i32>,
-    Json(payload): Json<bridge::openai::codex::catalog::DevicePoll>,
+    Json(payload): Json<super::codex_accounts::DevicePoll>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     actor.require_web_session(&headers)?;
     let owner = payload.on_behalf_of;
-    let reply = bridge::openai::codex::catalog::poll(&state, id, &actor, &headers, payload).await;
+    let reply = (super::codex_accounts::device().poll)(&state, id, &actor, &headers, payload).await;
     device_reply(&state, &actor, &headers, id, owner, reply).await
 }
 

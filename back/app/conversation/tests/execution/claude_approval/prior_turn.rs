@@ -1,5 +1,4 @@
 use super::*;
-use crate::app::chat::message_router;
 
 const PRIOR_CALL: &str = "toolu_synthetic_previous_directory_read";
 const PRIOR_PROMPT: &str = "Cherche une équipe synthétique.";
@@ -106,7 +105,7 @@ async fn qualify(
     let web = format!("http://{}", listener.local_addr().unwrap());
     let cancellation = CancellationToken::new();
     let app = embedded_anthropic::routes()
-        .merge(message_router::routes())
+        .merge(crate::chat_fixture::messages())
         .merge(authorization_read_router::routes())
         .merge(crate::core::authorize::identity_routes())
         .with_state(AppState {

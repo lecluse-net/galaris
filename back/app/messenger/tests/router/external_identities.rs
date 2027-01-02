@@ -1,5 +1,4 @@
 use super::*;
-use crate::app::chat::{history_router, room_list_router};
 
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL"]
@@ -82,8 +81,7 @@ async fn postgres_chat_external_identity_scope_and_history()
     tx.rollback().await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}/api/chat/rooms", listener.local_addr()?);
-    let router = room_list_router::routes()
-        .merge(history_router::routes())
+    let router = crate::chat_fixture::rooms()
         .with_state(AppState {
             pool: pool.clone(),
             encryption: None,

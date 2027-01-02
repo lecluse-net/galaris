@@ -25,7 +25,7 @@ use super::{
 };
 use crate::{
     app::{connection::calendar_oauth, calendar::connection as calendar_service},
-    bridge::calendar::{
+    app::calendar::provider::{
         Provider,
         caldav::{self, Changes},
         transport::{self, Authorization, Request},
@@ -826,7 +826,7 @@ async fn synchronize(
             })
     };
     let provider =
-        Provider::new(&source.source_kind, auth, &super::provider_codec::CODEC).map_err(|_| SyncError::Configuration)?;
+        Provider::new(&source.source_kind, auth).map_err(|_| SyncError::Configuration)?;
     let ical_feed = source.source_kind == "ical";
     if !ical_feed {
         progress.stage(pool, job, "discover").await?;

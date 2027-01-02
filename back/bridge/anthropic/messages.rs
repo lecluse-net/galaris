@@ -1,4 +1,4 @@
-use crate::app::inference::contracts::InferenceError;
+use galaris_app_inference::error::WireError;
 use axum::http::HeaderMap;
 use reqwest::{RequestBuilder, header::HeaderValue};
 use rig_core::{
@@ -9,7 +9,7 @@ use rig_core::{
 };
 use url::Url;
 
-pub(crate) fn connect(
+pub fn connect(
     base_url: &str,
     api_key: String,
     model: String,
@@ -23,39 +23,39 @@ pub(crate) fn connect(
 }
 
 #[derive(PartialEq)]
-pub(crate) struct Messages {
+pub struct Messages {
     messages: Url,
     credential: HeaderValue,
 }
 
 impl Messages {
-    pub(crate) fn new(base: &str, key: &str) -> Result<Self, InferenceError> {
+    pub fn new(base: &str, key: &str) -> Result<Self, WireError> {
         let mut messages = Url::parse(base.trim_end_matches('/'))
-            .map_err(|_| InferenceError::Unavailable("Invalid Anthropic endpoint"))?;
+            .map_err(|_| WireError::Unavailable("Invalid Anthropic endpoint"))?;
         messages
             .path_segments_mut()
-            .map_err(|_| InferenceError::Unavailable("Invalid Anthropic endpoint"))?
+            .map_err(|_| WireError::Unavailable("Invalid Anthropic endpoint"))?
             .pop_if_empty()
             .push("messages");
         let mut credential = HeaderValue::from_str(key)
-            .map_err(|_| InferenceError::Unavailable("Invalid Anthropic credential"))?;
+            .map_err(|_| WireError::Unavailable("Invalid Anthropic credential"))?;
         credential.set_sensitive(true);
         Ok(Self {
             messages,
             credential,
         })
     }
-    pub(crate) fn request(
+    pub fn request(
         &self,
         client: reqwest::Client,
         count_tokens: bool,
-    ) -> Result<RequestBuilder, InferenceError> {
+    ) -> Result<RequestBuilder, WireError> {
         let transport = self;
         let mut endpoint = transport.messages.clone();
         if count_tokens {
             endpoint
                 .path_segments_mut()
-                .map_err(|_| InferenceError::Unavailable("Invalid Anthropic endpoint"))?
+                .map_err(|_| WireError::Unavailable("Invalid Anthropic endpoint"))?
                 .push("count_tokens");
         }
         Ok(client
@@ -65,15 +65,15 @@ impl Messages {
     }
 }
 
-pub(crate) fn with_sdk_betas(
+pub fn with_sdk_betas(
     request: reqwest::RequestBuilder,
     headers: &HeaderMap,
-) -> Result<reqwest::RequestBuilder, InferenceError> {
+) -> Result<reqwest::RequestBuilder, WireError> {
     let mut betas = Vec::new();
     for header in headers.get_all("anthropic-beta") {
         let value = header
             .to_str()
-            .map_err(|_| InferenceError::InvalidRequest("Invalid Claude beta header."))?;
+            .map_err(|_| WireError::InvalidRequest("Invalid Claude beta header."))?;
         for beta in value.split(',').map(str::trim) {
             // These flags describe the pinned Claude CLI's text and thinking
             // protocol. Account, billing, delegation and tool flags are not sent.
@@ -98,9 +98,9 @@ pub(crate) fn with_sdk_betas(
     })
 }
 
-pub(crate) fn normalize_messages(
+pub fn normalize_messages(
     body: &mut serde_json::Map<String, serde_json::Value>,
-) -> Result<(), InferenceError> {
+) -> Result<(), WireError> {
     use serde_json::Value;
     // Opus 5.5 puts CLI host information and its wire identity in a
     // per-turn system message. Preserve the authoritative system prompt
@@ -109,7 +109,7 @@ pub(crate) fn normalize_messages(
         let messages = body
             .get_mut("messages")
             .and_then(Value::as_array_mut)
-            .ok_or(InferenceError::Forbidden)?;
+            .ok_or(WireError::Forbidden)?;
         messages.retain(|message| {
             if message["role"] != "system" {
                 return true;
@@ -126,7 +126,7 @@ pub(crate) fn normalize_messages(
             })
         });
         if messages.is_empty() {
-            return Err(InferenceError::Forbidden);
+            return Err(WireError::Forbidden);
         }
     }
 

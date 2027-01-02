@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, QueryBuilder};
 use uuid::Uuid;
 
-mod memory;
-mod origins;
+use galaris_app_work::memory;
+use galaris_app_work::origins;
 pub(crate) use memory::{
     file_memory_allowed, file_memory_scope, memory_scope,
 };

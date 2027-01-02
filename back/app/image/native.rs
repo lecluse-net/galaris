@@ -37,15 +37,7 @@ pub(super) fn adapters() -> &'static Adapters {
     ADAPTERS.get().expect("Image provider bindings")
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Error {
-    InvalidInput,
-    Unsupported,
-    Unavailable,
-    Uncertain,
-    InvalidOutput,
-    Rejected(u16),
-}
+pub(crate) use galaris_app_image::request::{Body, Error, Input, Reference};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Format {
@@ -138,78 +130,6 @@ impl Source {
     }
 }
 
-/// The provider consumes a reference as bytes. It can accept formats that
-/// the local decoder used for publishing generated files does not support.
-pub(crate) struct Reference {
-    bytes: Vec<u8>,
-    media: String,
-}
-
-impl Reference {
-    pub(crate) fn new(bytes: Vec<u8>, media: &str, name: &str) -> Result<Self, Error> {
-        if bytes.is_empty() {
-            return Err(Error::InvalidInput);
-        }
-        let detected = image::guess_format(&bytes)
-            .ok()
-            .map(|kind| kind.to_mime_type());
-        let declared = media
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        let inferred = mime_guess::from_path(name).first_raw();
-        let media = [detected, Some(declared.as_str()), inferred]
-            .into_iter()
-            .flatten()
-            .find(|mime| {
-                mime.strip_prefix("image/").is_some_and(|part| {
-                    !part.is_empty()
-                        && part
-                            .bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&c))
-                })
-            })
-            .ok_or(Error::InvalidInput)?;
-        Ok(Self {
-            bytes,
-            media: media.into(),
-        })
-    }
-
-    pub(crate) fn media_type(&self) -> &str {
-        &self.media
-    }
-
-    pub(crate) fn extension(&self) -> &str {
-        match self.media.as_str() {
-            "image/jpeg" => "jpg",
-            media => mime_guess::get_mime_extensions_str(media)
-                .and_then(|list| list.first().copied())
-                .unwrap_or("img"),
-        }
-    }
-
-    pub(crate) fn into_bytes(self) -> Vec<u8> {
-        self.bytes
-    }
-
-    pub(crate) fn base64(&self) -> String {
-        STANDARD.encode(&self.bytes)
-    }
-    pub(crate) fn data_url(&self) -> String {
-        format!("data:{};base64,{}", self.media_type(), self.base64())
-    }
-}
-
-pub(crate) struct Input {
-    pub model: String,
-    pub prompt: String,
-    pub preferred: Option<Pixels>,
-    pub sources: Vec<Reference>,
-}
-
 pub(crate) struct Output {
     pub image: Source,
     pub usage: Value,
@@ -275,11 +195,6 @@ impl Driver {
     }
 }
 
-pub(crate) enum Body {
-    Json(Url, Value),
-    Multipart(Url, reqwest::multipart::Form),
-}
-
 pub(crate) struct Attempt {
     driver: Driver,
     body: Body,
@@ -294,20 +209,6 @@ pub(crate) enum Outcome {
     /// The provider explicitly refused the resolution before submission.
     /// This is a new physical call, and only the accounting owner can send it.
     RetryWithoutResolution(Attempt),
-}
-
-pub(crate) fn path(mut base: Url, segments: &[&str]) -> Result<Url, Error> {
-    if segments
-        .iter()
-        .any(|segment| matches!(*segment, "" | "." | ".."))
-    {
-        return Err(Error::InvalidInput);
-    }
-    base.path_segments_mut()
-        .map_err(|_| Error::InvalidInput)?
-        .pop_if_empty()
-        .extend(segments.iter().copied());
-    Ok(base)
 }
 
 async fn read_response(mut response: reqwest::Response) -> Result<Vec<u8>, Error> {

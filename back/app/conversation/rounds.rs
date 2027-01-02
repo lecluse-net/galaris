@@ -16,7 +16,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    app::{inference::contracts::InferenceError, orchestration::work},
+    app::{inference::contracts::InferenceError, conversation::execution_port::work},
     core::{
         authorize,
         http::{ApiError, AppState, localized},

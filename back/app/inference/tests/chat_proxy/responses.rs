@@ -235,7 +235,7 @@ async fn postgres_external_responses_returns_native_json_and_settles_visible_tex
             .contains("never-forward-provider-response")
     );
     assert_eq!(sent.lock().unwrap().len(), 3);
-    let png = crate::app::messenger::native_resources::image_fixture::PNG;
+    let png = super::PNG;
     sqlx::query("UPDATE public.llms SET input_image=true WHERE id=$1")
         .bind(model_id)
         .execute(&pool)

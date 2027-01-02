@@ -42,7 +42,7 @@ fn talk_signaling_rejects_downgrade_and_tracks_the_authorized_participant() {
 #[cfg(galaris_server)]
 #[tokio::test]
 async fn talk_hpb_negotiates_two_real_media_legs_and_honors_hangup() {
-    use crate::modules::test_media as transport;
+    use crate::chat_fixture::media;
     use futures_util::{SinkExt, StreamExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio_tungstenite::{
@@ -94,15 +94,13 @@ async fn talk_hpb_negotiates_two_real_media_legs_and_honors_hangup() {
         let data = &offer["message"]["data"];
         assert_eq!(data["type"], "offer");
         let (sink, sdp, mut down) =
-            transport::subscribe(data["payload"]["sdp"].as_str().unwrap(), vec![])
-                .await
-                .unwrap();
+            media::subscribe(data["payload"]["sdp"].as_str().unwrap()).await;
         send(&mut ws,json!({"type":"event","event":{"target":"participants","type":"update","update":{"users":[{"sessionId":"peer","userid":"caller","inCall":3}]}}})).await;
         send(&mut ws,json!({"type":"message","message":{"sender":{"sessionid":"self"},"data":{"type":"answer","sid":data["sid"],"payload":{"sdp":sdp}}}})).await;
         let request = read(&mut ws).await;
         assert_eq!(request["message"]["recipient"]["sessionid"], "peer");
         assert_eq!(request["message"]["data"]["type"], "requestoffer");
-        let (source, sdp, up) = transport::publish(vec![]).await.unwrap();
+        let (source, sdp, up) = media::publish().await;
         send(&mut ws,json!({"type":"message","message":{"sender":{"sessionid":"peer"},"data":{"type":"offer","sid":"call","payload":{"sdp":sdp}}}})).await;
         loop {
             let reply = read(&mut ws).await;
@@ -135,7 +133,7 @@ async fn talk_hpb_negotiates_two_real_media_legs_and_honors_hangup() {
         tokio::join!(source.close(), sink.close());
     };
     let client = async {
-        let mut link = hpb::Link::<transport::Peer>::open(
+        let mut link = hpb::Link::<media::Connection>::open(
             "http://localhost",
             "room",
             "caller",

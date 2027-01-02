@@ -1,0 +1,14 @@
+[package]
+name = "galaris-bridge-one-bot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+base64.workspace = true
+serde_json.workspace = true

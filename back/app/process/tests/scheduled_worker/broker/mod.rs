@@ -144,7 +144,7 @@ async fn postgres_process_runner_rechecks_call_identity_and_service_access()
     );
     // The human decision belongs to this single operation. No model or
     // artificial inference lease is involved in this approval.
-    use crate::app::services::authorization_read::{self, Scope};
+    use crate::app::process::journey_ports::authorization_read::{self, Scope};
     let reviewer = crate::core::user::Actor {
         user: crate::core::user::profile(&pool, owner).await.unwrap(),
         role_id: Some(role),

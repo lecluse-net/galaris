@@ -1,3 +1,4 @@
+use crate::app::inference::rig::Media;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::stream;
 use rig_core::message::{
@@ -34,110 +35,6 @@ impl RigMedia {
             };
             total.checked_add(size)
         })
-    }
-
-    pub(crate) fn quoted(text: String) -> Self {
-        Self {
-            parts: vec![Part {
-                media_type: MediaType::QuotedText,
-                bytes: text.into_bytes(),
-                offset: None,
-                user_turn: None,
-                tool_call: None,
-                detail: None,
-            }],
-            from_client: false,
-        }
-    }
-
-    pub(crate) fn has_text(&self) -> bool {
-        self.parts
-            .iter()
-            .any(|part| matches!(part.media_type, MediaType::QuotedText))
-    }
-    pub(crate) fn new(media_type: &str, bytes: Vec<u8>) -> Result<Self, InferenceError> {
-        let media_type = match media_type {
-            "image/png" => ImageMediaType::PNG,
-            "image/jpeg" => ImageMediaType::JPEG,
-            "image/gif" => ImageMediaType::GIF,
-            "image/webp" => ImageMediaType::WEBP,
-            _ => {
-                return Err(InferenceError::InvalidRequest(
-                    "Unsupported provider image format",
-                ));
-            }
-        };
-        if ImageMediaType::sniff(&bytes) != Some(media_type.clone()) {
-            return Err(InferenceError::InvalidRequest(
-                "The provider image does not match its media type",
-            ));
-        }
-        Ok(Self {
-            parts: vec![Part {
-                media_type: MediaType::Image(media_type),
-                bytes,
-                offset: None,
-                user_turn: None,
-                tool_call: None,
-                detail: None,
-            }],
-            from_client: false,
-        })
-    }
-
-    pub(crate) fn pdf(bytes: Vec<u8>) -> Result<Self, InferenceError> {
-        if !bytes.starts_with(b"%PDF-") {
-            return Err(InferenceError::InvalidRequest("Invalid inline PDF"));
-        }
-        Ok(Self {
-            parts: vec![Part {
-                media_type: MediaType::Pdf,
-                bytes,
-                offset: None,
-                user_turn: None,
-                tool_call: None,
-                detail: None,
-            }],
-            from_client: false,
-        })
-    }
-
-    pub(crate) fn has_pdf(&self) -> bool {
-        self.parts
-            .iter()
-            .any(|part| matches!(part.media_type, MediaType::Pdf))
-    }
-
-    pub(crate) fn has_image(&self) -> bool {
-        self.parts
-            .iter()
-            .any(|part| matches!(part.media_type, MediaType::Image(_)))
-    }
-
-    pub(crate) fn append(&mut self, next: Self) {
-        self.parts.extend(next.parts);
-    }
-
-    pub(crate) fn from_authenticated_client(mut self) -> Self {
-        self.from_client = true;
-        self
-    }
-
-    pub(crate) fn at_offset(mut self, offset: usize) -> Self {
-        self.parts[0].offset = Some(offset);
-        self
-    }
-
-    pub(crate) fn for_turn(
-        mut self,
-        turn: Option<usize>,
-        tool_call: Option<String>,
-        detail: Option<ImageDetail>,
-    ) -> Self {
-        self.parts[0].user_turn = turn;
-        self.parts[0].tool_call = tool_call;
-        self.parts[0].detail = detail;
-        self
     }
 
     /// Apply media after the client tool history has been assembled. Tool
@@ -264,4 +161,112 @@ pub(super) fn private_stream(open: impl FnOnce() -> DriverStream) -> DriverStrea
     Box::pin(stream::poll_fn(move |cx| {
         dispatcher::with_default(&quiet, || reply.as_mut().poll_next(cx))
     }))
+}
+
+impl Media for RigMedia {
+    fn quoted(text: String) -> Self {
+        Self {
+            parts: vec![Part {
+                media_type: MediaType::QuotedText,
+                bytes: text.into_bytes(),
+                offset: None,
+                user_turn: None,
+                tool_call: None,
+                detail: None,
+            }],
+            from_client: false,
+        }
+    }
+
+    fn has_text(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|part| matches!(part.media_type, MediaType::QuotedText))
+    }
+
+    fn new(media_type: &str, bytes: Vec<u8>) -> Result<Self, InferenceError> {
+        let media_type = match media_type {
+            "image/png" => ImageMediaType::PNG,
+            "image/jpeg" => ImageMediaType::JPEG,
+            "image/gif" => ImageMediaType::GIF,
+            "image/webp" => ImageMediaType::WEBP,
+            _ => {
+                return Err(InferenceError::InvalidRequest(
+                    "Unsupported provider image format",
+                ));
+            }
+        };
+        if ImageMediaType::sniff(&bytes) != Some(media_type.clone()) {
+            return Err(InferenceError::InvalidRequest(
+                "The provider image does not match its media type",
+            ));
+        }
+        Ok(Self {
+            parts: vec![Part {
+                media_type: MediaType::Image(media_type),
+                bytes,
+                offset: None,
+                user_turn: None,
+                tool_call: None,
+                detail: None,
+            }],
+            from_client: false,
+        })
+    }
+
+    fn pdf(bytes: Vec<u8>) -> Result<Self, InferenceError> {
+        if !bytes.starts_with(b"%PDF-") {
+            return Err(InferenceError::InvalidRequest("Invalid inline PDF"));
+        }
+        Ok(Self {
+            parts: vec![Part {
+                media_type: MediaType::Pdf,
+                bytes,
+                offset: None,
+                user_turn: None,
+                tool_call: None,
+                detail: None,
+            }],
+            from_client: false,
+        })
+    }
+
+    fn has_pdf(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|part| matches!(part.media_type, MediaType::Pdf))
+    }
+
+    fn has_image(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|part| matches!(part.media_type, MediaType::Image(_)))
+    }
+
+    fn append(&mut self, next: Self) {
+        self.parts.extend(next.parts);
+    }
+
+    fn from_authenticated_client(mut self) -> Self {
+        self.from_client = true;
+        self
+    }
+
+    fn at_offset(mut self, offset: usize) -> Self {
+        self.parts[0].offset = Some(offset);
+        self
+    }
+
+    fn for_turn(
+        mut self,
+        turn: Option<usize>,
+        tool_call: Option<String>,
+        detail: Option<ImageDetail>,
+    ) -> Self {
+        self.parts[0].user_turn = turn;
+        self.parts[0].tool_call = tool_call;
+        self.parts[0].detail = detail;
+        self
+    }
+
 }

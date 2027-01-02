@@ -3,10 +3,12 @@ use serde_json::json;
 use uuid::uuid;
 
 use super::*;
-use crate::bridge::claude_agent::{
+use crate::app::inference::embedded_requests::{
     ToolHistoryEntry, tool_history_commitment, tool_history_commitment_for,
 };
-use team_directory::{TEAM_NOT_FOUND_MESSAGE, WIRE_NAME, input_schema};
+use team_directory::TEAM_NOT_FOUND_MESSAGE;
+const WIRE_NAME: &str = "mcp__galaris__team_list";
+fn input_schema() -> Value { DirectoryRead::List.schema() }
 use wire::{DirectoryAccess, Tools};
 
 const LIST_READ: DirectoryAccess = DirectoryAccess::Read(DirectoryReads::LIST);
@@ -376,7 +378,7 @@ fn only_one_signed_deep_directory_tool_and_its_paired_history_can_be_forwarded()
     assert_eq!(accepted["tools"][0]["input_schema"], input_schema());
     assert_eq!(
         accepted["tools"][0]["description"],
-        team_directory::DESCRIPTION
+        DirectoryRead::List.description()
     );
     let mut wrong = body.clone();
     wrong.get_mut("tools").unwrap()[0]["type"] = json!("web_search_20250305");
@@ -431,24 +433,21 @@ fn only_one_signed_deep_directory_tool_and_its_paired_history_can_be_forwarded()
 
 #[test]
 fn work_tools_cannot_leak_into_deep_or_admit_parallel_or_ungranted_commands() {
-    use crate::app::mcp::native::console::work::WorkTool;
-    let exec = WorkTool::from_name("console_exec").unwrap();
-    let grant = WorkGrant::only(exec.clone());
+    let (grant, schema, description) = Bindings::command_fixture("console_exec");
     let mut origin = EmbeddedOrigin::decode(&encryption(), PYTHON_TOKEN).unwrap();
     origin.claims.work_tools = Some(grant);
     assert!(origin.validate().is_err());
     let mut request = body();
     request.insert("stream".into(), json!(true));
     request.insert("tools".into(), json!([{
-        "name":exec.wire_name(),"description":"untrusted","input_schema":{"type":"object"}
+        "name":"mcp__galaris__console_exec","description":"untrusted","input_schema":{"type":"object"}
     }]));
     let admit = |body, access| wire::provider_body(body, "synthetic-claude", None, access);
     assert!(admit(request.clone(), DirectoryAccess::None).is_err());
     assert!(admit(request.clone(), LIST_READ).is_err());
     let (forwarded, tools) = admit(request.clone(), DirectoryAccess::Work(grant)).unwrap();
-    let WorkTool::Command(op) = exec else { unreachable!() };
-    assert_eq!(forwarded["tools"][0]["input_schema"], op.schema());
-    assert_eq!(forwarded["tools"][0]["description"], op.tool().description);
+    assert_eq!(forwarded["tools"][0]["input_schema"], schema);
+    assert_eq!(forwarded["tools"][0]["description"], description);
     assert_eq!(forwarded["tool_choice"]["disable_parallel_tool_use"], true);
     for name in ["Bash", WIRE_NAME, "mcp__galaris__console_start"] {
         request.get_mut("tools").unwrap()[0]["name"] = json!(name);
@@ -462,11 +461,11 @@ fn work_tools_cannot_leak_into_deep_or_admit_parallel_or_ungranted_commands() {
     assert!(observe(&mut blocked, &frame(0,"mcp__galaris__console_start")).is_err());
     let mut allowed = receipt(tools);
     observe(&mut allowed, &start).unwrap();
-    observe(&mut allowed, &frame(0,&exec.wire_name())).unwrap();
-    assert!(observe(&mut allowed, &frame(1,&exec.wire_name())).is_err());
+    observe(&mut allowed, &frame(0,"mcp__galaris__console_exec")).unwrap();
+    assert!(observe(&mut allowed, &frame(1,"mcp__galaris__console_exec")).is_err());
     let mut history = body();
     history.insert("messages".into(), json!([
-        {"role":"assistant","content":[{"type":"tool_use","id":"toolu_one","name":exec.wire_name(),"input":{"command":"pwd"}}]},
+        {"role":"assistant","content":[{"type":"tool_use","id":"toolu_one","name":"mcp__galaris__console_exec","input":{"command":"pwd"}}]},
         {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_one","content":"synthetic"}]}
     ]));
     assert_eq!(wire::console_history(&history).unwrap().len(),1);
@@ -809,7 +808,7 @@ fn native_directory_tool_frame_requires_an_advertised_tool_and_valid_arguments()
     observe(&mut allowed, &delta(r#"{"search":"#)).unwrap();
     observe(&mut allowed, &delta(r#""synthetic","limit":2}"#)).unwrap();
     let message = observe(&mut allowed, &block_stop).unwrap().unwrap();
-    assert_eq!(message.tool_name.as_deref(), Some(team_directory::NAME));
+    assert_eq!(message.tool_name.as_deref(), Some(DirectoryRead::List.name()));
     assert_eq!(
         message.tool_call_external_id.as_deref(),
         Some("toolu_synthetic")

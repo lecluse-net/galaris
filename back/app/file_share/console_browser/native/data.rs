@@ -1,9 +1,9 @@
 use super::*;
 use crate::app::{
     agent::directory::{active_team_agent_ids, profile},
-    contact, file_share::round_requests,
-    services::native_capabilities::lock_local_scope,
-    voice,
+    file_share::providers::contact, file_share::round_requests,
+    file_share::providers::services::native_capabilities::lock_local_scope,
+    file_share::providers::voice,
 };
 
 // Delegation is a local setting of the exact native service, never a global
@@ -33,25 +33,25 @@ pub(super) async fn fetch(
                 .await?.into_iter().collect()),
             None => contact::resources::list(tx, agent, query, fetch, skip).await,
         },
-        "memory" => Ok(crate::app::memory::browse_files(tx, agent, id, query, offset, limit).await?),
-        "work" => Ok(crate::app::work::browse_files(tx, agent, id, query, offset, limit).await?),
+        "memory" => Ok(crate::app::file_share::providers::memory::browse_files(tx, agent, id, query, offset, limit).await?),
+        "work" => Ok(crate::app::file_share::providers::work::browse_files(tx, agent, id, query, offset, limit).await?),
         "goal" | "goal_cycle" => {
             let scope = owners(tx, agent, "goal").await?;
-            Ok(crate::app::goal::resources::browse(
+            Ok(crate::app::file_share::providers::goal::resources::browse(
                 tx, scope.as_deref(), kind == "goal_cycle", id, query, offset, limit,
             ).await?)
         }
-        "topic" => Ok(crate::app::topic::browse_files(tx, agent, id, query, offset, limit).await?),
+        "topic" => Ok(crate::app::file_share::providers::topic::browse_files(tx, agent, id, query, offset, limit).await?),
         "code" => {
             let id = id.map(str::parse).transpose().map_err(|_| invalid())?;
-            Ok(crate::app::code::resources::directory(
+            Ok(crate::app::file_share::providers::code::resources::directory(
                 tx, agent, id, query, skip, fetch,
             ).await?)
         }
         "agent" => Ok(profile::browse(tx, agent, id, query, offset, limit).await?),
         "calendar" => {
             let scope = owners(tx, agent, "calendar").await?;
-            Ok(crate::app::calendar::browse_files(
+            Ok(crate::app::file_share::providers::calendar::browse_files(
                 tx, scope.as_deref(), id, query, offset, limit,
             ).await?)
         }
@@ -79,7 +79,7 @@ pub(super) async fn content(
             if let Some(text) = row["content"].take().as_str() {
                 return Ok(Bytes::copy_from_slice(text.as_bytes()));
             }
-            let bytes = crate::app::memory::console_file_bytes(
+            let bytes = crate::app::file_share::providers::memory::console_file_bytes(
                 tx,
                 agent,
                 id.parse().map_err(|_| invalid())?,

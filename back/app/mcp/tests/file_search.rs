@@ -212,7 +212,7 @@ pub(crate) async fn exercise(
     let analyze = json!({"uri":link,"question":"What is the deadline?","model_slot":"document","max_calls":3,"revision":null});
     let mut tx = pool.begin().await?;
     assert!(
-        crate::app::orchestration::analysis_read::analyze::snapshot(&mut tx, agent, &analyze)
+        crate::app::mcp::execution_port::analysis_read::analyze::snapshot(&mut tx, agent, &analyze)
             .await
             .is_ok()
     );
@@ -273,7 +273,7 @@ pub(crate) async fn exercise(
     }
     let mut tx = pool.begin().await?;
     assert!(
-        crate::app::orchestration::analysis_read::analyze::snapshot(&mut tx, agent, &analyze)
+        crate::app::mcp::execution_port::analysis_read::analyze::snapshot(&mut tx, agent, &analyze)
             .await
             .is_err()
     );

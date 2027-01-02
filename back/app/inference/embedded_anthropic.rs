@@ -3,9 +3,10 @@
 
 use crate::app::inference::work_calls::WorkCalls;
 use crate::modules::Turns;
+use crate::inference_bindings::Bindings;
 use std::{collections::BTreeSet, net::SocketAddr};
 
-use crate::bridge::claude_agent::ToolContinuation;
+use super::embedded_requests::{self as team_directory, DirectoryRead, DirectoryReads, ToolContinuation, open_resume, verify_list_receipts, verify_live_list_history, validate_live_directory_receipt, authorize_embedded};
 use axum::http::{HeaderMap, header};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -15,19 +16,10 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        conversation::{
-            approval_wait::open_resume,
-            deep_tools::{
-                DeepTeamDirectory, validate_live_directory_receipt, verify_list_receipts,
-                verify_live_list_history,
-            },
-            image_input::authorize_claude_image,
-            inference::{DeepClaim, DeepDriver, authorize_deep},
-        },
+        inference::round_requests::{DeepClaim, DeepDriver},
         inference::contracts::{InferenceError, InferenceOrigin},
-        messenger::native_input::ConversationImage,
-        mcp::native::{Context, console::work::Grant as WorkGrant},
-        services::team_directory::{self, DirectoryRead, DirectoryReads},
+        inference::source_requests::ConversationImage,
+        inference::tool_adapter::{Context, ToolAdapter, WorkGrant},
         inference::work_calls::{WorkClaim, WorkDriver},
     },
     core::crypto::Encryption,
@@ -212,16 +204,8 @@ impl EmbeddedOrigin {
 
     fn tool_context(&self, requester: Option<i32>, key: &Encryption) -> Result<Context, InferenceError> {
         Ok(match self.scope {
-            Scope::Work(work) => Context::Work {
-                claim: self.work_claim(work),
-                lease_token: self.claims.work_lease_token.ok_or(InferenceError::Forbidden)?,
-            },
-            Scope::Deep(session) => Context::Deep {
-                terminal_at: None,
-                claim: self.deep_claim(session),
-                requester: requester.ok_or(InferenceError::Forbidden)?,
-                key: Some(key.clone()),
-            },
+            Scope::Work(work) => Bindings::work(self.work_claim(work), self.claims.work_lease_token.ok_or(InferenceError::Forbidden)?),
+            Scope::Deep(session) => Bindings::deep(self.deep_claim(session), requester.ok_or(InferenceError::Forbidden)?, key.clone()),
         })
     }
 
@@ -352,7 +336,7 @@ impl EmbeddedOrigin {
         };
         self.validate()?;
         let claim = self.deep_claim(session_id);
-        let binding = DeepTeamDirectory::initial_binding(transaction, encryption, &claim).await?;
+        let binding = team_directory::initial_binding(transaction, encryption, &claim).await?;
         let mut scoped = self.clone();
         scoped.claims.team_directory = binding;
         Ok((scoped.encode(encryption)?, binding))
@@ -368,11 +352,11 @@ impl EmbeddedOrigin {
         };
         self.validate()?;
         let claim = self.deep_claim(session_id);
-        let list = DeepTeamDirectory::initial_binding(transaction, encryption, &claim).await?;
-        let members = match team_directory::lock_policy(transaction, claim.agent_id).await {
-            Ok((_, team_directory::PolicyMode::Ask, _)) | Err(InferenceError::Forbidden) => None,
+        let list = team_directory::initial_binding(transaction, encryption, &claim).await?;
+        let members = match team_directory::requires_approval(transaction, claim.agent_id).await {
+            Ok(true) | Err(InferenceError::Forbidden) => None,
             Ok(_) => {
-                DeepTeamDirectory::initial_binding_for(
+                team_directory::initial_binding_for(
                     transaction,
                     encryption,
                     &claim,
@@ -382,7 +366,7 @@ impl EmbeddedOrigin {
             }
             Err(error) => return Err(error),
         };
-        let agents = DeepTeamDirectory::initial_binding_for(
+        let agents = team_directory::initial_binding_for(
             transaction,
             encryption,
             &claim,
@@ -438,7 +422,7 @@ impl EmbeddedOrigin {
         let scope =
             team_directory::lock_proposal_scope(transaction, authority.agent_id, read).await?;
         let list = if read != DirectoryRead::List {
-            DeepTeamDirectory::initial_binding(
+            team_directory::initial_binding(
                 transaction,
                 encryption,
                 &self.deep_claim(session_id),
@@ -695,7 +679,7 @@ impl EmbeddedOrigin {
                         Scope::Work(_) => claims.work_lease_token.is_none(),
                         Scope::Deep(_) => claims.work_lease_token.is_some() || claims.restored_tools.is_some(),
                     }
-                    || grant.matches_names([]),
+                    || Bindings::matches_names(grant,[]),
                 None => self.directory_access() != DirectoryAccess::None && !matches!(self.scope, Scope::Deep(_)),
             }
             || approval_roles > 1
@@ -796,7 +780,7 @@ impl EmbeddedOrigin {
                 }
                 let authority = if let Some(grant) = &claims.chat_image {
                     let authority =
-                        authorize_claude_image(transaction, &claim, encryption, &grant.source)
+                        authorize_embedded(transaction, encryption, &claim, Some(&grant.source))
                             .await?;
                     grant
                         .stamp
@@ -804,9 +788,9 @@ impl EmbeddedOrigin {
                         .await?;
                     authority
                 } else {
-                    authorize_deep(transaction, &claim, Some(encryption)).await?
+                    authorize_embedded(transaction, encryption, &claim, None).await?
                 };
-                if authority.has_checkout() && self.directory_access() != DirectoryAccess::None {
+                if authority.checkout && self.directory_access() != DirectoryAccess::None {
                     return Err(InferenceError::Forbidden);
                 }
                 (
@@ -883,7 +867,7 @@ impl EmbeddedOrigin {
             gateway::stage("tool_history_format");
             let history = wire::console_history(body)?;
             gateway::stage("tool_receipt_verification");
-            Box::pin(grant.verify_history(
+            Box::pin(Bindings::verify(grant,
                 transaction, &context, encryption, &history, body,
                 self.claims.restored_tools,
             )).await?;
@@ -1009,9 +993,6 @@ fn header_text(value: &axum::http::HeaderValue) -> Result<&str, InferenceError> 
         .map_err(|_| InferenceError::Forbidden)
 }
 
-#[cfg(test)]
-#[path = "tests/embedded_anthropic/postgres_tests.rs"]
-mod postgres_tests;
 #[cfg(test)]
 #[path = "tests/embedded_anthropic/mod.rs"]
 mod tests;

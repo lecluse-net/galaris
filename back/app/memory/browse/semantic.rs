@@ -218,7 +218,7 @@ pub(in crate::app::memory) async fn duplicate_projection(
            AND ((m.managed_source_kind='messenger_contact' AND m.owner_agent_id=$2)
                 OR m.managed_source_kind='topic') AND ({})
          FOR SHARE OF m",
-            include_str!("../indexing/eligible.sql")
+            crate::app::memory::indexing::eligible()
         )))
         .bind(item)
         .bind(agent)
@@ -356,7 +356,7 @@ impl Probe {
         }
         let sql = scoped_statement(include_str!("semantic/topic.sql"), criteria).replace(
             "/* canonical projection */",
-            include_str!("../indexing/eligible.sql"),
+            crate::app::memory::indexing::eligible(),
         );
         let topic = sqlx::query_as::<_, (Uuid, f64)>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(agent)

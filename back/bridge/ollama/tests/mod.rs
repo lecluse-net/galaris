@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 #[test]
 fn ollama_preserves_proxy_prefix_for_native_and_versioned_operations() {
+    galaris_core_tls::install_default();
     let client = Client::new();
     let root = "http://localhost:11434/proxy";
     for suffix in ["", "/", "/v1", "/v1/"] {

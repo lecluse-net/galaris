@@ -1,4 +1,5 @@
 //! An authorized unary compaction carries history, not generation controls.
+use crate::app::inference::rig::Compact;
 
 use super::*;
 use crate::app::inference::rig::valid_compaction_item;

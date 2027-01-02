@@ -7,7 +7,7 @@ use sqlx::{Postgres, Transaction};
 use crate::app::{
     documentation::{self, Corpus, PageInfo, SourceError},
     inference::contracts::InferenceError,
-    services::native_capabilities::documentation_file_navigation_access,
+    file_share::providers::services::native_capabilities::documentation_file_navigation_access,
 };
 
 use super::{
@@ -15,7 +15,7 @@ use super::{
     documentation_uri::{self, DOCUMENTATION_ROOT, Location, ROOT},
 };
 
-pub(crate) use crate::app::services::native_capabilities::DocumentationFileNavigation as Tool;
+pub(crate) use crate::app::file_share::providers::services::native_capabilities::DocumentationFileNavigation as Tool;
 
 const DEFAULT_PAGE: usize = 100;
 const COLLECTION_CAPABILITIES: [&str; 2] = ["info", "list"];

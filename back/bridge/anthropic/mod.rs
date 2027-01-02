@@ -1,7 +1,6 @@
 use crate::app::llm::provider_catalog::ProviderProfile;
-use crate::modules::Module;
 
-pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
+pub const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
     adapter: &llm::PROVIDER_MANAGEMENT,
     code: "anthropic-api",
     display_name: "Anthropic API",
@@ -20,10 +19,8 @@ pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
     management_key_url: None,
 };
 
-pub(crate) const MODULE: Module = Module::new("bridge.anthropic");
+pub mod llm;
 
-pub(crate) mod llm;
+pub mod catalog;
 
-pub(crate) mod catalog;
-
-pub(crate) mod messages;
+pub mod messages;

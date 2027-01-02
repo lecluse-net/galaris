@@ -53,7 +53,7 @@ pub(super) async fn rewire(
         "topic_scopes",
         remap_topic_scopes(db, agent, from, to).await?,
     );
-    result.insert("memory_links", crate::app::memory::merge_contact_links(db, from, to).await?);
+    result.insert("memory_links", crate::app::contact::memory_port::merge_contact_links(db, from, to).await?);
     Ok(result)
 }
 

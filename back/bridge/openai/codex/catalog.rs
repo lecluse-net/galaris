@@ -2,7 +2,6 @@
 
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use url::form_urlencoded::Serializer;
 
@@ -22,7 +21,7 @@ const AUTH: &str = "https://auth.openai.com";
 mod device;
 #[cfg(test)]
 pub(crate) use device::local_issuer;
-pub(crate) use device::{DevicePoll, DeviceStart, poll, start};
+pub(crate) use device::{poll, start};
 fn encryption(state: &AppState) -> Result<&Encryption, ApiError> {
     state.encryption.as_deref().ok_or_else(|| {
         ApiError::new(

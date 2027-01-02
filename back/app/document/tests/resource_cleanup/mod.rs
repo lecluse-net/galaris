@@ -63,7 +63,7 @@ async fn postgres_document_resource_cleanup_preserves_live_references_and_replay
     roots.legacy_binding =
         Some(storage::bind_writable_legacy_root(&roots.legacy, None, &[]).unwrap());
     let mut tx = pool.begin().await?;
-    for reconciler in crate::app::memory::MODULE.reconcilers {
+    for reconciler in crate::app::document::memory_port::MODULE.reconcilers {
         (reconciler.apply)(&mut tx).await?;
     }
     let store: Uuid = sqlx::query_scalar(

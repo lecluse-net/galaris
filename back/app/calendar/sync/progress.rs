@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use tokio::time::Instant;
 
 use super::*;
-use crate::bridge::calendar::monitor::{self, Event};
+use crate::app::calendar::provider::monitor::{self, Event};
 
 #[derive(Serialize)]
 struct Step {

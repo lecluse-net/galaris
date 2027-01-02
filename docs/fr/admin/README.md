@@ -490,7 +490,7 @@ et conversations indépendamment de leur canal. Dream classe d’abord les trava
 projette les liens mémoire. Une correction manuelle change l’affectation sans modifier les sources ;
 fusion et scission automatiques ne font pas partie du contrat actuel.
 
-Les fiches Agent, Goals et comptes rendus de cycles apparaissent aussi comme documents générés.
+Les fiches Agent et Goal apparaissent aussi comme documents générés.
 Leur bannière l'indique clairement et leur propriétaire reste visible. Ils sont privés, en lecture
 seule, non partageables et non supprimables dans cette page, y compris pour un administrateur :
 modifiez ou supprimez la fiche Agent ou le Goal source pour les faire évoluer. Les mots-clés et le
@@ -499,8 +499,7 @@ contenu sont recalculés automatiquement; aucune validation humaine n'est demand
 La liste utilise la pagination standard de l'application : 50 lignes par défaut, avec un choix de
 10, 20, 50, 100 ou 500 lignes. Le contenu Markdown est rendu dans la fenêtre de consultation et les
 souvenirs Markdown ordinaires se modifient avec l'éditeur visuel.
-Pour borner durablement le volume, seuls les 100 derniers cycles de chaque Goal possèdent une
-projection mémoire ; les cycles métier plus anciens restent inchangés dans leur table canonique.
+Pour consulter les cycles, ouvrez l’historique de l’objectif dans Goal. Memory conserve la fiche de l’objectif et son suivi courant.
 
 La [rétrospective de l’agent](../user/skills.md)
 fait évoluer les compétences personnelles. Chaque agent reçoit cet objectif par défaut. Sa fiche
@@ -528,8 +527,7 @@ Pour réparer uniquement les sources dont le lien mémoire manque :
 make rebuild-source-memory
 ```
 
-Cette réconciliation oublie aussi les documents générés dont la fiche Agent, le Goal ou le Goal
-parent du cycle n'existe plus, par exemple après un événement de suppression momentanément manqué.
+La réconciliation retire aussi les anciennes fiches de cycles et les fiches dont l’agent ou l’objectif a été supprimé.
 
 Pour vérifier et rafraîchir toutes les projections sans changer leurs UUID :
 
@@ -545,7 +543,7 @@ make rebuild-source-memory ARGS='--recreate --provider native'
 ```
 
 Cette dernière commande efface les anciennes ressources projetées, crée de nouveaux items et met à
-jour les UUID dans les tables Agent, Goal et GoalCycle. Elle n'altère pas les données métier.
+jour les UUID dans les tables Agent et Goal. Elle n'altère pas les données métier.
 
 Pour réparer l'index sémantique courant sans recalculer les chunks déjà à jour :
 
@@ -569,7 +567,7 @@ make rebuild-memory-links
 La commande ne crée aucun lien tant qu'un travail ou session Voice portant une provenance mémoire
 n'a pas encore de dossier thématique. Elle remet en attente les classifications épuisées : laissez
 alors Dream terminer les classements, puis relancez la commande. Elle reconstruit les liens
-`cycle_of`, `result_of` et `topic_contains`; les liens manuels ou issus d'une décision de
+`result_of` et `topic_contains`; les liens manuels ou issus d'une décision de
 consolidation ne sont pas récupérables après une suppression SQL intégrale.
 
 Les commandes `rebuild-memory-index` ne calculent rien dans le processus CLI : elles inscrivent

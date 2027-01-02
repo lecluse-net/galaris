@@ -9,6 +9,10 @@ mod catalogue;
 mod changes;
 pub(crate) mod configuration;
 mod dbadmin;
+#[cfg(any(test, galaris_coverage))]
+mod endpoint_url;
+#[cfg(not(any(test, galaris_coverage)))]
+use galaris_app_harnesses::endpoint_url;
 mod endpoints;
 pub(crate) mod external;
 mod models;
@@ -25,3 +29,5 @@ pub(crate) const MODULE: Module = Module {
     privileges: privileges::DEFINITIONS,
     ..Module::new("app.harnesses")
 };
+
+pub(crate) mod execution_port;

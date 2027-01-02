@@ -5,24 +5,24 @@ use sqlx::{PgConnection, Postgres, Transaction, types::Json};
 use uuid::Uuid;
 
 #[derive(sqlx::FromRow, Serialize)]
-pub(super) struct Topic {
-    pub(super) id: Uuid,
-    pub(super) revision: i32,
+pub struct Topic {
+    pub id: Uuid,
+    pub revision: i32,
     title: String,
     description: String,
     keywords: Json<Vec<String>>,
-    pub(super) memory_item_id: Option<Uuid>,
+    pub memory_item_id: Option<Uuid>,
     created_at: DateTime<Utc>,
     updated_at: Option<DateTime<Utc>>,
 }
 
 #[derive(sqlx::FromRow, Serialize)]
-pub(super) struct TopicRef {
-    pub(super) id: Uuid,
+pub struct TopicRef {
+    pub id: Uuid,
     title: String,
 }
 
-pub(super) async fn detail(db: &mut PgConnection, id: Uuid) -> Result<Option<Topic>, sqlx::Error> {
+pub async fn detail(db: &mut PgConnection, id: Uuid) -> Result<Option<Topic>, sqlx::Error> {
     sqlx::query_as(
         "SELECT id, revision, title, description, keywords, memory_item_id, created_at, updated_at
          FROM public.topics WHERE id = $1 AND deleted_at IS NULL",
@@ -32,7 +32,7 @@ pub(super) async fn detail(db: &mut PgConnection, id: Uuid) -> Result<Option<Top
     .await
 }
 
-pub(super) async fn refs(
+pub async fn refs(
     db: &mut PgConnection,
     ids: &[Uuid],
 ) -> Result<Vec<TopicRef>, sqlx::Error> {
@@ -47,7 +47,7 @@ pub(super) async fn refs(
 
 /// The model can choose any live topic. Read a single snapshot, locking
 /// rows in the same order used by edit operations.
-pub(crate) async fn shortlist(
+pub async fn shortlist(
     db: &mut Transaction<'_, Postgres>,
     _activity: &str,
 ) -> Result<std::collections::BTreeMap<String, String>, sqlx::Error> {
@@ -61,7 +61,7 @@ pub(crate) async fn shortlist(
     Ok(rows.into_iter().collect())
 }
 
-pub(crate) async fn lock_existing(
+pub async fn lock_existing(
     db: &mut Transaction<'_, Postgres>,
     topic_id: Uuid,
 ) -> Result<bool, sqlx::Error> {
@@ -71,7 +71,7 @@ pub(crate) async fn lock_existing(
 /// Pin the owning Topic before the indexer rechecks and locks its companion.
 /// Keep this read separate so that a wait on an edit precedes the fresh
 /// statement used to verify title, fingerprint and live projection metadata.
-pub(crate) async fn lock_projection(
+pub async fn lock_projection(
     db: &mut PgConnection,
     item: Uuid,
 ) -> Result<bool, sqlx::Error> {
@@ -86,7 +86,7 @@ pub(crate) async fn lock_projection(
 
 /// The caller supplies distinct IDs. Order their locks consistently across
 /// concurrent classifications before touching any document.
-pub(super) async fn lock_topics(
+pub async fn lock_topics(
     db: &mut Transaction<'_, Postgres>,
     ids: &[Uuid],
 ) -> Result<bool, sqlx::Error> {
@@ -102,16 +102,16 @@ pub(super) async fn lock_topics(
     Ok(topics.len() == ids.len())
 }
 
-pub(super) struct ChangeSnapshot {
-    pub(super) revisions: Vec<(Uuid, i32)>,
-    pub(super) retired: Option<i32>,
-    pub(super) last_split: Option<Uuid>,
-    pub(super) members: Option<String>,
+pub struct ChangeSnapshot {
+    pub revisions: Vec<(Uuid, i32)>,
+    pub retired: Option<i32>,
+    pub last_split: Option<Uuid>,
+    pub members: Option<String>,
 }
 
 /// Pin all Topic revisions in the same order as edits. An approval replay
 /// also needs the last split destination or the retired merge source.
-pub(super) async fn lock_change(
+pub async fn lock_change(
     db: &mut PgConnection,
     ids: &[Uuid],
     merge: bool,
@@ -163,11 +163,11 @@ pub(super) async fn lock_change(
     Ok(ChangeSnapshot { revisions, retired, last_split, members })
 }
 
-pub(super) fn casefold(value: &str) -> String {
+pub fn casefold(value: &str) -> String {
     value.chars().default_case_fold().collect()
 }
 
-pub(super) async fn keywords(db: &mut PgConnection) -> Result<Vec<String>, sqlx::Error> {
+pub async fn keywords(db: &mut PgConnection) -> Result<Vec<String>, sqlx::Error> {
     let rows = sqlx::query_scalar::<_, String>(
         "SELECT DISTINCT keyword.value FROM public.topics AS topic
          CROSS JOIN LATERAL jsonb_array_elements_text(topic.keywords) AS keyword(value)
@@ -188,7 +188,7 @@ pub(super) async fn keywords(db: &mut PgConnection) -> Result<Vec<String>, sqlx:
 
 // Representative associations come from each canonical source. The authorization
 // query and the associations share one snapshot in the caller's transaction.
-pub(super) async fn conversation(
+pub async fn conversation(
     db: &mut PgConnection,
     connection: i32,
     room: &str,

@@ -225,7 +225,7 @@ async fn write_links(
         Family::Process=>(include_str!("link_reconciliation/process.sql"),&["process.result_membership"],None),
         Family::Canonical=>(concat!(include_str!("link_reconciliation/canonical.sql")," UNION ALL ",
             include_str!("link_reconciliation/process.sql")),&[
-            "memory.topic_membership","memory.contact_membership","goal.cycle_membership","process.result_membership"
+            "memory.topic_membership","memory.contact_membership","process.result_membership"
         ],None),
         Family::TopicContact=>(
             r#"SELECT DISTINCT topic_item_id,contact_item_id,'topic_involves_contact',

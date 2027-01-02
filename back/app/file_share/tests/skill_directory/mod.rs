@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    app::skill::runtime,
+    app::file_share::providers::fixture::{Library, SkillFixture},
     core::{database, settings::Settings},
 };
 use sqlx::PgConnection;
@@ -54,7 +54,7 @@ async fn postgres_skill_directory_pages_private_files_and_rechecks_team_membersh
         vec![0; 512 * 1024 + 1],
     )?;
     let root = format!("galaris://skill/personnal/{owner}/{code}/");
-    let result = runtime::with_fixture(library.clone(), async {
+    let result = Library::with_fixture(library.clone(), async {
         let skill: i32 = sqlx::query_scalar(
             "INSERT INTO public.skills(code,label,owner_agent_id,revision,enabled)
             VALUES($1,'Private notes',$2,7,true) RETURNING id",

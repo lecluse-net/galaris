@@ -119,7 +119,7 @@ owns procedural learning. Historical Dream learning receipts remain available.
 
 `memory.project_process` projects eligible Process definitions and results. After each successful Dream operation, the
 scheduler registers a targeted reconciliation in `app.memory.automation` for each affected Memory
-node. Maintenance of `topic_contains`, `contact_contains`, `cycle_of`, `result_of`, and
+node. Maintenance of `topic_contains`, `contact_contains`, `result_of`, and
 topic suggestions is therefore no longer a Dream mechanism: it has neither a receipt, nor a
 Dream gauge, nor a model call. `MEMORY_LINK_RECONCILIATION_TRIGGER_MODE` allows this
 targeted hook to be retained or disabled. A global sweep can also be registered according to the

@@ -4,7 +4,8 @@ use serde_json::{Value, json};
 use url::Url;
 
 use super::{model_parts, path};
-use crate::app::{image::dimensions::Pixels, llm::provider_resources};
+use galaris_app_image::geometry::Pixels;
+use crate::app::llm::provider_resources;
 
 // The nominal long edge ranks the normalized tiers only. 8K exceeds
 // the image decoder's bounds for ordinary square and landscape outputs.
@@ -89,7 +90,7 @@ fn choose(endpoints: &[Value], requested: Pixels, references: u64) -> Option<Cho
         })
 }
 
-pub(crate) async fn apply_advertised_size(
+pub async fn apply_advertised_size(
     client: &reqwest::Client,
     endpoint: &Url,
     credential: &str,

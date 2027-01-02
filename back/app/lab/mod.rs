@@ -1,7 +1,7 @@
 use crate::modules::Module;
 
 pub(crate) mod round_requests;
-mod catalogue;
+use galaris_app_lab::catalogue;
 mod datasets;
 mod from_execution;
 mod from_message;
@@ -42,3 +42,5 @@ pub(crate) mod tools;
 pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");
 
 pub(crate) mod access;
+
+pub(crate) mod execution_port;

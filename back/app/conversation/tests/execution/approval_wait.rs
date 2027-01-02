@@ -5,12 +5,12 @@ use super::*;
 use sqlx::Acquire;
 
 use crate::app::{
-    orchestration::execution::{self as facade, wire},
+    conversation::execution_port::execution::{self as facade, wire},
     conversation::approval_wait::{
         Resolution, TeamListCall, holds_request, open_resume, reserve_and_park,
         reserve_scoped_and_park_with_tape, resolve_waiting,
     },
-    orchestration::claude::PendingToolSession,
+    conversation::execution_port::claude::PendingToolSession,
     services::team_directory::{PolicyScope, WIRE_NAME},
 };
 

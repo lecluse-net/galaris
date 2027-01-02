@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::{
-    orchestration::checkpoint::effects::EffectCall,
-    mcp::native::{self, Context, Outcome},
+    calendar::execution_port::checkpoint::effects::EffectCall,
+    calendar::mcp_port::native::{self, Context, Outcome},
 };
 use sqlx::Acquire;
 use uuid::Uuid;

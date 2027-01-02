@@ -1,7 +1,7 @@
 //! Only the virtual Galaris MCP server may supply Work tools. Rebuild the
 //! declarations and compare every previous exchange with sealed Work receipts.
 use super::*;
-use crate::app::mcp::native::console::work::Exchange;
+use crate::app::inference::tool_adapter::Exchange;
 
 const DENIED: InferenceError = InferenceError::Forbidden;
 
@@ -15,9 +15,9 @@ pub(super) fn policy(
             let tool = entry
                 .get("name")
                 .and_then(Value::as_str)
-                .and_then(WorkTool::from_wire_name)
+                .and_then(Bindings::parse)
                 .ok_or(DENIED)?;
-            if !names.insert(tool.name().to_owned())
+            if !names.insert(Bindings::name(&tool).to_owned())
                 || entry.get("type").is_some_and(|kind| kind != "custom")
                 || !entry["input_schema"].is_object()
                 || entry.as_object().ok_or(DENIED)?.keys().any(|key| {
@@ -29,12 +29,12 @@ pub(super) fn policy(
             {
                 return Err(DENIED);
             }
-            tool.canonicalize(entry);
+            Bindings::canonicalize(&tool,entry);
         }
     }
     // A partial CLI catalogue cannot authorize a provider to select a tool
     // missing from this request, even if it is in the signed grant.
-    if !names.is_empty() && !grant.matches_names(names.iter().map(String::as_str)) {
+    if !names.is_empty() && !Bindings::matches_names(grant,names.iter().map(String::as_str)) {
         return Err(DENIED);
     }
     let mut advertised = !names.is_empty();
@@ -107,10 +107,10 @@ pub(in crate::app::inference::embedded_anthropic) fn console_history(
                 {
                     let tool = block["name"]
                         .as_str()
-                        .and_then(WorkTool::from_wire_name)
+                        .and_then(Bindings::parse)
                         .ok_or(DENIED)?;
                     let id = tool_id(&block["id"]).ok_or(DENIED)?;
-                    if !tool.valid_arguments(&block["input"])
+                    if !Bindings::valid(&tool,&block["input"])
                         || !seen.insert(id)
                     {
                         return Err(DENIED);
@@ -136,13 +136,7 @@ pub(in crate::app::inference::embedded_anthropic) fn console_history(
                         Some(Value::Bool(value)) => *value,
                         _ => return Err(DENIED),
                     };
-                    history.push(Exchange {
-                        id: id.into(),
-                        tool,
-                        input: input.clone(),
-                        content: content.into(),
-                        rejected,
-                    });
+                    history.push(Bindings::exchange(id.into(),tool,input.clone(),content.into(),rejected));
                 }
                 Some(kind) if kind.ends_with("tool_use") || kind.ends_with("tool_result") => {
                     return Err(DENIED);

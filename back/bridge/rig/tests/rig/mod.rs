@@ -1,3 +1,5 @@
+use crate::app::inference::rig::ProviderProtocol as _;
+use crate::app::inference::rig::{ModelDriver, PhysicalCall};
 use axum::{
     Json, Router,
     extract::{OriginalUri, State},

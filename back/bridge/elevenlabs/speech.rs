@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 #[derive(Default)]
-pub(crate) struct Options<'a> {
+pub struct Options<'a> {
     pub voice: &'a str,
     pub language: &'a str,
     pub model: &'a str,
@@ -13,7 +13,7 @@ pub(crate) struct Options<'a> {
     pub use_speaker_boost: Option<bool>,
 }
 
-pub(crate) fn language(value: &str) -> String {
+pub fn language(value: &str) -> String {
     value
         .trim()
         .split('-')
@@ -22,7 +22,7 @@ pub(crate) fn language(value: &str) -> String {
         .to_lowercase()
 }
 impl Options<'_> {
-    pub(super) fn configure(
+    pub fn configure(
         &self,
         endpoint: &mut Url,
         configured_voice: &str,
@@ -70,7 +70,7 @@ impl Options<'_> {
         Some((model.to_owned(), settings))
     }
 
-    pub(crate) fn synthesis(
+    pub fn synthesis(
         &self,
         endpoint: &mut Url,
         voice: &str,
@@ -87,3 +87,7 @@ impl Options<'_> {
         Some((model, body))
     }
 }
+
+#[cfg(test)]
+#[path = "tests/speech_options.rs"]
+mod speech_options;

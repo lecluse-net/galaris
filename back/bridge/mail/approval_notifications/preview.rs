@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 #[derive(sqlx::FromRow)]
-pub(super) struct Preview {
+pub struct Preview {
     language: String,
     sender_address: String,
     to_addresses: Value,
@@ -14,7 +14,7 @@ pub(super) struct Preview {
 }
 
 impl Preview {
-    pub(super) fn render(self) -> (&'static str, &'static str, String, Value) {
+    pub fn render(self) -> (&'static str, &'static str, String, Value) {
         let [
             language,
             title,

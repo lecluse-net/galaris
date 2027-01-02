@@ -14,6 +14,7 @@ mod dbadmin;
 pub(crate) mod file_links;
 mod models;
 pub(crate) mod native_read;
+pub(crate) mod providers;
 mod privileges;
 mod references;
 pub(crate) mod router;

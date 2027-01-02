@@ -1,48 +1,25 @@
-use serde::Serialize;
 use sqlx::PgConnection;
 
 use crate::{
     app::{
-        agent::setup_status::has_configured_agents, llm::setup_status::has_configured_chat_model,
-        messenger::setup_status::has_configured_messaging,
+        agent::setup_status::has_configured_agents,
         process::setup_status::has_configured_processes,
         services::setup_status::has_configured_services, skill::has_configured_skills,
     },
     core::{authorize, params, user::Actor},
 };
 
-#[derive(Serialize)]
-struct Status {
-    show: bool,
-    has_privilege: bool,
-    has_data: bool,
+pub(super) use super::status::{Overview, Status};
+
+type ResultFuture<'a> = futures_util::future::BoxFuture<'a, Result<bool, sqlx::Error>>;
+
+#[derive(Clone, Copy)]
+pub struct Queries {
+    pub chat: fn(&mut PgConnection) -> ResultFuture<'_>,
+    pub messaging: fn(&mut PgConnection, Option<i32>) -> ResultFuture<'_>,
 }
 
-impl Status {
-    fn new(has_privilege: bool, has_data: bool) -> Self {
-        Self {
-            show: has_privilege && !has_data,
-            has_privilege,
-            has_data,
-        }
-    }
-}
-
-#[derive(Serialize)]
-pub(super) struct Overview {
-    language_configured: bool,
-    llm_provider: Status,
-    tools: Status,
-    connections: Status,
-    agents: Status,
-    skills: Status,
-    processes: Status,
-    // Existing clients still consume these aliases.
-    skills_access: bool,
-    processes_access: bool,
-}
-
-pub(super) async fn load(db: &mut PgConnection, actor: &Actor) -> Result<Overview, sqlx::Error> {
+pub(super) async fn load(db: &mut PgConnection, actor: &Actor, queries: Queries) -> Result<Overview, sqlx::Error> {
     let grants = authorize::granted_codes_in(
         &mut *db,
         actor,
@@ -65,11 +42,11 @@ pub(super) async fn load(db: &mut PgConnection, actor: &Actor) -> Result<Overvie
         language_configured: params::stored_value_in(&mut *db, "DEFAULT_LANGUAGE")
             .await?
             .is_some_and(|language| !language.is_empty()),
-        llm_provider: Status::new(grants.contains("LLM_PROVIDER_EDIT"), has_configured_chat_model(db).await?),
+        llm_provider: Status::new(grants.contains("LLM_PROVIDER_EDIT"), (queries.chat)(db).await?),
         tools: Status::new(grants.contains("SERVICE_ACCESS"), has_configured_services(db).await?),
         connections: Status::new(
             grants.contains("CONNECTION_EDIT"),
-            has_configured_messaging(db, owner).await?,
+            (queries.messaging)(db, owner).await?,
         ),
         agents: Status::new(
             grants.contains("AGENT_EDIT"),

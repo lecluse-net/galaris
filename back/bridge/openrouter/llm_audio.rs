@@ -1,5 +1,5 @@
-use crate::app::inference::contracts::InferenceError;
-use crate::app::inference::audio_transport::{Dictation, TranscriptionWire, authorized, extend};
+use galaris_app_inference::error::WireError;
+use galaris_app_inference::transcription::{Dictation, TranscriptionWire, authorized, extend};
 pub(crate) struct Transcribe;
 #[async_trait::async_trait]
 impl TranscriptionWire for Transcribe {
@@ -10,7 +10,7 @@ impl TranscriptionWire for Transcribe {
         credential: &str,
         model: String,
         input: Dictation,
-    ) -> Result<(reqwest::RequestBuilder, String), InferenceError> {
+    ) -> Result<(reqwest::RequestBuilder, String), WireError> {
         extend(&mut endpoint, &["audio", "transcriptions"])?;
         let Dictation {
             bytes,

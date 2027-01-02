@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 
 /// Ollama serves the OpenAI Chat API at /v1. Its controls differ from the
 /// native /api/chat "think" option, including the explicit "none" effort.
-pub(super) fn adapt_chat(
+pub fn adapt_chat(
     request: &mut CompletionRequest,
     controls: &mut Map<String, Value>,
 ) -> Result<(), &'static str> {
@@ -60,7 +60,7 @@ pub(super) fn adapt_chat(
 }
 
 
-pub(super) fn connect(
+pub fn connect(
     base: &str,
     key: String,
     model: String,

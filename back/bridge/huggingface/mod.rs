@@ -1,7 +1,6 @@
 use crate::app::llm::provider_catalog::ProviderProfile;
-use crate::modules::Module;
 
-pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
+pub const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
     adapter: &llm::PROVIDER_MANAGEMENT,
     code: "huggingface",
     display_name: "Hugging Face",
@@ -28,35 +27,14 @@ pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
 };
 
 mod audio;
-mod embeddings;
+mod catalog;
+pub mod embeddings;
+mod execution;
+pub mod llm;
+mod llm_audio;
+pub mod model;
+pub mod native_image;
 
-pub(crate) use audio::audio_route;
-
-pub(crate) use embeddings::{EmbeddingError, EmbeddingProtocol, HuggingFaceEmbeddings};
-
-/// Hub routes bind exactly one namespace and one repository. Encode each
-/// separately. Prevent URL normalization from dropping or joining segments.
-pub(crate) fn hub_model(name: &str) -> Option<(&str, &str)> {
-    let (owner, model) = name.split_once('/')?;
-    [owner, model]
-        .into_iter()
-        .all(|part| {
-            !matches!(part, "" | "." | "..") && !part.contains(['/', ':', '\t', '\r', '\n', '\0'])
-        })
-        .then_some((owner, model))
-}
-
-pub(crate) const MODULE: Module = Module::new("bridge.huggingface");
-
-pub(crate) mod native_image;
-
-pub(crate) mod llm;
-
-pub(crate) mod catalog;
-
-pub(crate) mod llm_audio;
-
-pub(crate) mod llm_embeddings;
-
-#[cfg(test)]
-mod tests;
+use audio::audio_route;
+pub use embeddings::{EmbeddingError, EmbeddingProtocol, HuggingFaceEmbeddings};
+pub use model::hub_model;

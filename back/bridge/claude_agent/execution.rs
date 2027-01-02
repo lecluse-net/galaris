@@ -33,7 +33,7 @@ use crate::{
         messenger::native_input::ConversationImage,
         mcp::native::console::work::WorkTools,
         services::team_directory::{self, DirectoryRead},
-        orchestration::work::inference::{WorkClaim, WorkDriver},
+        inference::work_calls::{WorkClaim, WorkDriver},
     },
     core::{crypto::Encryption, storage},
 };
@@ -421,13 +421,13 @@ impl ClaudeExecution {
                     config = config.mount_directory_reads(
                         bindings
                             .list
-                            .map(|binding| make(binding, DirectoryRead::List)),
+                            .map(|binding| make(binding.into(), DirectoryRead::List)),
                         bindings
                             .members
-                            .map(|binding| make(binding, DirectoryRead::Members)),
+                            .map(|binding| make(binding.into(), DirectoryRead::Members)),
                         bindings
                             .agents
-                            .map(|binding| make(binding, DirectoryRead::Agents)),
+                            .map(|binding| make(binding.into(), DirectoryRead::Agents)),
                     );
                 }
                 DirectoryGrant::Proposal { scope, read, list } => {
@@ -437,7 +437,7 @@ impl ClaudeExecution {
                         deep.clone(),
                         scope,
                         read,
-                        list.map(|binding| make(binding, DirectoryRead::List)),
+                        list.map(|binding| make(binding.into(), DirectoryRead::List)),
                         approval.ok_or(InferenceError::Forbidden)?,
                     ));
                 }
@@ -503,7 +503,7 @@ impl ClaudeExecution {
         } else if let Some(Session::Resume { continuation, .. }) = session {
             (
                 origin
-                    .mint_team_directory_resume(&mut transaction, &self.encryption, continuation)
+                    .mint_team_directory_resume(&mut transaction, &self.encryption, &continuation.into())
                     .await?,
                 DirectoryGrant::None,
             )
@@ -542,12 +542,12 @@ impl ClaudeExecution {
                 let mut proposal = None;
                 for read in DirectoryRead::APPROVAL_TOOLS {
                     match origin
-                        .mint_directory_proposal_for(&mut transaction, &self.encryption, read)
+                        .mint_directory_proposal_for(&mut transaction, &self.encryption, read.into())
                         .await
                     {
                         Ok((credential, scope, list)) => {
                             proposal =
-                                Some((credential, DirectoryGrant::Proposal { scope, read, list }));
+                                Some((credential, DirectoryGrant::Proposal { scope:scope.into(), read, list:list.map(Into::into) }));
                             break;
                         }
                         Err(InferenceError::Forbidden) => {}

@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     app::{
-        inference::contracts::InferenceError, services::native_capabilities as caps, skill::files,
+        inference::contracts::InferenceError, file_share::providers::services::native_capabilities as caps, file_share::providers::skill::files,
     },
     core::http::ApiError,
 };

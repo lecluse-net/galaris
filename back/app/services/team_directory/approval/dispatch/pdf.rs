@@ -1,21 +1,19 @@
 use super::*;
-use crate::app::image::pdf::{self, Authority, Context, Receipt, Request};
+use crate::app::services::providers::image::pdf::{self, Context, Receipt};
 
-struct Approved<'a> {
+pub(crate) struct Approved<'a> {
     claim: &'a Claim,
     key: &'a Encryption,
 }
 
-impl Authority for Approved<'_> {
-    async fn revalidate(
+impl Approved<'_> {
+    pub(crate) async fn recheck_authority(
         &self,
         db: &mut Tx<'_>,
-        _: Context<'_>,
-        _: Request<'_>,
     ) -> Result<bool, sqlx::Error> {
         Ok(Box::pin(self.claim.recheck(db, self.key)).await.is_ok())
     }
-    async fn record(&self, db: &mut Tx<'_>, receipt: &Receipt) -> Result<(), pdf::Error> {
+    pub(crate) async fn record_receipt(&self, db: &mut Tx<'_>, receipt: &Receipt) -> Result<(), pdf::Error> {
         let proposal = &self.claim.proposal;
         let DirectoryApprovalInput::Service(change) = &proposal.arguments else {
             return Err(pdf::Error::Denied);

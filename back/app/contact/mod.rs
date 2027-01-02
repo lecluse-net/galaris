@@ -19,7 +19,12 @@ mod keys;
 mod mail_key;
 pub(crate) mod mcp;
 mod merge;
+pub(crate) mod memory_port;
 mod models;
+#[cfg(not(any(test, galaris_coverage)))]
+use galaris_app_contact::phone;
+#[cfg(any(test, galaris_coverage))]
+mod phone;
 mod phone_key;
 mod privileges;
 pub(crate) mod reachable;

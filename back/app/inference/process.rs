@@ -22,13 +22,48 @@ use uuid::Uuid;
 const PURPOSE: &str = "process.exec";
 const BINARY: &str = "galaris.process.binary-answer/v1";
 
-use crate::app::process::capabilities::{self, ModelReply, ModelRequest, Occurrence, ProcessCall, Selector};
+use crate::core::events::{Request, Reply};
+
+pub enum Selector {
+    Gate {
+        profile: Option<i32>,
+        alternate: Option<i32>,
+    },
+    Text {
+        profile: Option<i32>,
+        tier: String,
+    },
+}
+
+pub struct ModelRequest<'a> {
+    pub pool: &'a PgPool,
+    pub run: Uuid,
+    pub node: Uuid,
+    pub agent: i32,
+    pub selector: &'a Selector,
+    pub prompt: &'a str,
+    pub inputs: &'a Value,
+    pub task: bool,
+    pub attempt: Uuid,
+    pub pending: Option<Uuid>,
+}
+
+pub enum ModelReply {
+    Waiting,
+    Deferred,
+    Failed,
+    Decided(Value),
+}
+
+
+pub(crate) static RECORD: Request<for<'a> fn((&'a mut PgConnection, Uuid, Uuid, Uuid, &'a str)) -> Reply<'a, Result<(), sqlx::Error>>> = Request::new("inference.record_process_attempt");
+pub(crate) static AUTHORIZE: Request<for<'a> fn((&'a mut PgConnection, &'a Decision, &'a str)) -> Reply<'a, Result<Option<Selector>, sqlx::Error>>> = Request::new("inference.authorize_process_decision");
 
 /// Evidence for the page of runs already authorized by Process.
-pub(crate) async fn calls(
+pub(crate) async fn calls<T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin>(
     db: &mut PgConnection,
     runs: &[Uuid],
-) -> Result<Vec<ProcessCall>, sqlx::Error> {
+) -> Result<Vec<T>, sqlx::Error> {
     if runs.is_empty() {
         return Ok(Vec::new());
     }
@@ -471,9 +506,8 @@ pub(crate) async fn profiles(db: &mut PgConnection) -> Result<Value, sqlx::Error
     )
 }
 
-pub(crate) fn subscribe() {
-    capabilities::CONSUMPTION.subscribe(|(db, runs, include_deleted)| Box::pin(async move {
-        sqlx::query_as("SELECT process_run_id AS run_id, work_id,
+pub(crate) async fn consumption<T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin>(db: &mut PgConnection, runs: &[Uuid], include_deleted: bool) -> Result<Vec<T>,sqlx::Error> {
+    sqlx::query_as("SELECT process_run_id AS run_id, work_id,
             CASE WHEN correlation_ref LIKE 'process-attempt:%' THEN correlation_ref END AS correlation_ref,
             count(*) AS calls, count(*) FILTER (WHERE cost_estimated) AS estimated_calls,
             sum(cost ORDER BY id)::float8 AS cost, sum(inference_cost ORDER BY id)::float8 AS inference_cost,
@@ -481,26 +515,14 @@ pub(crate) fn subscribe() {
             FROM public.llm_calls WHERE process_run_id=ANY($1) AND ($2 OR deleted_at IS NULL)
             GROUP BY 1,2,3")
             .bind(runs).bind(include_deleted).fetch_all(db).await
-    })).expect("unique Process consumption responder");
-    capabilities::WAITING_MODELS.subscribe(|(db, ids)| Box::pin(async move {
-        sqlx::query_scalar("SELECT id FROM public.llm_inferences WHERE id=ANY($1) AND status IN ('queued','running')")
-            .bind(ids).fetch_all(db).await
-    })).expect("unique pending model responder");
-    capabilities::STOP_INFERENCE.subscribe(|(db, run, node, attempt, id)| Box::pin(async move {
-        super::store::stop_process_decision(db, run, node, attempt, id).await
-            .map_err(|_| crate::core::http::ApiError::internal())
-    })).expect("unique inference cancellation responder");
-    capabilities::INFERENCE.subscribe(|(tx, request)| Box::pin(execute(tx, request)))
-        .expect("unique inference responder");
-    capabilities::MODEL_INPUT.subscribe(|(db, run, node, attempt)| Box::pin(occurrence_input(db, run, node, attempt)))
-        .expect("unique model input responder");
-    capabilities::CALLS.subscribe(|(db, runs)| Box::pin(calls(db, runs)))
-        .expect("unique model calls responder");
-    capabilities::PROFILES.subscribe(|db| Box::pin(profiles(db)))
-        .expect("unique profiles responder");
 }
 
-async fn execute(
+pub(crate) async fn waiting(db: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Uuid>,sqlx::Error> {
+    sqlx::query_scalar("SELECT id FROM public.llm_inferences WHERE id=ANY($1) AND status IN ('queued','running')")
+        .bind(ids).fetch_all(db).await
+}
+
+pub(crate) async fn execute(
     tx: &mut Transaction<'_, Postgres>,
     request: ModelRequest<'_>,
 ) -> Result<ModelReply, sqlx::Error> {
@@ -529,7 +551,7 @@ async fn execute(
     if d.budget_blocked(tx).await? {
         return Ok(ModelReply::Deferred);
     }
-    crate::app::process::record_attempt(tx, node, attempt, d.identity(), prompt).await?;
+    RECORD.emit((&mut **tx, node, attempt, d.identity(), prompt)).await.map_err(|e| sqlx::Error::Protocol(e.to_string()))??;
     if authorize_decision(tx, &d, prompt).await? && d.enqueue(tx, pool, prompt, inputs).await? {
         Ok(ModelReply::Waiting)
     } else {
@@ -540,37 +562,9 @@ async fn execute(
 pub(crate) async fn authorize_decision(
     db: &mut PgConnection, d: &Decision, prompt: &str,
 ) -> Result<bool, sqlx::Error> {
-    let occurrence = Occurrence {
-        run: d.run, node: d.node, agent: d.agent, attempt: d.attempt,
-        requester: d.requester, task: d.task, identity: d.identity(),
-    };
-    let Some(selector) = crate::app::process::authorize_decision(db, &occurrence, prompt).await? else {
+    let Some(selector) = AUTHORIZE.emit((&mut *db, d, prompt)).await.map_err(|e| sqlx::Error::Protocol(e.to_string()))?? else {
         return Ok(false);
     };
     Ok(resolve_selector(&selector, db).await? == Some((d.model, d.tier.clone()))
         && backup_model(&selector, db, d.model).await? == d.backup)
-}
-
-use crate::app::process::capabilities::CapabilityError;
-
-impl From<CapabilityError> for super::contracts::InferenceError {
-    fn from(error: CapabilityError) -> Self {
-        match error {
-            CapabilityError::InvalidRequest(detail) => Self::InvalidRequest(detail),
-            CapabilityError::Unavailable(detail) => Self::Unavailable(detail),
-            CapabilityError::Forbidden => Self::Forbidden,
-            CapabilityError::Storage => Self::Storage,
-        }
-    }
-}
-
-impl From<super::contracts::InferenceError> for CapabilityError {
-    fn from(error: super::contracts::InferenceError) -> Self {
-        use super::contracts::InferenceError;
-        match error {
-            InferenceError::InvalidRequest(detail) => Self::InvalidRequest(detail),
-            InferenceError::Forbidden | InferenceError::ConnectionDenied => Self::Forbidden,
-            _ => Self::Storage,
-        }
-    }
 }

@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 /// Hold only during lookup/publication, never across rendering or provider I/O.
 /// One lock per agent also serializes insertion and retention of bounded receipts.
-pub(crate) async fn lock_operation_memos(
+pub async fn lock_operation_memos(
     db: &mut Transaction<'_, Postgres>,
     agent: i32,
 ) -> Result<(), sqlx::Error> {
@@ -17,7 +17,7 @@ pub(crate) async fn lock_operation_memos(
     Ok(())
 }
 
-pub(crate) async fn read_operation_memo(
+pub async fn read_operation_memo(
     db: &mut Transaction<'_, Postgres>,
     agent: i32,
     key: &str,
@@ -34,7 +34,7 @@ pub(crate) async fn read_operation_memo(
 
 /// Called under the agent memo lock, in the same transaction as the File Share
 /// registry entry. The receipt contains metadata only, never provider/file bytes.
-pub(crate) async fn store_conversion_memo(
+pub async fn store_conversion_memo(
     db: &mut Transaction<'_, Postgres>,
     agent: i32,
     key: &str,

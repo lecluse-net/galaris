@@ -168,35 +168,6 @@ impl Html {
         });
         html::push_html(&mut self.0, events);
     }
-
-    fn list(&mut self, heading: &str, v: &Value, tools: bool) {
-        self.heading(heading);
-        let mut items = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for entry in v
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|v| v.is_string())
-        {
-            let label = escape(&text(entry));
-            if tools {
-                let element = format!("<li><code>{label}</code></li>");
-                if seen.insert(element.clone()) {
-                    items.push(element)
-                }
-            } else {
-                items.push(format!("<li>{label}</li>"))
-            }
-        }
-        if items.is_empty() {
-            self.0.push_str("<p><em>Non renseigné.</em></p>")
-        } else {
-            self.0.push_str("<ul>");
-            self.0.push_str(&items.concat());
-            self.0.push_str("</ul>");
-        }
-    }
 }
 
 pub(super) fn goal(owner: i32, v: &Value) -> Result<Draft, ProjectionError> {
@@ -256,78 +227,6 @@ pub(super) fn goal(owner: i32, v: &Value) -> Result<Draft, ProjectionError> {
         content: body.finish()?,
         keywords,
         metadata: json!({"projection_version":2,"source_kind":"goal","goal_id":v["id"],"agent_id":owner,"status":v["status"],"source_revision":v["revision"]}),
-    })
-}
-
-pub(super) fn cycle(owner: i32, goal: &Value, v: &Value) -> Result<Draft, ProjectionError> {
-    let sequence = inline(&v["sequence"]);
-    let title = format!("Cycle {sequence} — {}", inline(&goal["title"]));
-    let mut body = Html::new(
-        &title,
-        "Compte rendu généré automatiquement depuis un cycle de Goal Galaris. Le Goal, le cycle et sa Work restent les sources de vérité.",
-    );
-    let work = v["work_id"].as_str().map(|id| format!("galaris://work/{id}"));
-    body.bullets(
-        "Références",
-        &[
-            ("Cycle UUID", &v["id"]),
-            ("Goal UUID", &goal["id"]),
-            ("Numéro de cycle", &v["sequence"]),
-            ("Agent responsable", &json!(name(&goal["agent"]))),
-            ("Ressource Work", &json!(work)),
-            ("Libellé de Work", &v["label"]),
-        ],
-    );
-    body.bullets(
-        "État du cycle",
-        &[
-            ("Statut du cycle", &v["status"]),
-            ("Verdict", &v["verdict"]),
-            ("Statut de la Work", &v["work_status"]),
-            ("Progression constatée", &v["progress_changed"]),
-            ("Work terminée le", &v["work_finished_at"]),
-            ("Évaluation terminée le", &v["judge_finished_at"]),
-        ],
-    );
-    body.report("Compte rendu de progression", &v["progress_summary"]);
-    body.report("Résultat de la Work", &v["result"]);
-    body.list("Éléments de preuve", &v["evidence"], false);
-    body.report("Motif du verdict", &v["reason"]);
-    body.report("Contexte de continuation", &v["continuation_context"]);
-    body.list("Outils utilisés", &v["tools"], true);
-    let cost = |field: &str| json!(format!("{:.6}", v[field].as_f64().unwrap_or_default()));
-    body.bullets(
-        "Coûts techniques",
-        &[("Work", &cost("work_cost")), ("Évaluation", &cost("judge_cost"))],
-    );
-    body.report("Erreur", &v["error"]);
-    body.dates(v);
-    let mut keywords = [
-        "goal",
-        "objectif",
-        "cycle",
-        "report",
-        "compte-rendu",
-        "progress",
-        "progression",
-    ]
-    .map(String::from)
-    .to_vec();
-    keywords.extend([
-        format!("goal:{}", inline(&goal["id"])),
-        format!("goal-cycle:{}", inline(&v["id"])),
-        format!("cycle:{sequence}"),
-        format!("agent:{owner}"),
-        format!("status:{}", inline(&v["status"]).to_ascii_lowercase()),
-    ]);
-    if let Some(verdict) = v["verdict"].as_str() {
-        keywords.push(format!("verdict:{}", verdict.to_ascii_lowercase()));
-    }
-    Ok(Draft {
-        title,
-        content: body.finish()?,
-        keywords,
-        metadata: json!({"projection_version":2,"source_kind":"goal_cycle","goal_cycle_id":v["id"],"goal_id":goal["id"],"agent_id":owner,"sequence":v["sequence"],"status":v["status"],"verdict":v["verdict"],"work_id":v["work_id"]}),
     })
 }
 

@@ -8,8 +8,13 @@ mod analysis_transport;
 pub(crate) use analysis_transport::{DescriptionInput, describe};
 #[cfg(target_os="linux")]
 pub(crate) mod analysis;
-pub(crate) mod contracts;
+pub(crate) use galaris_app_multimedia::contracts;
 mod coordinator;
+#[cfg(not(test))]
+use galaris_app_multimedia::download;
+#[cfg(test)]
+use galaris_app_multimedia::transport;
+#[cfg(test)]
 mod download;
 mod durable_principal;
 mod models;
@@ -34,3 +39,5 @@ pub(crate) const MODULE: Module = Module {
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) mod mcp_port;

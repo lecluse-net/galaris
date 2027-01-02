@@ -6,7 +6,6 @@ use uuid::Uuid;
 #[derive(FromRow, Serialize)]
 struct Cycle {
     id: Uuid,
-    memory_item_id: Option<Uuid>,
     goal_id: Uuid,
     sequence: i32,
     trigger_kind: String,
@@ -95,7 +94,7 @@ pub(super) async fn list(
         return Ok(Some(CyclePage { items: Vec::new(), total, page, page_size }));
     }
     let items = sqlx::query_as(
-        "SELECT c.id, c.memory_item_id, c.goal_id, c.sequence, c.trigger_kind::text,
+        "SELECT c.id, c.goal_id, c.sequence, c.trigger_kind::text,
                 c.source_cycle_id, c.work_id, c.process_run_reference, c.process_run_engine,
                 c.process_finished_at, w.label AS work_label, w.status::text AS work_status,
                 CASE WHEN c.work_finished_at IS NULL THEN coalesce(w.cost, c.work_cost)
@@ -140,7 +139,7 @@ pub(super) async fn stop_failed_judgement(
         if let Some(work) = work {
             // This manual stop takes the current terminal revision under
             // the Work lock. It does not replay a previously observed result.
-            crate::app::orchestration::work::release_goal_judgement_for_terminal_work(db, work, None).await?;
+            crate::app::goal::execution_port::work::release_goal_judgement_for_terminal_work(db, work, None).await?;
         }
     }
     Ok(())

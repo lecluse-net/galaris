@@ -1,4 +1,5 @@
 use crate::modules::Module;
+use galaris_bridge_matrix::protocol;
 mod directory;
 pub(crate) mod voice;
 mod incoming;

@@ -18,11 +18,11 @@ pub(super) async fn reattach(
     let room = Uuid::new_v4();
     let (agent, connection, _, _) = create_room(pool, room, owner, "https://example.invalid").await;
     // The native worker mounts file_info and file_read through the source registry.
-    let _sources = crate::app::mcp::native::install_test_documentation(
+    let _sources = crate::app::chat::mcp_port::native::install_test_documentation(
         agent,
         crate::app::documentation::Snapshots::fixture(
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("app/mcp/tests/fixtures/documentation"),
+                .join("tests/backend/fixtures/documentation"),
             false,
         ),
     );

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 pub(crate) fn subscribe() {
     super::process_attachments::subscribe();
     DELIVERY.subscribe(|(tx, agent)| Box::pin(async move {
-        crate::app::services::native_capabilities::file_delivery_access(tx, agent).await?;
+        crate::app::file_share::providers::services::native_capabilities::file_delivery_access(tx, agent).await?;
         Ok(())
     })).expect("unique file delivery responder");
     ATTACHMENTS.subscribe(|(tx, room, agent, user, refs)| Box::pin(async move {
@@ -18,7 +18,7 @@ pub(crate) fn subscribe() {
     INSPECT.subscribe(|(state, actor, agent, uri)| Box::pin(super::can_inspect_source(state, actor, agent, uri)))
         .expect("unique source visibility responder");
     CHECK.subscribe(|(tx, agent, uri, expected, observation)| Box::pin(async move {
-        crate::app::services::native_capabilities::file_delivery_access(tx, agent).await?;
+        crate::app::file_share::providers::services::native_capabilities::file_delivery_access(tx, agent).await?;
         if observation && super::resource_directory::handles(uri) {
             super::resource_directory::authorize_observation(tx, agent, &[uri], false).await?;
             return Ok(true);

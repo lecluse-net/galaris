@@ -7,7 +7,7 @@ use sqlx::{Postgres, Transaction};
 use crate::app::{
     documentation::{self, Corpus, SourceError},
     inference::contracts::InferenceError,
-    services::native_capabilities::documentation_file_read_access,
+    file_share::providers::services::native_capabilities::documentation_file_read_access,
 };
 
 const DEFAULT_MAX_CHARS: usize = 20_000;

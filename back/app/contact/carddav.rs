@@ -4,7 +4,7 @@ use crate::{
         resources::{Reader, require_carddav, unavailable},
         runtime::carddav_values,
     },
-    bridge::calendar::{
+    app::calendar::provider::{
         caldav::{self, Error, Provider, carddav},
         transport::{self, Authorization},
     },

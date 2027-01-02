@@ -85,7 +85,7 @@ pub(crate) async fn authorize_listing(
         if tool != "file_list" || uri != ROOT { return Err(DENIED); }
         (limit, cursor)
     };
-    crate::app::services::native_capabilities::documentation_accounts(tx, agent, "file_list").await?;
+    crate::app::file_share::providers::services::native_capabilities::documentation_accounts(tx, agent, "file_list").await?;
     let after = (!cursor.is_empty()).then(|| Uuid::parse_str(&cursor)).transpose().map_err(|_| DENIED)?;
     let entries = page[if search { "hits" } else { "entries" }].as_array()
         .filter(|v| v.len() <= limit).ok_or(DENIED)?;
@@ -245,7 +245,7 @@ async fn listing(
     .await
     .map_err(|_| InferenceError::Storage)?;
     let more = rows.len() > limit;
-    use crate::app::{connection::capabilities::State, services::native_capabilities as caps};
+    use crate::app::{connection::capabilities::State, file_share::providers::services::native_capabilities as caps};
     let (service, connection) = caps::documentation_accounts(tx, agent, "file_list")
         .await?
         .primary;
@@ -254,8 +254,8 @@ async fn listing(
         service,
         Some(connection),
         &[
-            &caps::FILE_INFO,
-            &caps::FILE_READ,
+            &crate::app::file_share::tools::FILE_INFO,
+            &crate::app::file_share::tools::FILE_READ,
             caps::DocumentRead::Search.tool(),
         ],
     )

@@ -1,5 +1,4 @@
 use crate::{
-    app::mcp,
     core::{
         authorize,
         http::{ApiError, AppState},
@@ -92,7 +91,9 @@ async fn usage(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = state.pool.begin().await?;
-    let agent = mcp::accounting_agent(&mut tx, &headers).await?;
+    #[cfg(test)]
+    crate::bind_domain_adapters();
+    let agent = super::source_requests::ACCOUNTING_AGENT.emit((&mut *tx, &headers)).await.expect("accounting agent bound at startup")?;
     if agent.is_none() {
         let actor = actor?;
         if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["LLM_API_ACCESS"]).await? {

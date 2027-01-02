@@ -4,6 +4,7 @@
 //! and the matching Work or Conversation checkpoint. The human decision and the
 //! subsequent consumption are independent transitions in that scope.
 
+use crate::app::services::providers;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{FromRow, Postgres, Transaction};
@@ -33,7 +34,7 @@ pub(crate) use generation::generation;
 pub(crate) mod inspection;
 use crate::app::services::native_capabilities::Inspection;
 use crate::app::services::native_capabilities::search;
-use crate::app::orchestration::work::inference::tool_effects::service_skill;
+use crate::app::services::execution_port::work::inference::tool_effects::service_skill;
 mod history;
 mod inactive;
 pub(crate) mod native;
@@ -91,8 +92,8 @@ impl From<DeepContext> for ApprovalContext {
 }
 
 impl ApprovalContext {
-    fn file_origin(self) -> Result<(crate::app::file_share::creation::Origin, i32), InferenceError> {
-        use crate::app::file_share::creation::Origin;
+    fn file_origin(self) -> Result<(providers::file_share::creation::Origin, i32), InferenceError> {
+        use providers::file_share::creation::Origin;
         match self {
             Self::Deep(c) => Ok((Origin::Deep(c.submission_id), c.requester_user_id)),
             Self::Work {work_id, requester_user_id, ..} => Ok((Origin::Work(work_id), requester_user_id)),
@@ -166,7 +167,7 @@ pub(crate) enum DirectoryApprovalInput {
     Console(crate::app::services::native_capabilities::console::Operation, Value, [u8; 32]),
     Browser(&'static crate::app::services::native_capabilities::Tool, Value, Option<[u8; 32]>),
     SearchWeb(Value),
-    Mail(crate::app::messenger::mail::approval::Proposal),
+    Mail(providers::messenger::mail::approval::Proposal),
     List(TeamList),
     Members(TeamMembers),
     Agents(crate::app::agent::directory::AgentList),
@@ -387,7 +388,7 @@ impl DirectoryApprovalProposal {
     }
 
     fn file_change(&self) -> Option<(Option<crate::app::services::native_capabilities::FileChange>, &Value)> {
-        use crate::app::{file_share::tools, services::native_capabilities::ServiceChange};
+        use crate::app::{services::providers::file_share::tools, services::native_capabilities::ServiceChange};
         match &self.arguments {
             DirectoryApprovalInput::CreateFile(args) if self.service_skill().is_none() && tools::connected_creation(args) =>
                 Some((None, args)),
@@ -407,7 +408,7 @@ impl DirectoryApprovalProposal {
 
     pub(crate) async fn copy_plan(
         &self, db: &mut Tx<'_>, key: &Encryption,
-    ) -> Result<crate::app::file_share::tools::Change, InferenceError> {
+    ) -> Result<providers::file_share::tools::Change, InferenceError> {
         if !self.overwrite_copy() {
             return Err(InferenceError::Forbidden);
         }
@@ -417,7 +418,7 @@ impl DirectoryApprovalProposal {
         if checked.missing_reference || checked.mode == PolicyMode::Disabled {
             return Err(InferenceError::Forbidden);
         }
-        Box::pin(crate::app::file_share::tools::Change::prepare(
+        Box::pin(providers::file_share::tools::Change::prepare(
             db, self.agent_id, requester, op, args, key,
         )).await
     }
@@ -443,7 +444,7 @@ impl DirectoryApprovalProposal {
             DirectoryApprovalInput::Console(op, _, _) => Action::Console(*op),
             DirectoryApprovalInput::Browser(tool, _, _) => Action::Browser(tool),
             DirectoryApprovalInput::SearchWeb(_) => Action::SearchWeb,
-            DirectoryApprovalInput::Mail(item)=>match item.operation(){crate::app::messenger::mail_tools::Read::Change(op)=>Action::MailChange(op),_=>Action::MailProcess},
+            DirectoryApprovalInput::Mail(item)=>match item.operation(){providers::messenger::mail_tools::Read::Change(op)=>Action::MailChange(op),_=>Action::MailProcess},
             DirectoryApprovalInput::List(_) => Action::List,
             DirectoryApprovalInput::Members(_) => Action::Members,
             DirectoryApprovalInput::Agents(_) => Action::Agents,
@@ -723,7 +724,7 @@ async fn snapshot_for(
     } else if let DirectoryApprovalInput::Console(op, args, expected) = &proposal.arguments {
         match proposal.context {
             ApprovalContext::Work { work_id, requester_user_id, .. } if requester_user_id == owner.user_id => {
-                if crate::app::orchestration::work::skill_admission::authorized(db, proposal.agent_id, work_id).await?.is_some() {
+                if crate::app::services::execution_port::work::skill_admission::authorized(db, proposal.agent_id, work_id).await?.is_some() {
                     return Err(InferenceError::Forbidden);
                 }
             }
@@ -749,7 +750,7 @@ async fn snapshot_for(
             return Err(InferenceError::Forbidden);
         };
         if requester_user_id != owner.user_id
-            || crate::app::orchestration::work::skill_admission::authorized(db, proposal.agent_id, work_id).await?.is_some()
+            || crate::app::services::execution_port::work::skill_admission::authorized(db, proposal.agent_id, work_id).await?.is_some()
         {
             return Err(InferenceError::Forbidden);
         }
@@ -778,7 +779,7 @@ async fn snapshot_for(
         let mut tool = json!({"code":"browser", "search":plan.snapshot()});
         // A Service generation Work may lose its original role while waiting
         // for approval or between the committed claim and the network call.
-        if let Some(work_id) = work && let Some(target) = crate::app::orchestration::work::skill_admission::authorized(
+        if let Some(work_id) = work && let Some(target) = crate::app::services::execution_port::work::skill_admission::authorized(
             db, proposal.agent_id, work_id,
         ).await? {
             tool["service_skill"] = Value::String(target);
@@ -815,12 +816,12 @@ async fn snapshot_for(
         let (_, requester) = proposal.context.file_origin()?;
         let mut cfg = configuration::file_sharing(db, scope).await?;
         if let Some((op, input)) = proposal.file_change() {
-            let plan = Box::pin(crate::app::file_share::tools::Change::prepare(
+            let plan = Box::pin(providers::file_share::tools::Change::prepare(
                 db, proposal.agent_id, requester, op, input, encryption,
             )).await?;
             cfg.tool["destination"] = plan.proof();
         } else {
-            crate::app::file_share::creation::validate(db, proposal.agent_id, Some(requester), args).await?;
+            providers::file_share::creation::validate(db, proposal.agent_id, Some(requester), args).await?;
         }
         cfg
     } else {
@@ -1147,7 +1148,7 @@ async fn reserve_snapshot(
         let observed = request.copy_observation.as_ref().ok_or(InferenceError::Forbidden)?;
         let (op, args) = proposal.file_change().ok_or(InferenceError::Forbidden)?;
         let (_, requester) = proposal.context.file_origin()?;
-        let mut plan = Box::pin(crate::app::file_share::tools::Change::prepare(
+        let mut plan = Box::pin(providers::file_share::tools::Change::prepare(
             db, proposal.agent_id, requester, op, args, encryption,
         )).await?;
         plan.bind_copy(observed.clone())?;
@@ -1190,7 +1191,7 @@ async fn reserve_snapshot(
         && matches!(proposal.arguments,DirectoryApprovalInput::List(_)|DirectoryApprovalInput::Members(_)|DirectoryApprovalInput::Agents(_))
         && snapshot.arguments.bytes().all(|c| c.is_ascii_alphanumeric() || b"{}[]\":,_ -".contains(&c)) {
         let detail=format!("Work {work_id}\n{name} {}",snapshot.arguments);
-        use crate::app::messenger::questions::{publish,Prompt};
+        use providers::messenger::questions::{publish,Prompt};
         publish(db,Prompt::Directory(proposal.agent_id, requester_user_id, id, &detail, work_id)).await?;
     }
     snapshot.request(encryption, proposal, id, ApprovalStatus::Pending)
@@ -1399,7 +1400,7 @@ async fn complete_locked(
                 .await?;
             #[cfg(target_os="linux")]
             let current=if change.op==crate::app::services::native_capabilities::ServiceChange::GenerateImage{
-                Box::pin(crate::app::image::generation::delegated::after(db,proposal.agent_id,request_id,current)).await?
+                Box::pin(providers::image::generation::delegated::after(db,proposal.agent_id,request_id,current)).await?
             }else{current};
             let expected = receipt.account_after.as_deref().ok_or(InferenceError::Forbidden)?;
             // Older receipts carry the entire post-write snapshot. Accept
@@ -1413,7 +1414,7 @@ async fn complete_locked(
             }
             #[cfg(target_os="linux")]
             if change.op==crate::app::services::native_capabilities::ServiceChange::PdfPage{
-                Box::pin(crate::app::image::pdf::approval::verify(db,proposal.agent_id,change.work,&change.args,&receipt.content)).await?;
+                Box::pin(providers::image::pdf::approval::verify(db,proposal.agent_id,change.work,&change.args,&receipt.content)).await?;
             }
         }
         if let DirectoryApprovalInput::AgentAdmin(change) = &proposal.arguments {
@@ -1455,7 +1456,7 @@ async fn complete_locked(
                 return Err(InferenceError::Forbidden);
             };
             let (origin, requester) = proposal.context.file_origin()?;
-            crate::app::file_share::creation::verify(db, proposal.agent_id, Some(requester),
+            providers::file_share::creation::verify(db, proposal.agent_id, Some(requester),
                 origin, proposal.operation_id, args, uri).await?;
         }
         return receipt.outcome(proposal.read());
@@ -1472,7 +1473,7 @@ async fn complete_locked(
         DirectoryReadOutcome::Page(content.clone())
     } else if let DirectoryApprovalInput::CreateFile(args) = &proposal.arguments {
         let (origin, requester) = proposal.context.file_origin()?;
-        let content = crate::app::mcp::native::create_file(
+        let content = providers::mcp::native::create_file(
             db, proposal.agent_id, Some(requester), origin, proposal.operation_id, args.clone(),
         ).await?;
         DirectoryReadOutcome::Page(content)
@@ -1494,10 +1495,10 @@ async fn complete_locked(
             let uri=data["uri"].as_str().ok_or(InferenceError::Storage)?;
             // A shared document can change without becoming a product of this Work.
             if let Some((title, revision)) =
-                crate::app::document::file_change::artifact(db, proposal.agent_id, work_id, uri)
+                providers::document::file_change::artifact(db, proposal.agent_id, work_id, uri)
                     .await?
             {
-                crate::app::orchestration::work::inference::tool_effects::record_file(
+                crate::app::services::execution_port::work::inference::tool_effects::record_file(
                     db,
                     work_id,
                     proposal.operation_id,

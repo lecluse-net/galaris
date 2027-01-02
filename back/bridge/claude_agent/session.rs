@@ -18,7 +18,7 @@ use crate::app::services::team_directory::WIRE_NAME;
 
 mod pending;
 pub(crate) use pending::{
-    PendingToolSession, ToolContinuation, ToolDecision, ToolHistoryEntry, tool_history_commitment,
+    PendingToolSession, ToolContinuation, ToolDecision,
     tool_history_commitment_for,
 };
 
@@ -32,12 +32,7 @@ pub(crate) struct TextSession {
     transcript: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ToolExchange {
-    pub id: String,
-    pub arguments: Map<String, Value>,
-    pub content: String,
-}
+pub(crate) use crate::app::inference::embedded_requests::ToolExchange;
 
 #[derive(Debug)]
 struct Projected {

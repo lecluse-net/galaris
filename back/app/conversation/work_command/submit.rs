@@ -4,10 +4,10 @@ use super::*;
 use crate::app::{
     conversation::inference::RoundClaim,
     dispatch::Effort,
-    orchestration::checkpoint::effects::EffectCall,
+    conversation::execution_port::checkpoint::effects::EffectCall,
     messenger::native_input,
     services::native_capabilities as caps,
-    orchestration::work::{
+    conversation::execution_port::work::{
         chat_admission::{self, Submission},
         progress,
     },
@@ -227,7 +227,7 @@ pub(crate) async fn submit(
     source: Source,
     call: &EffectCall,
     encryption: &Encryption,
-    reads: &[crate::app::mcp::native::ToolReceipt],
+    reads: &[crate::app::conversation::mcp_port::native::ToolReceipt],
 ) -> Result<Value, InferenceError> {
     let conflict = |code: &str| {
         let mut reply = json!({"created":false,"action":"CONFLICT","conflict":code});

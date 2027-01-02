@@ -217,7 +217,7 @@ fn configured<T>(model: Result<T, AdmissionError>) -> Result<Option<T>, ApiError
     }
 }
 
-use crate::app::multimedia::provider::supported_model;
+use crate::app::services::providers::multimedia::provider::supported_model;
 
 #[cfg(test)]
 #[path = "../tests/inventory_router/visibility/mod.rs"]

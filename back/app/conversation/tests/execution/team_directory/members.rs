@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::app::{
-    conversation::deep_text_admission, orchestration::checkpoint::Checkpoint,
+    conversation::deep_text_admission, conversation::execution_port::checkpoint::Checkpoint,
     messenger::native_input::lock_target,
 };
 

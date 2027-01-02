@@ -65,13 +65,11 @@ impl EditorEndpoint {
     }
 }
 
-pub(crate) fn navigation(file: Option<&str>, view: Option<&str>) -> Value {
-    vscode::navigation(file, view)
-}
-
-pub(crate) fn encode_path(path: &str) -> Result<String, ApiError> {
-    vscode::encode_path(path)
-}
+#[cfg(any(test, galaris_coverage))]
+mod navigation;
+#[cfg(not(any(test, galaris_coverage)))]
+use galaris_app_code_server::navigation;
+pub(crate) use navigation::{encode_path, navigation};
 
 /// Supply only the editor portion of the shared signed release.
 pub(crate) struct Payload;

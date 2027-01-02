@@ -167,7 +167,7 @@ impl InferenceStore {
         if admission.provider_code != Some(crate::modules::SUBSCRIPTION.code)
             || proof.is_rejected_call_retry()
                 != matches!(followup, Some(NativeCodexFollowup::Refresh(_)))
-            || !source.matches_journal(lease.inference_id, &authority, admission.agent_id, request)
+            || !<crate::inference_bindings::Bindings as crate::app::inference::round_requests::RoundSources>::matches_journal(source, lease.inference_id, &authority, admission.agent_id, request)
             || admission.conversation_round_id != Some(round_id)
             || admission.run_id != request.run_id
             || admission.llm_id != request.llm_id
@@ -276,7 +276,7 @@ fn codex_scope(operation: &Operation) -> Result<Option<CodexScope>, StoreError> 
             Some(CodexScope::NativeRound(round_id))
         }
         InferenceOrigin::Conversation { round_id }
-            if crate::app::conversation::work_command::worker::is_preparation_operation(
+            if (crate::app::inference::source_requests::sources().preparation_operation)(
                 operation.id,
                 &operation.request,
                 &authority,

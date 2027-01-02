@@ -150,7 +150,7 @@ pub(crate) async fn uploads(
     manager: i32,
     request: &mut Value,
 ) -> Result<Option<((i32, i32), rest::uploads::Uploads)>, crate::app::inference::contracts::InferenceError> {
-    use crate::app::{file_share, inference::contracts::InferenceError};
+    use crate::app::{services::providers::file_share, inference::contracts::InferenceError};
     const INVALID: InferenceError =
         InferenceError::InvalidRequest("Choose a single REST body and supply readable file URIs.");
     let Some((mut uploads, files)) = rest::uploads::parse(request).map_err(|_| INVALID)? else {

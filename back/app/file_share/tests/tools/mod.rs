@@ -221,9 +221,9 @@ async fn postgres_file_tools_rebind_exact_account() -> Result<(), Box<dyn std::e
         .bind(owner).execute(&pool).await?;
     let append = json!({"uri":"test-dav://Archive/Notes%20A.txt","content":" and stone"});
     assert!(connected_change(&append));
-    for op in [caps::FileChange::Write, caps::FileChange::Edit] {
+    for op in [FileChange::Write, FileChange::Edit] {
         let mut args = append.clone();
-        if op == caps::FileChange::Edit {
+        if op == FileChange::Edit {
             args["start_line"] = json!(1);
             args["end_line"] = json!(1);
         }
@@ -249,7 +249,7 @@ async fn postgres_file_tools_rebind_exact_account() -> Result<(), Box<dyn std::e
             &mut tx,
             agent,
             owner,
-            Some(caps::FileChange::Append),
+            Some(FileChange::Append),
             &args,
             &key,
         )
@@ -282,11 +282,11 @@ async fn postgres_file_tools_rebind_exact_account() -> Result<(), Box<dyn std::e
     let mut tx = pool.begin().await?;
     // Reconstruct the proposal from the caller's original arguments after
     // reservation. Only the encrypted authorization knows the prior version.
-    use crate::app::services::{service_change, team_directory::approval};
+    use crate::app::file_share::providers::services::{service_change, team_directory::approval};
     sqlx::query("INSERT INTO connection_function_state(connection_id,function_name,enabled,state)
          VALUES($1,'file_copy',true,'enabled')")
         .bind(native.1).execute(&mut *tx).await?;
-    let op = caps::ServiceChange::File(caps::FileChange::Copy);
+    let op = caps::ServiceChange::File(FileChange::Copy);
     let permit = service_change::grant(&mut tx, agent, op).await?;
     let operation = uuid::Uuid::new_v4();
     let original = approval::DirectoryApprovalProposal {
@@ -323,7 +323,7 @@ async fn postgres_file_tools_rebind_exact_account() -> Result<(), Box<dyn std::e
         &mut tx,
         agent,
         owner,
-        Some(caps::FileChange::Copy),
+        Some(FileChange::Copy),
         &args,
         &key,
     )
@@ -333,7 +333,7 @@ async fn postgres_file_tools_rebind_exact_account() -> Result<(), Box<dyn std::e
     for previous in [0, 1] {
         let mut tx = pool.begin().await?;
         let mut stale = Change::prepare(
-            &mut tx, agent, owner, Some(caps::FileChange::Copy), &args, &key,
+            &mut tx, agent, owner, Some(FileChange::Copy), &args, &key,
         ).await?;
         tx.commit().await?;
         version.store(previous, std::sync::atomic::Ordering::SeqCst);
@@ -359,7 +359,7 @@ async fn postgres_file_tools_rebind_exact_account() -> Result<(), Box<dyn std::e
             &mut pool.begin().await?,
             agent,
             owner,
-            Some(caps::FileChange::Copy),
+            Some(FileChange::Copy),
             &args,
             &key
         )
@@ -456,18 +456,18 @@ async fn postgres_connected_blob_mutations_use_issued_keys_and_keep_account_chec
     for (n, (operation, args)) in [
         (None, create.clone()),
         (
-            Some(caps::FileChange::Write),
+            Some(FileChange::Write),
             json!({"uri":uri,"content":"Synthetic blob body"}),
         ),
         (
-            Some(caps::FileChange::Write),
+            Some(FileChange::Write),
             json!({
                 "uri":format!("test-blob://{base}/api/workspaces/team/blobs/key%3F%230"),
                 "content":"Synthetic blob body"
             }),
         ),
         (
-            Some(caps::FileChange::Copy),
+            Some(FileChange::Copy),
             json!({"source":uri,"destination":"test-blob://team","name":"copy.txt"}),
         ),
     ]
@@ -488,7 +488,7 @@ async fn postgres_connected_blob_mutations_use_issued_keys_and_keep_account_chec
         &mut pool.begin().await?,
         agent,
         owner,
-        Some(caps::FileChange::Write),
+        Some(FileChange::Write),
         &stale,
         &key,
     )

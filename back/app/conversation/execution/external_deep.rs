@@ -14,12 +14,12 @@ use super::{
 use crate::{
     app::services::runtime_grants,
     app::{
-        agent::dialogue::lock_human_dialogue_for_role, orchestration::execution::managed,
+        agent::dialogue::lock_human_dialogue_for_role, conversation::execution_port::execution::managed,
         conversation::{
             deep_text_admission as deep,
             text_admission::{self, TextRejection, Turn},
         },
-        inference::contracts::{AIResult, InferenceError, PromptMessage}, orchestration::events::redacted_failure,
+        inference::contracts::{AIResult, InferenceError, PromptMessage}, conversation::execution_port::events::redacted_failure,
         harnesses::external::{self, DRIVER, Endpoint},
         messenger::{
             native_input::{self, Target, context::{self, Audience}},
@@ -607,7 +607,7 @@ async fn run(
 ) -> Result<(), TextRejection> {
     let mut changes = crate::app::inference::store::Changes::new(job.lease);
     if let Some(request) = transition(&pool, job, key.as_deref(), Phase::Start).await? {
-        let answer = crate::app::orchestration::events::AgentAttempt {
+        let answer = crate::app::conversation::execution_port::events::AgentAttempt {
             call_id: request.call_id,
             attempt_id: job.id,
         }

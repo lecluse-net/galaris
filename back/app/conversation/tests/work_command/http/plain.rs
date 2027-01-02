@@ -262,11 +262,10 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
         listener.local_addr().unwrap(),
         source.room
     );
-    let app = message_router::routes()
-        .merge(crate::app::chat::activity_router::routes())
+    let app = crate::chat_fixture::activity()
         .merge(crate::app::inference::call_router::routes())
         .merge(crate::app::conversation::rounds::routes())
-        .merge(crate::app::orchestration::work::native_router::routes())
+        .merge(crate::app::conversation::execution_port::work::native_router::routes())
         .merge(retry::gateway(&fixture))
         .with_state(state);
     let server = tokio::spawn(async move {

@@ -5,7 +5,7 @@ use crate::app::{
         delivery::{Send, files::Pending},
         summary,
     },
-    orchestration::work::inference::tool_effects,
+    mcp::execution_port::work::inference::tool_effects,
 };
 use serde_json::json;
 const DENIED: InferenceError = InferenceError::Forbidden;

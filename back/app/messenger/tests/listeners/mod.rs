@@ -170,7 +170,8 @@ async fn postgres_messenger_listeners_reconcile_and_resume_telegram() {
         accounts.retain(|id, _| *id == connection);
         reconcile(listeners, accounts, |scope| {
             tokio::spawn(
-                crate::bridge::telegram::live::POLLING_PEER.scope(origin.clone(), receive(state.clone(), scope)),
+                crate::app::messenger::bridge_fixtures::polling_peer()
+                    .scope(origin.clone(), receive(state.clone(), scope)),
             )
         })
         .await;

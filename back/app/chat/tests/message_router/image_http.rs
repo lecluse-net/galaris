@@ -171,7 +171,7 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
         crate::core::user::Actor::authenticate(&state, &axum::http::HeaderMap::new(), &bearer)
             .await
             .unwrap();
-    let ctx = crate::app::orchestration::execution::Context {
+    let ctx = crate::app::chat::execution_port::execution::Context {
         pool: &pool,
         actor: &operator,
         key: None,
@@ -345,7 +345,7 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
         cancel_first.clone(),
     ));
     wait_fragment(&pool, active).await;
-    use crate::app::inference::store::approvals::tests::snapshot as execution_snapshot;
+    use crate::app::chat::execution_port::approval_checks::snapshot as execution_snapshot;
     let draft = Box::pin(execution_snapshot(&ctx, active)).await;
     assert_eq!(draft["blocks"], json!([]));
     assert!(draft.get("latest").is_none());
@@ -486,7 +486,7 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
     assert!(!delivered);
     assert_eq!(result["success"], false);
     assert!(!result.to_string().contains(FRAGMENT));
-    use crate::app::orchestration::execution::{get, wire};
+    use crate::app::chat::execution_port::execution::{get, wire};
     let read = wire::Get::try_from(json!({"version":1,"type":"get","request_id":Uuid::new_v4(),
         "execution_id":revoked_attempt}))
     .unwrap();

@@ -292,7 +292,7 @@ pub(crate) async fn review(
     else {
         return Ok(None);
     };
-    let token = crate::app::mcp::lock_visible_token(db, agent, proposal.token)
+    let token = crate::app::services::providers::mcp::lock_visible_token(db, agent, proposal.token)
         .await
         .map_err(|_| InferenceError::Storage)?;
     if token.is_none() || proposal.request != request {

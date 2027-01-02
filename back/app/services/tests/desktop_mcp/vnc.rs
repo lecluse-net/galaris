@@ -1,12 +1,13 @@
+use crate::app::inference::rig::ProviderProtocol as _;
 use super::*;
 use crate::app::{
     documentation::Snapshots,
     inference::contracts::{DriverEvent, InferenceDriver, InferenceRequest},
     inference::rig::{
-        RigDriver, RigProtocol, RigProviderSettings, ToolTurn,
+        ModelDriver, PhysicalCall, RigDriver, RigProtocol, RigProviderSettings, ToolTurn,
         scripted::{Exchange, Reply, ScriptedRig},
     },
-    mcp,
+    services::providers::mcp,
     services::external_mcp as remote,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -592,7 +593,7 @@ async fn desktop_scenario(fail_after_control: bool) -> Result<(), Box<dyn std::e
     // Hold the room as a concurrent message post does. The heartbeat must
     // leave the session readable until that post has recorded its source.
     let mut posting = pool.begin().await?;
-    assert!(crate::app::messenger::native_input::lock_post_target(&mut posting, room, user)
+    assert!(crate::app::services::providers::messenger::native_input::lock_post_target(&mut posting, room, user)
         .await.unwrap().is_some());
     socket.send(Message::Text(json!({"ready":true}).to_string().into())).await?;
     tokio::time::timeout(Duration::from_secs(10), async {

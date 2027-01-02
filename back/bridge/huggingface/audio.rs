@@ -2,7 +2,8 @@
 use serde_json::Value;
 use url::Url;
 
-use crate::app::{inference::contracts::InferenceError, llm::provider_resources};
+use crate::app::llm::provider_resources;
+use galaris_app_inference::error::WireError;
 
 pub(crate) struct AudioRoute {
     pub endpoint: Url,
@@ -10,8 +11,8 @@ pub(crate) struct AudioRoute {
     pub native: bool,
 }
 
-fn unavailable() -> InferenceError {
-    InferenceError::Unavailable("Hugging Face has no live route for this audio model.")
+fn unavailable() -> WireError {
+    WireError::Unavailable("Hugging Face has no live route for this audio model.")
 }
 
 pub(crate) async fn audio_route(
@@ -19,9 +20,9 @@ pub(crate) async fn audio_route(
     key: &str,
     model: &str,
     task: &str,
-) -> Result<AudioRoute, InferenceError> {
+) -> Result<AudioRoute, WireError> {
     if key.is_empty() {
-        return Err(InferenceError::Unavailable(
+        return Err(WireError::Unavailable(
             "A Hugging Face inference token is required.",
         ));
     }
@@ -58,7 +59,7 @@ fn from_mapping(
     short: &str,
     selected: Option<&str>,
     task: &str,
-) -> Result<AudioRoute, InferenceError> {
+) -> Result<AudioRoute, WireError> {
     let mut origin = Url::parse("https://router.huggingface.co/").expect("pinned URL");
     for provider in ["hf-inference", "deepinfra"] {
         if selected.is_some_and(|selected| selected != provider)

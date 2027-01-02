@@ -226,7 +226,7 @@ pub(super) async fn managed(
         tx.commit().await?;
     }
     if !is_data
-        && crate::app::memory::enqueue_document_projection(&state.pool, id)
+        && crate::app::document::memory_port::enqueue_document_projection(&state.pool, id)
             .await
             .is_err()
     {
@@ -501,7 +501,7 @@ pub(crate) async fn create_room_document(
     )
     .await?;
     let id = document.id;
-    crate::app::memory::stage_document_structure(tx, &[id], &[]).await?;
+    crate::app::document::memory_port::stage_document_structure(tx, &[id], &[]).await?;
     Ok(json!({
         "id":id,"uri":format!("document://{id}"),"label":title,
         "revision":document.revision,"updated_at":document.updated_at,"source_work_id":null,

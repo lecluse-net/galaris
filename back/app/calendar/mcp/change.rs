@@ -139,7 +139,7 @@ pub(crate) async fn snapshot(
     let (id, uid) = target(args)?;
     if let Some(contact) = args["contact_id"].as_str() {
         let contact = contact.parse::<Uuid>().map_err(|_| INVALID)?;
-        if !crate::app::contact::reference::validate(tx, agent, contact)
+        if !crate::app::calendar::contact_reference::validate(tx, agent, contact)
             .await
             .map_err(storage)?
         {

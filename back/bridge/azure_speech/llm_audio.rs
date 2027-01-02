@@ -1,17 +1,17 @@
-use crate::app::inference::contracts::InferenceError;
-use crate::app::inference::speech_transport::{SpeechWire, Synthesis, failed, path};
+use galaris_app_inference::error::WireError;
+use galaris_app_inference::synthesis::{SpeechWire, Synthesis, failed, path};
 pub(crate) struct Playback;
 #[async_trait::async_trait]
 impl SpeechWire for Playback {
-    fn endpoint(&self, base: &str, config: &serde_json::Value) -> Result<String, InferenceError> {
-        super::endpoint(base, config).ok_or(InferenceError::Unavailable(
+    fn endpoint(&self, base: &str, config: &serde_json::Value) -> Result<String, WireError> {
+        super::endpoint(base, config).ok_or(WireError::Unavailable(
             "A valid Azure Speech region is required.",
         ))
     }
     async fn encode(
         &self,
         request: Synthesis<'_>,
-    ) -> Result<(reqwest::RequestBuilder, String), InferenceError> {
+    ) -> Result<(reqwest::RequestBuilder, String), WireError> {
         let Synthesis {
             client,
             credential,

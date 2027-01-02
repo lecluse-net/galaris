@@ -2,7 +2,6 @@
 //! continuation. Mirror the owner's committed send and settlement here without
 //! creating a second provider lease, queue consumer or physical billing row.
 use super::*;
-use crate::app::harnesses::external::DRIVER;
 
 pub(crate) fn is_managed(authority: &InferenceAuthority) -> bool {
     let Some(proof) = &authority.origin_claim else {
@@ -20,7 +19,7 @@ pub(crate) fn is_managed(authority: &InferenceAuthority) -> bool {
         Some("conversation") if proof["kind"] == "deep" => proof,
         _ => return false,
     };
-    claim["driver"] == DRIVER && claim.get("model_id") == Some(&Value::Null)
+    claim["driver"] == super::super::source_requests::sources().external_driver && claim.get("model_id") == Some(&Value::Null)
 }
 
 async fn locked(

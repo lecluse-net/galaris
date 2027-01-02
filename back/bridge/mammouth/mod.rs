@@ -1,9 +1,8 @@
 use crate::app::llm::provider_catalog::ProviderProfile;
-use crate::modules::Module;
 
-pub(crate) mod native_image;
+pub mod native_image;
 
-pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
+pub const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
     adapter: &llm::PROVIDER_MANAGEMENT,
     code: "mammouth",
     display_name: "Mammouth AI",
@@ -29,8 +28,6 @@ pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
     management_key_url: None,
 };
 
-pub(crate) const MODULE: Module = Module::new("bridge.mammouth");
+pub mod llm;
 
-pub(crate) mod llm;
-
-pub(crate) mod catalog;
+pub mod catalog;

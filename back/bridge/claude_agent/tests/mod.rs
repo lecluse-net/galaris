@@ -402,7 +402,7 @@ async fn large_frames_are_read_to_completion_but_malformed_json_is_rejected() {
     let mut output = FrameReader::new(BufReader::with_capacity(2 * 1024, bytes.as_slice()));
     assert!(matches!(
         output.read().await,
-        Err(InferenceError::Protocol(_))
+        Err(galaris_app_inference::error::WireError::Protocol(_))
     ));
 }
 

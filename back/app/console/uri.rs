@@ -2,7 +2,7 @@
 
 use unicode_normalization::UnicodeNormalization;
 
-pub(crate) fn path(uri: &str) -> Option<String> {
+pub fn path(uri: &str) -> Option<String> {
     let (scheme, locator) = uri.trim().split_once("://")?;
     if !scheme.eq_ignore_ascii_case("console") {
         return None;
@@ -10,7 +10,7 @@ pub(crate) fn path(uri: &str) -> Option<String> {
     relative_path(locator)
 }
 
-pub(crate) fn relative_path(locator: &str) -> Option<String> {
+pub fn relative_path(locator: &str) -> Option<String> {
     if locator.contains(['?', '#']) {
         return None;
     }

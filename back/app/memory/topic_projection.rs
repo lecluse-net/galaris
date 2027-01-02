@@ -212,7 +212,6 @@ pub(super) async fn persist_html(
             | (
                 "agent"
                     | "goal"
-                    | "goal_cycle"
                     | "media_analysis"
                     | "process_definition"
                     | "process_run",

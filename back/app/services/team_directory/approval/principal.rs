@@ -20,7 +20,7 @@ pub(super) async fn lock_token(
     token: i32,
     expected: Option<[u8; 32]>,
 ) -> Result<ApprovalContext, InferenceError> {
-    let hash = crate::app::mcp::lock_visible_token(db, agent, token)
+    let hash = crate::app::services::providers::mcp::lock_visible_token(db, agent, token)
         .await
         .map_err(storage)?
         .ok_or(InferenceError::Forbidden)?;
@@ -81,7 +81,7 @@ pub(crate) async fn propose(
 ) -> Result<DirectoryApprovalProposal, InferenceError> {
     let context = lock_token(db, agent, token, None).await?;
     if matches!(action,Action::MailProcess|Action::MailChange(_)) {
-        let mail:crate::app::messenger::mail::approval::Proposal=serde_json::from_value(input).map_err(|_|InferenceError::Forbidden)?;
+        let mail:crate::app::services::providers::messenger::mail::approval::Proposal=serde_json::from_value(input).map_err(|_|InferenceError::Forbidden)?;
         if mail.operation().tool().name!=action.name(){return Err(InferenceError::Forbidden)}
         return Ok(DirectoryApprovalProposal{
             agent_id:agent,operation_id,context,

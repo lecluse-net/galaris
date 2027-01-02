@@ -63,7 +63,7 @@ pub(crate) struct Permit {
     pub(super) documents: bool,
     pub(crate) file_tools: bool,
     pub(super) private_memory: bool,
-    pub(crate) memory_origin: crate::app::memory::FileOrigin,
+    pub(crate) memory_origin: crate::app::document::memory_port::FileOrigin,
     scope: String,
     op: DocumentRead,
 }

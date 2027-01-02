@@ -3,9 +3,9 @@
 use serde_json::json;
 use url::Url;
 
-use crate::app::image::{
-    dimensions::{Pixels, Selection, nearest},
-    native::{Body, Error, Input, path},
+use galaris_app_image::{
+    geometry::{Pixels, Selection, nearest},
+    request::{Body, Error, Input, path},
 };
 
 const SDXL_MODELS: &[&str] = &[
@@ -28,7 +28,7 @@ const NATIVE_SIZES: &[(u32, u32)] = &[
     (640, 1536),
 ];
 
-pub(crate) fn prepare(base: Url, input: Input) -> Result<(Body, Option<Selection>), Error> {
+pub fn prepare(base: Url, input: Input) -> Result<(Body, Option<Selection>), Error> {
     let name = input
         .model
         .strip_prefix("accounts/fireworks/models/")

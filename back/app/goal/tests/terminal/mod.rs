@@ -28,7 +28,7 @@ use crate::{
             },
         },
         inference::{embedded_anthropic,worker}, llm::fixture_catalog::with_catalog_slot,
-        orchestration::work::native_text,
+        goal::execution_port::work::native_text,
     },
     core::{http::AppState, crypto::Encryption},
 };
@@ -361,9 +361,8 @@ async fn exercise_terminal(pool: PgPool) -> Result<(), Box<dyn std::error::Error
 }
 
 mod review;
-// Preserve the aggregate test name for the cross-module Messenger scenario.
-#[path = "../../../messenger/tests/referrer.rs"]
 mod referrer;
+
 async fn agent_fixture(
     pool: &PgPool,
     owner: i32,

@@ -13,7 +13,7 @@ use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 
 use crate::{
-    app::memory::contact_projection::{ContactProjection, sync_contact_projection},
+    app::contact::memory_port::projection::{ContactProjection, sync_contact_projection},
     core::http::ApiError,
 };
 
@@ -599,7 +599,7 @@ pub(super) async fn merge_locked(
     target.metadata["merged_contact_item_ids"] = json!(merged_ids);
     target.metadata["coordinates"] = json!(coordinates);
     target.metadata["identities_managed"] = json!(true);
-    crate::app::memory::contact_projection::stage_merged_metadata(
+    crate::app::contact::memory_port::projection::stage_merged_metadata(
         db,
         agent,
         to,
@@ -613,7 +613,7 @@ pub(super) async fn merge_locked(
     let identities = directory::identities(db, agent, to).await?;
     let name = directory::display_name(&target.metadata, &target.title, &identities);
     refresh(db, user, agent, target, &name, &identities, &coordinates).await?;
-    if !crate::app::memory::contact_projection::retire_merged_contact(db, agent, from, to, user)
+    if !crate::app::contact::memory_port::projection::retire_merged_contact(db, agent, from, to, user)
         .await?
     {
         return Err(conflict(

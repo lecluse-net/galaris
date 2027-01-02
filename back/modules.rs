@@ -9,7 +9,8 @@ use dbadmin::{
 };
 
 // Bind application services once, outside the physical call implementation.
-pub(crate) use app::orchestration::{prompts::Prompts, turns::Turns};
+pub(crate) struct Prompts;
+pub(crate) struct Turns;
 
 type Dataset = dbadmin::Dataset<database::Input>;
 pub(crate) type ModuleDataset = dbadmin::ModuleDataset<database::Input>;
@@ -98,11 +99,15 @@ pub(crate) const MANAGED_LLM_PROVIDERS: &[&app::llm::provider_catalog::ManagedPr
     &[&bridge::ollama::PROVIDER];
 
 pub(crate) use bridge::anthropic::messages;
-pub(crate) use bridge::openai::llm::{specialist as compatible_specialist, subscription_wire};
+pub(crate) use bridge::openai::llm::subscription_wire;
 pub(crate) const SUBSCRIPTION: &app::llm::provider_catalog::ProviderProfile = &bridge::openai::CHATGPT_PROFILE;
-pub(crate) use bridge::openrouter::llm_defaults::{DEFAULT_MODELS, SELECTIONS};
 pub(crate) const LEGACY_DECISION_PROVIDER: &str = bridge::openrouter::PROVIDER_PROFILE.code;
-pub(crate) const INITIAL_PROVIDER: &app::llm::provider_catalog::ProviderProfile = &bridge::openrouter::PROVIDER_PROFILE;
+pub(crate) const INITIAL_LLM_CATALOG: app::llm::provider_catalog::InitialCatalog =
+    app::llm::provider_catalog::InitialCatalog {
+        provider: &bridge::openrouter::PROVIDER_PROFILE,
+        models: bridge::openrouter::llm_defaults::DEFAULT_MODELS,
+        selections: bridge::openrouter::llm_defaults::SELECTIONS,
+    };
 pub(crate) const COMPATIBLE_SPEECH: &dyn app::inference::speech_transport::SpeechWire = &bridge::openai::llm_audio::Playback;
 pub(crate) const COMPATIBLE_TRANSCRIPTION: &dyn app::inference::audio_transport::TranscriptionWire = &bridge::openai::llm_audio::Transcribe;
 
@@ -116,36 +121,43 @@ pub(crate) const CONNECTION_PROBE: app::llm::provider_router::ConnectionProbe =
 
 // One registration per provider, two independent contracts.
 macro_rules! llm_providers {
-    ($($vendor:ident => $profile:ident : $adapter:ident),+ $(,)?) => {
+    ($($vendor:ident => $profile:ident : $adapter:ident $(, decision = $decision:expr)? $(, embeddings = $embeddings:expr)? ;)+) => {
         pub(crate) const LLM_PROFILES: &[&app::llm::provider_catalog::ProviderProfile] =
             &[$(&bridge::$vendor::$profile),+];
-        pub(crate) const LLM_ADAPTERS: &[(&str, &app::inference::adapters::Adapter)] =
-            &[$((bridge::$vendor::$profile.code, &bridge::$vendor::llm::$adapter)),+];
+        pub(crate) const LLM_ADAPTERS: &[(&str, app::inference::adapters::Registration)] = &[
+            $((bridge::$vendor::$profile.code, app::inference::adapters::Registration {
+                adapter: &bridge::$vendor::llm::$adapter,
+                decision: llm_providers!(@optional $($decision)?),
+                embeddings: llm_providers!(@optional $($embeddings)?),
+            })),+
+        ];
     };
+    (@optional $value:expr) => { Some($value) };
+    (@optional) => { None };
 }
 
 llm_providers! {
-    openrouter => PROVIDER_PROFILE: PROVIDER,
-    mammouth => PROVIDER_PROFILE: PROVIDER,
-    openai => API_PROFILE: API,
-    openai => CHATGPT_PROFILE: CHATGPT,
-    anthropic => PROVIDER_PROFILE: PROVIDER,
-    deepseek => PROVIDER_PROFILE: PROVIDER,
-    fireworks => PROVIDER_PROFILE: PROVIDER,
-    groq => PROVIDER_PROFILE: PROVIDER,
-    mistral => PROVIDER_PROFILE: PROVIDER,
-    together => PROVIDER_PROFILE: PROVIDER,
-    cerebras => PROVIDER_PROFILE: PROVIDER,
-    google => GEMINI_PROFILE: GEMINI,
-    google => TTS_PROFILE: TTS,
-    xai => PROVIDER_PROFILE: PROVIDER,
-    nvidia => PROVIDER_PROFILE: PROVIDER,
-    huggingface => PROVIDER_PROFILE: PROVIDER,
-    cohere => PROVIDER_PROFILE: PROVIDER,
-    perplexity => PROVIDER_PROFILE: PROVIDER,
-    elevenlabs => PROVIDER_PROFILE: PROVIDER,
-    sunoapi => PROVIDER_PROFILE: PROVIDER,
-    azure_speech => PROVIDER_PROFILE: PROVIDER,
+    openrouter => PROVIDER_PROFILE: PROVIDER, decision = bridge::systemone::Protocol::OpenRouter;
+    mammouth => PROVIDER_PROFILE: PROVIDER;
+    openai => API_PROFILE: API;
+    openai => CHATGPT_PROFILE: CHATGPT;
+    anthropic => PROVIDER_PROFILE: PROVIDER;
+    deepseek => PROVIDER_PROFILE: PROVIDER;
+    fireworks => PROVIDER_PROFILE: PROVIDER;
+    groq => PROVIDER_PROFILE: PROVIDER;
+    mistral => PROVIDER_PROFILE: PROVIDER;
+    together => PROVIDER_PROFILE: PROVIDER;
+    cerebras => PROVIDER_PROFILE: PROVIDER;
+    google => GEMINI_PROFILE: GEMINI;
+    google => TTS_PROFILE: TTS;
+    xai => PROVIDER_PROFILE: PROVIDER;
+    nvidia => PROVIDER_PROFILE: PROVIDER;
+    huggingface => PROVIDER_PROFILE: PROVIDER, embeddings = bridge::huggingface::llm_embeddings::configure;
+    cohere => PROVIDER_PROFILE: PROVIDER;
+    perplexity => PROVIDER_PROFILE: PROVIDER;
+    elevenlabs => PROVIDER_PROFILE: PROVIDER;
+    sunoapi => PROVIDER_PROFILE: PROVIDER;
+    azure_speech => PROVIDER_PROFILE: PROVIDER;
 }
 
 pub(crate) static SPEECH_PROFILES: std::sync::LazyLock<Vec<&str>> =
@@ -490,7 +502,6 @@ pub const ACTIVE: &[Module] = &[
     Module::new(bridge::n8n::MODULE_NAME),
     bridge::vscode::MODULE,
     bridge::mail::MODULE,
-    bridge::calendar::MODULE,
     bridge::one_bot::MODULE,
     bridge::matrix::MODULE,
     #[cfg(room_polling)]
@@ -546,8 +557,7 @@ pub(crate) const MESSAGING: &[&str] = &[
 pub(crate) const ROOM_PROTOCOL: Option<&str> = option_env!("ROOM_PROTOCOL");
 pub(crate) use bridge::ROOM_ALIASES;
 
-#[cfg(all(test, room_polling))]
-pub(crate) use app::chat::incoming::transport as test_media;
+
 
 #[cfg(test)]
 pub(crate) const CONTACT_CASES: &[&str] = &[

@@ -4,7 +4,7 @@ use super::*;
 use crate::app::{
     inference::contracts::{AIMessage, InferenceRequest},
     inference::embedded_limit::tool_call_limit,
-    orchestration::work::execution::{self, WaitingTool, checkpoint},
+    mcp::execution_port::work::execution::{self, WaitingTool, checkpoint},
 };
 use serde_json::Map;
 use sqlx::PgPool;
@@ -132,7 +132,7 @@ impl Grant {
             Context::Deep { key: Some(_), .. } => true,
             _ => return Err(DENIED),
         };
-        let tools = pool.map(|pool| crate::app::orchestration::execution::catalogue::service(pool, context));
+        let tools = pool.map(|pool| crate::app::mcp::execution_port::execution::catalogue::service(pool, context));
         let mut entries = Box::pin(execution_catalogue(tools, tx, context, Some(key))).await?;
         if deep {
             entries.retain(|d| d.name == caps::FILE_CREATE.name || command(&d.name)
@@ -383,7 +383,7 @@ async fn verified(
         return crate::app::conversation::deep_tools::native::receipts(tx, key, claim, context).await;
     }
     let (claim, lease) = context.work()?;
-    let proof = crate::app::orchestration::work::inference::tool_effects::locked_tool_proof(tx, claim, *lease)
+    let proof = crate::app::mcp::execution_port::work::inference::tool_effects::locked_tool_proof(tx, claim, *lease)
         .await?;
     match proof {
         None => Ok(Vec::new()),

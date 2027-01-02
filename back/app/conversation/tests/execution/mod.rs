@@ -29,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::app::{
-    orchestration::claude_execution::ClaudeExecution,
+    conversation::execution_port::claude_execution::ClaudeExecution,
     inference::contracts::{
         Completion, DriverEvent, DriverStream, InferenceDriver, ModelParameters, Usage,
     },

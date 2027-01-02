@@ -1,3 +1,4 @@
+use crate::app::inference::rig::ModelDriver;
 use super::*;
 
 const CHAT_MODEL: &str = "accounts/fireworks/models/qwen3-235b-a22b";

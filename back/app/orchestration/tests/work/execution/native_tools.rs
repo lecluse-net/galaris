@@ -1090,7 +1090,7 @@ async fn postgres_work_documentation_reads_require_both_accounts_and_bound_sourc
     let context = Context::Work { claim, lease_token };
     without_inherited_skills(&mut tx, &context, agent).await?;
     let corpus = Snapshots::fixture(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("app/mcp/tests/fixtures/documentation"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/backend/fixtures/documentation"),
         false,
     );
     let mut accounts = vec![];

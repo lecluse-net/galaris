@@ -3,67 +3,12 @@
 use std::collections::BTreeSet;
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::polling::Error;
-use crate::app::messenger::external_ingress::push::ReceivedFile;
+use galaris_app_messenger::attachment::ReceivedFile;
 
-#[derive(Clone, Deserialize)]
-pub(crate) struct BotIdentity {
-    id: i64,
-    first_name: String,
-    last_name: Option<String>,
-    username: Option<String>,
-    is_bot: bool,
-    language_code: Option<String>,
-    is_premium: Option<bool>,
-}
-
-impl BotIdentity {
-    pub(super) fn id(&self) -> i64 {
-        self.id
-    }
-
-    pub(super) fn verified_bot(&self) -> bool {
-        self.is_bot && self.id > 0
-    }
-
-    pub(super) fn diagnostic(&self) -> (String, String) {
-        let detail = match self.username.as_deref().filter(|name| !name.is_empty()) {
-            Some(username) => format!("@{username}"),
-            None => self.name(),
-        };
-        (self.id.to_string(), detail)
-    }
-
-    fn name(&self) -> String {
-        match self.last_name.as_deref().filter(|name| !name.is_empty()) {
-            Some(last) => format!("{} {last}", self.first_name),
-            None => self.first_name.clone(),
-        }
-    }
-
-    fn profile(&self) -> Value {
-        let mut profile = json!({"first_name": self.first_name, "is_bot": self.is_bot});
-        for (key, value) in [
-            (
-                "last_name",
-                self.last_name.as_ref().map(|value| json!(value)),
-            ),
-            ("username", self.username.as_ref().map(|value| json!(value))),
-            (
-                "language_code",
-                self.language_code.as_ref().map(|value| json!(value)),
-            ),
-            ("is_premium", self.is_premium.map(|value| json!(value))),
-        ] {
-            if let Some(value) = value {
-                profile[key] = value;
-            }
-        }
-        profile
-    }
-}
+pub use super::identity::BotIdentity;
 
 #[derive(Deserialize)]
 struct Chat {
@@ -171,7 +116,7 @@ impl Update {
 }
 
 #[derive(PartialEq, Eq)]
-pub(crate) struct Policy {
+pub struct Policy {
     users: BTreeSet<i64>,
     chats: BTreeSet<i64>,
     require_group_mention: bool,
@@ -180,7 +125,7 @@ pub(crate) struct Policy {
 }
 
 impl Policy {
-    pub(crate) fn new(
+    pub fn new(
         users: &str,
         chats: &str,
         require_group_mention: bool,
@@ -210,7 +155,7 @@ impl Policy {
             && self.allowed_group(message.chat.id, sender.id, directed_at(message, bot))
     }
 
-    pub(super) fn allowed_group(&self, chat: i64, sender: i64, directed: bool) -> bool {
+    pub fn allowed_group(&self, chat: i64, sender: i64, directed: bool) -> bool {
         let restricted = !self.users.is_empty() || !self.chats.is_empty();
         chat != 0
             && sender > 0
@@ -219,7 +164,7 @@ impl Policy {
             && (!self.require_group_mention || directed)
     }
 
-    pub(super) fn allowed_target(&self, room: i64) -> bool {
+    pub fn allowed_target(&self, room: i64) -> bool {
         (self.users.is_empty() && self.chats.is_empty())
             || self.users.contains(&room)
             || self.chats.contains(&room)
@@ -278,22 +223,22 @@ fn strip_mention(text: &str, username: Option<&str>) -> String {
 /// A provider observation, not an accepted conversation or Work. The
 /// connection, service and Agent identities are assigned by the journal port.
 #[derive(Debug, PartialEq)]
-pub(crate) struct Incoming {
-    pub(crate) remote_message_id: String,
-    pub(crate) room_id: String,
-    pub(crate) room_label: String,
-    pub(crate) direct: bool,
-    pub(crate) directed: bool,
-    pub(crate) omitted_attachment: bool,
-    pub(crate) sender_id: String,
-    pub(crate) sender_name: String,
-    pub(crate) sender_profile: Value,
-    pub(crate) recipient_id: String,
-    pub(crate) recipient_name: String,
-    pub(crate) text: String,
-    pub(crate) reply_to: Option<String>,
-    pub(crate) timestamp: i64,
-    pub(crate) files: Vec<ReceivedFile>,
+pub struct Incoming {
+    pub remote_message_id: String,
+    pub room_id: String,
+    pub room_label: String,
+    pub direct: bool,
+    pub directed: bool,
+    pub omitted_attachment: bool,
+    pub sender_id: String,
+    pub sender_name: String,
+    pub sender_profile: Value,
+    pub recipient_id: String,
+    pub recipient_name: String,
+    pub text: String,
+    pub reply_to: Option<String>,
+    pub timestamp: i64,
+    pub files: Vec<ReceivedFile>,
 }
 
 fn safe_name(value: &str) -> bool {

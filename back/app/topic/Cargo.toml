@@ -1,0 +1,17 @@
+[package]
+name = "galaris-app-topic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+caseless.workspace = true
+chrono.workspace = true
+serde.workspace = true
+sqlx.workspace = true
+uuid.workspace = true

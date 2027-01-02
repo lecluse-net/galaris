@@ -4,13 +4,12 @@ use super::*;
 use crate::core::store::Store;
 use crate::app::{
     llm::api_access::{require_llm_api, runtime_required},
-    services::runtime_grants,
 };
 use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 
 type Authenticate = for<'a, 'db> fn(
-    &'a mut Transaction<'db, Postgres>, &'a str,
-) -> crate::core::events::Reply<'a, Result<Option<(i32, i32)>, sqlx::Error>>;
+    &'a mut Transaction<'db, Postgres>, &'a str, &'a crate::core::crypto::Encryption, &'a str, bool,
+) -> crate::core::events::Reply<'a, Result<bool, sqlx::Error>>;
 
 pub(crate) static AUTHENTICATE: std::sync::OnceLock<Authenticate> = std::sync::OnceLock::new();
 
@@ -79,17 +78,8 @@ pub(crate) async fn scope<'a>(
     #[cfg(test)]
     crate::bind_domain_adapters();
     let authenticate = AUTHENTICATE.get().expect("Managed catalogue authentication binding");
-    let (agent, token) = authenticate(&mut tx, bearer)
-        .await?
-        .ok_or_else(unavailable)?;
-    if deep {
-        runtime_grants::runtime_gateway(&mut tx, encryption, credential, agent, token, true)
-            .await?
-            .ok_or_else(unavailable)?;
-    } else {
-        runtime_grants::resolve(&mut tx, encryption, credential, agent, token)
-            .await?
-            .ok_or_else(unavailable)?;
+    if !authenticate(&mut tx, bearer, encryption, credential, deep).await? {
+        return Err(unavailable());
     }
     Ok(Scope::Managed(tx))
 }

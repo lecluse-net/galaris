@@ -27,35 +27,9 @@ pub(crate) use queue::{Source, next_due};
 #[cfg(test)]
 pub(crate) use queue::enqueue;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Failure {
-    Provider,
-    Invalid,
-    Storage,
-    Budget,
-    LostLease,
-    Interrupted,
-}
-
-impl From<sqlx::Error> for Failure {
-    fn from(_: sqlx::Error) -> Self {
-        Self::Storage
-    }
-}
-impl From<serde_json::Error> for Failure {
-    fn from(_: serde_json::Error) -> Self {
-        Self::Invalid
-    }
-}
-impl From<crate::core::http::ApiError> for Failure {
-    fn from(error: crate::core::http::ApiError) -> Self {
-        if error.status().is_client_error() {
-            Self::Invalid
-        } else {
-            Self::Storage
-        }
-    }
-}
+pub(crate) use crate::app::inference::contact::Failure;
+mod provider;
+pub(crate) use provider::serve;
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct Job {
@@ -114,8 +88,8 @@ async fn prepare(pool: &PgPool, job: &Job, provider: &impl Provider) -> Result<(
         }
         Some(_) => return Ok(()),
         None => {
-            let instructions = crate::app::orchestration::prompts::render(
-                &mut *pool.acquire().await?, job.agent_id, "contact-owner", &[crate::app::orchestration::prompts::CHAT],
+            let instructions = crate::app::inference::preparation::render(
+                &mut *pool.acquire().await?, job.agent_id, "contact-owner", &[crate::app::inference::preparation::CHAT],
             ).await?;
             provider
                 .owner(job, &instructions, job.prompt())
@@ -126,8 +100,8 @@ async fn prepare(pool: &PgPool, job: &Job, provider: &impl Provider) -> Result<(
     queue::checkpoint(pool, job, json!({"stage":"owner","owner":owner}), cost).await?;
     let (proposal, instructions) = {
         let mut db = pool.acquire().await?;
-        let instructions = crate::app::orchestration::prompts::render(
-            &mut db, job.agent_id, "contact-match", &[crate::app::orchestration::prompts::CHAT],
+        let instructions = crate::app::inference::preparation::render(
+            &mut db, job.agent_id, "contact-match", &[crate::app::inference::preparation::CHAT],
         ).await?;
         (Proposal::load(&mut db, job, &info, &owner).await?, instructions)
     };

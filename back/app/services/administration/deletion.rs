@@ -2,7 +2,7 @@
 //! of quoted, declared schema identifiers. Values are bound as typed records.
 use super::{management, not_found};
 use crate::app::connection::capabilities::lock_service_policy_write;
-use crate::app::{services::round_requests, messenger, orchestration::work::service_deleted as work};
+use crate::app::{services::round_requests, services::providers::messenger, services::execution_port::work::service_deleted as work};
 use crate::core::{
     authorize,
     http::{ApiError, AppState, query_flag},
@@ -294,7 +294,7 @@ impl Plan {
                         if let Some(child) = run.child {
                             work::settle_process(
                                 tx,
-                                crate::app::orchestration::work::ProcessResult {
+                                crate::app::services::execution_port::work::ProcessResult {
                                     run: id,
                                     child,
                                     label: run.label,

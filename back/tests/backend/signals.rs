@@ -188,7 +188,7 @@ async fn postgres_queue_commits_wake_all_consumers_and_rollback_stays_idle()
     tokio::join!(source.tick(), index.tick());
     let id = uuid::Uuid::new_v4();
     let mut tx = pool.begin().await?;
-    crate::app::memory::stage_goal_projections(&mut tx, &[id]).await?;
+    crate::app::goal::changes::stage(&mut tx, &[id]).await?;
     tx.commit().await?;
     timeout(Duration::from_secs(2), source.tick()).await?;
     assert!(timeout(Duration::from_millis(250), index.tick()).await.is_err());

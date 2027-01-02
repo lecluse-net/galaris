@@ -1,8 +1,7 @@
 use crate::app::llm::provider_catalog::ProviderProfile;
-pub(crate) mod generation;
-use crate::modules::Module;
+pub mod generation;
 
-pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
+pub const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
     adapter: &llm::PROVIDER_MANAGEMENT,
     code: "sunoapi",
     display_name: "SunoAPI.org (third party)",
@@ -21,8 +20,7 @@ pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
     management_key_url: None,
 };
 
-pub(crate) const MODULE: Module = Module::new("bridge.sunoapi");
+pub mod llm;
 
-pub(crate) mod llm;
-
-pub(crate) mod catalog;
+pub mod catalog;
+mod protocol;

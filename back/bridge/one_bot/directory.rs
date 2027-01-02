@@ -148,13 +148,7 @@ pub(crate) async fn directory_with_proof(
     Some((proof, (user.clone(), user, users)))
 }
 
-fn identifier(value: &Value) -> Option<String> {
-    match value {
-        Value::String(id) if !id.trim().is_empty() => Some(id.trim().to_owned()),
-        Value::Number(id) if id.is_i64() || id.is_u64() => Some(id.to_string()),
-        _ => None,
-    }
-}
+use super::files::identifier;
 
 fn fold(value: &str) -> String {
     value.chars().default_case_fold().collect()

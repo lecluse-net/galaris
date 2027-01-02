@@ -1,14 +1,14 @@
-use crate::app::inference::contracts::InferenceError;
-use crate::app::inference::speech_transport::{SpeechWire, Synthesis};
+use galaris_app_inference::error::WireError;
+use galaris_app_inference::synthesis::{SpeechWire, Synthesis};
 pub(crate) struct Playback;
 #[async_trait::async_trait]
 impl SpeechWire for Playback {
-    fn endpoint(&self, _: &str, _: &serde_json::Value) -> Result<String, InferenceError> {
+    fn endpoint(&self, _: &str, _: &serde_json::Value) -> Result<String, WireError> {
         Ok(super::PROVIDER_PROFILE.base_url.to_owned())
     }
-    fn validate(&self, kind: &str, _: Option<&str>) -> Result<(), InferenceError> {
+    fn validate(&self, kind: &str, _: Option<&str>) -> Result<(), WireError> {
         if kind != "model" {
-            return Err(InferenceError::Unavailable(
+            return Err(WireError::Unavailable(
                 "Hugging Face speech requires a model resource.",
             ));
         }
@@ -17,7 +17,7 @@ impl SpeechWire for Playback {
     async fn encode(
         &self,
         request: Synthesis<'_>,
-    ) -> Result<(reqwest::RequestBuilder, String), InferenceError> {
+    ) -> Result<(reqwest::RequestBuilder, String), WireError> {
         let Synthesis {
             client,
             credential,
@@ -43,8 +43,8 @@ impl SpeechWire for Playback {
         Ok((request.header("Accept", "audio/mpeg"), model))
     }
 }
-use crate::app::inference::audio_transport::primary_language;
-use crate::app::inference::audio_transport::{Dictation, TranscriptionWire, authorized, multipart};
+use galaris_app_inference::transcription::primary_language;
+use galaris_app_inference::transcription::{Dictation, TranscriptionWire, authorized, multipart};
 pub(crate) struct Transcribe;
 #[async_trait::async_trait]
 impl TranscriptionWire for Transcribe {
@@ -58,7 +58,7 @@ impl TranscriptionWire for Transcribe {
         credential: &str,
         model: String,
         input: Dictation,
-    ) -> Result<(reqwest::RequestBuilder, String), InferenceError> {
+    ) -> Result<(reqwest::RequestBuilder, String), WireError> {
         let route =
             super::audio_route(client, credential, &model, "automatic-speech-recognition").await?;
         let request = authorized(client, route.endpoint, credential);

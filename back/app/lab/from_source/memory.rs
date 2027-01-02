@@ -97,7 +97,7 @@ async fn read(
         .ok_or_else(|| crate::app::lab::datasets::cases::missing(headers))?;
     let at = timestamp(source.created_at);
     let mut input = if let Some(record) = &mut source.work {
-        crate::app::orchestration::work::result_content::hydrate(tx, id, &mut record["execution_result"]).await?;
+        crate::app::lab::execution_port::work::result_content::hydrate(tx, id, &mut record["execution_result"]).await?;
         work::context(record, &at)
     } else {
         conversation::context(tx, id, source.agent_id).await?

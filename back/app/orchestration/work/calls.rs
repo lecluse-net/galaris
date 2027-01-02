@@ -14,7 +14,7 @@ use serde_json::Value;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-impl WorkCalls for crate::app::orchestration::turns::Turns {
+impl WorkCalls for crate::modules::Turns {
     type Source = execution::WorkModelSource;
 
     async fn admission_root(

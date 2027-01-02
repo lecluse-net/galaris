@@ -28,7 +28,7 @@ SH
 
 FROM rust-dependencies AS builder
 COPY cargo-jobs.sh cargo-sources.sh ./
-COPY build.rs main.rs modules.rs conversation_bindings.rs installation_assistant.rs ./
+COPY build.rs main.rs modules.rs execution_ports.rs voice_bindings.rs work_bindings.rs mcp_bindings.rs messaging_test_bindings.rs file_bindings.rs service_bindings.rs orchestration_bindings.rs inference_bindings.rs conversation_bindings.rs installation_assistant.rs ./
 COPY migrations ./migrations
 COPY tests/backend ./tests/backend
 COPY app ./app

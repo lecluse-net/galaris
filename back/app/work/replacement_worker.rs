@@ -1,8 +1,9 @@
 //! Reconcile explicitly admitted replacements from durable stop evidence.
 //! The queue that owns dispatch must still revalidate its own source contract.
 //! No lease timeout or cancellation request is proof of a physical stop.
+use super::providers::native_input;
 use crate::{
-    app::{agent::dialogue::lock_human_dialogue, messenger::native_input},
+    app::agent::dialogue::lock_human_dialogue,
     core::{authorize, websocket},
 };
 use serde_json::{Value, json};
@@ -57,7 +58,7 @@ impl Replacement {
         {
             return Ok(false);
         }
-        let Some(target) = native_input::text_target(tx, room, user)
+        let Some(target) = native_input::text_target_for_snapshot(tx, room, user)
             .await
             .map_err(|_| sqlx::Error::Protocol("Replacement conversation read failed".into()))?
         else {

@@ -1,5 +1,6 @@
 //! Ordered inline media and text documents. No remote URL fetch, file reference resolution
 //! or binary payload in the public request, model events or call archive.
+use crate::app::inference::rig::{ModelDriver, Media};
 use crate::core::authorize::ActorGrants as _;
 use super::*;
 use crate::{app::inference::rig::RigMedia, core::crypto::Encryption};

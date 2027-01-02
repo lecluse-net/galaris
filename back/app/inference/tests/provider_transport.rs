@@ -1,3 +1,4 @@
+use crate::app::inference::rig::ProviderProtocol as _;
 use crate::app::llm::{provider_catalog, provider_resources::standard_models};
 use serde_json::{Value, json};
 use crate::app::inference::probe::test_decision;

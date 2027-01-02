@@ -1,5 +1,6 @@
 //! The external Responses protocol transports a native provider response.
 //! Client functions never execute here or grant runtime authority.
+use crate::app::inference::rig::ModelDriver;
 
 use super::*;
 use crate::app::{inference::model_admission::openai_responses_model, llm::profile_selection::ChatProxySelection};

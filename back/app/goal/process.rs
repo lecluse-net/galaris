@@ -2,7 +2,6 @@
 use super::{calendar, commands::LockedGoal, cycles};
 use crate::app::{
     inference::model_admission::contact_budget_blocked,
-    memory,
 };
 use chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgPool, Postgres, Transaction};
@@ -104,7 +103,7 @@ async fn finish_one(pool: &PgPool, selected: Option<Uuid>) -> Result<bool, sqlx:
     }
     cycles::enqueue_children(&mut tx, row.goal, row.cycle).await?;
     calendar::sync_plan(&mut tx, row.goal, row.goal_status == "ACTIVE").await?;
-    memory::stage_goal_projections(&mut tx, &[row.goal]).await?;
+    crate::app::goal::changes::stage(&mut tx, &[row.goal]).await?;
     crate::core::websocket::notify(
         &mut tx,
         "goal.update",

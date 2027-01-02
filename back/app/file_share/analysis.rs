@@ -2,7 +2,7 @@
 //! a cache identity; callers must retain the live Service permit as well.
 use crate::app::{
     inference::contracts::InferenceError,
-    memory::{media_analysis, topic_projection::ProjectionError},
+    file_share::providers::memory::{media_analysis, topic_projection::ProjectionError},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

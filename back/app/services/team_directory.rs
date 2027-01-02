@@ -19,8 +19,45 @@ pub(crate) mod receipts;
 pub(crate) const NAME: &str = native_capabilities::TEAM_LIST.name;
 pub(crate) const WIRE_NAME: &str = "mcp__galaris__team_list";
 pub(crate) const DESCRIPTION: &str = native_capabilities::TEAM_LIST.description;
-pub(crate) const TEAM_NOT_FOUND_MESSAGE: &str =
-    "Team not found; refresh team_list and select a current team ID";
+use crate::app::inference::embedded_requests as embedded;
+pub(crate) use embedded::TEAM_NOT_FOUND_MESSAGE;
+
+impl From<DirectoryRead> for embedded::DirectoryRead {
+    fn from(read: DirectoryRead) -> Self {
+        match read {
+            DirectoryRead::List => Self::List,
+            DirectoryRead::Members => Self::Members,
+            DirectoryRead::Agents => Self::Agents,
+        }
+    }
+}
+impl From<embedded::DirectoryRead> for DirectoryRead {
+    fn from(read: embedded::DirectoryRead) -> Self {
+        match read {
+            embedded::DirectoryRead::List => Self::List,
+            embedded::DirectoryRead::Members => Self::Members,
+            embedded::DirectoryRead::Agents => Self::Agents,
+        }
+    }
+}
+impl From<Binding> for embedded::Binding {
+    fn from(value: Binding) -> Self { value.scope().into() }
+}
+impl From<PolicyScope> for embedded::Binding {
+    fn from(value: PolicyScope) -> Self {
+        Self { service_id:value.service_id, connection_id:value.connection_id }
+    }
+}
+impl From<embedded::Binding> for Binding {
+    fn from(value: embedded::Binding) -> Self {
+        Self { service_id:value.service_id, connection_id:value.connection_id }
+    }
+}
+impl From<embedded::Binding> for PolicyScope {
+    fn from(value: embedded::Binding) -> Self {
+        Self { service_id:value.service_id, connection_id:value.connection_id }
+    }
+}
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum DirectoryReadOutcome {
@@ -96,7 +133,7 @@ impl DirectoryRead {
     // The directory-only SDK transcript retains the provider's JSON. Use
     // the same declared types for admission, approval and receipt access.
     pub(crate) fn normalized(self, mut args: Map<String, Value>) -> Map<String, Value> {
-        crate::app::mcp::arguments::normalize(&self.schema(), &mut args);
+        crate::app::services::providers::mcp::arguments::normalize(&self.schema(), &mut args);
         args
     }
 
@@ -116,7 +153,7 @@ impl DirectoryRead {
         if args.keys().any(|key| schema["properties"].get(key).is_none()) {
             return Err(invalid);
         }
-        crate::app::mcp::arguments::normalize(&schema, args);
+        crate::app::services::providers::mcp::arguments::normalize(&schema, args);
         match self {
             Self::List => {
                 let args: TeamList = serde_json::from_value(value).map_err(|_| invalid)?;

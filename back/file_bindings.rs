@@ -1,0 +1,229 @@
+//! Bind File Share requests to their domain providers in server composition.
+crate::app::contact::memory_port::connect!(
+    crate::app::contact::memory_port,
+    crate::app::memory
+);
+crate::app::contact::memory_port::projection::connect!(
+    crate::app::contact::memory_port::projection,
+    crate::app::memory::contact_projection
+);
+
+impl crate::app::contact::memory_port::Forget for crate::app::contact::memory_port::Endpoint {
+    type Outcome<T> = crate::app::memory::ContactForgetOutcome<T>;
+
+    async fn forget<T>(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        actor: &crate::core::user::Actor,
+        contact: uuid::Uuid,
+        clear: impl AsyncFnOnce(&mut sqlx::PgConnection, i32, uuid::Uuid) -> Result<T, sqlx::Error>,
+    ) -> Result<Self::Outcome<T>, crate::app::memory::ContactForgetError> {
+        crate::app::memory::forget_contact_memories(tx, actor, contact, clear).await
+    }
+}
+
+crate::app::document::memory_port::connect!(
+    crate::app::document::memory_port,
+    crate::app::memory
+);
+crate::app::document::pdf_reader::connect!(
+    crate::app::document::pdf_reader,
+    crate::app::image::pdf
+);
+crate::app::calendar::agenda_source::connect!(
+    crate::app::calendar::agenda_source,
+    crate::app::memory
+);
+
+crate::app::file_share::providers::calendar::connect!(
+    crate::app::file_share::providers::calendar,
+    crate::app::calendar
+);
+crate::app::file_share::providers::calendar::resources::connect!(
+    crate::app::file_share::providers::calendar::resources,
+    crate::app::calendar::resources
+);
+crate::app::file_share::providers::code::resources::connect!(
+    crate::app::file_share::providers::code::resources,
+    crate::app::code::resources
+);
+crate::app::file_share::providers::contact::directory_resources::connect!(
+    crate::app::file_share::providers::contact::directory_resources,
+    crate::app::contact::directory_resources
+);
+crate::app::file_share::providers::contact::resources::connect!(
+    crate::app::file_share::providers::contact::resources,
+    crate::app::contact::resources
+);
+crate::app::file_share::providers::document::connect!(
+    crate::app::file_share::providers::document,
+    crate::app::document
+);
+crate::app::file_share::providers::document::data_lifecycle::connect!(
+    crate::app::file_share::providers::document::data_lifecycle,
+    crate::app::document::data_lifecycle
+);
+crate::app::file_share::providers::document::file_browser::connect!(
+    crate::app::file_share::providers::document::file_browser,
+    crate::app::document::file_browser
+);
+crate::app::file_share::providers::document::file_change::connect!(
+    crate::app::file_share::providers::document::file_change,
+    crate::app::document::file_change
+);
+crate::app::file_share::providers::document::mcp_reads::connect!(
+    crate::app::file_share::providers::document::mcp_reads,
+    crate::app::document::mcp_reads
+);
+crate::app::file_share::providers::document::work_files::connect!(
+    crate::app::file_share::providers::document::work_files,
+    crate::app::document::work_files
+);
+crate::app::file_share::providers::document::work_files::data::connect!(
+    crate::app::file_share::providers::document::work_files::data,
+    crate::app::document::work_files::data
+);
+#[cfg(test)]
+crate::app::process::journey_ports::managed::connect!(
+    crate::app::process::journey_ports::managed,
+    crate::app::file_share::managed
+);
+#[cfg(test)]
+crate::app::process::journey_ports::process_directory::connect!(
+    crate::app::process::journey_ports::process_directory,
+    crate::app::file_share::process_directory
+);
+crate::app::file_share::providers::goal::resources::connect!(
+    crate::app::file_share::providers::goal::resources,
+    crate::app::goal::resources
+);
+crate::app::file_share::providers::mail::browser::connect!(
+    crate::app::file_share::providers::mail::browser,
+    crate::bridge::mail::browser
+);
+crate::app::file_share::providers::mail::indexed::connect!(
+    crate::app::file_share::providers::mail::indexed,
+    crate::bridge::mail::indexed
+);
+crate::app::file_share::providers::memory::connect!(
+    crate::app::file_share::providers::memory,
+    crate::app::memory
+);
+crate::app::file_share::providers::memory::catalogue_projection::connect!(
+    crate::app::file_share::providers::memory::catalogue_projection,
+    crate::app::memory::catalogue_projection
+);
+crate::app::file_share::providers::memory::media_analysis::connect!(
+    crate::app::file_share::providers::memory::media_analysis,
+    crate::app::memory::media_analysis
+);
+crate::app::file_share::providers::memory::topic_projection::connect!(
+    crate::app::file_share::providers::memory::topic_projection,
+    crate::app::memory::topic_projection
+);
+crate::app::file_share::providers::messenger::connect!(
+    crate::app::file_share::providers::messenger,
+    crate::app::messenger
+);
+crate::app::file_share::providers::messenger::file_browser::connect!(
+    crate::app::file_share::providers::messenger::file_browser,
+    crate::app::messenger::file_browser
+);
+crate::app::file_share::providers::messenger::native_input::connect!(
+    crate::app::file_share::providers::messenger::native_input,
+    crate::app::messenger::native_input
+);
+crate::app::file_share::providers::messenger::native_resources::connect!(
+    crate::app::file_share::providers::messenger::native_resources,
+    crate::app::messenger::native_resources
+);
+crate::app::file_share::providers::project::connect!(
+    crate::app::file_share::providers::project,
+    crate::app::project
+);
+crate::app::file_share::providers::project::resources::connect!(
+    crate::app::file_share::providers::project::resources,
+    crate::app::project::resources
+);
+crate::app::file_share::providers::services::connect!(
+    crate::app::file_share::providers::services,
+    crate::app::services
+);
+crate::app::file_share::providers::services::native_capabilities::connect!(
+    crate::app::file_share::providers::services::native_capabilities,
+    crate::app::services::native_capabilities
+);
+#[cfg(test)]
+crate::app::file_share::providers::services::service_change::connect!(
+    crate::app::file_share::providers::services::service_change,
+    crate::app::services::service_change
+);
+#[cfg(test)]
+crate::app::file_share::providers::services::team_directory::approval::connect!(
+    crate::app::file_share::providers::services::team_directory::approval,
+    crate::app::services::team_directory::approval
+);
+#[cfg(test)]
+crate::app::file_share::providers::services::team_directory::approval::dispatch::connect!(
+    crate::app::file_share::providers::services::team_directory::approval::dispatch,
+    crate::app::services::team_directory::approval::dispatch
+);
+crate::app::file_share::providers::skill::files::connect!(
+    crate::app::file_share::providers::skill::files,
+    crate::app::skill::files
+);
+crate::app::file_share::providers::topic::connect!(
+    crate::app::file_share::providers::topic,
+    crate::app::topic
+);
+crate::app::file_share::providers::topic::resources::connect!(
+    crate::app::file_share::providers::topic::resources,
+    crate::app::topic::resources
+);
+crate::app::file_share::providers::voice::connect!(
+    crate::app::file_share::providers::voice,
+    crate::app::voice
+);
+crate::app::file_share::providers::work::connect!(
+    crate::app::file_share::providers::work,
+    crate::app::work
+);
+
+#[cfg(test)]
+impl crate::app::file_share::providers::fixture::SkillFixture
+    for crate::app::file_share::providers::fixture::Library
+{
+    async fn with_fixture<F: Future>(root: std::path::PathBuf, future: F) -> F::Output {
+        crate::app::skill::runtime::with_fixture(root, future).await
+    }
+}
+
+#[cfg(test)]
+crate::app::process::journey_ports::chat::connect!(
+    crate::app::process::journey_ports::chat,
+    crate::app::chat
+);
+#[cfg(test)]
+crate::app::process::journey_ports::panels::connect!(
+    crate::app::process::journey_ports::panels,
+    crate::app::chat::history_router
+);
+#[cfg(test)]
+crate::app::process::journey_ports::choices::connect!(
+    crate::app::process::journey_ports::choices,
+    crate::app::messenger::process_choices
+);
+#[cfg(test)]
+crate::app::process::journey_ports::reminders::connect!(
+    crate::app::process::journey_ports::reminders,
+    crate::app::messenger::process_choices::reminders::tests
+);
+#[cfg(test)]
+crate::app::process::journey_ports::authorization_read::connect!(
+    crate::app::process::journey_ports::authorization_read,
+    crate::app::services::authorization_read
+);
+#[cfg(test)]
+crate::app::process::journey_ports::skill::connect!(
+    crate::app::process::journey_ports::skill,
+    crate::app::skill
+);

@@ -6,18 +6,14 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::core::{
-    authorize,
-    user::Actor,
-    websocket::{self, EventPolicy},
-};
+use crate::core::{authorize, user::Actor, websocket::{self, EventPolicy}};
 
 const READ: &str = "VOICE_HISTORY_ACCESS";
-pub(super) const CONTROL: &str = "VOICE_HISTORY_CONTROL";
-pub(super) const MANAGE_ALL: &str = "AGENT_MANAGE_ALL";
+pub const CONTROL: &str = "VOICE_HISTORY_CONTROL";
+pub const MANAGE_ALL: &str = "AGENT_MANAGE_ALL";
 const ACCESS: &[&str] = &[READ, CONTROL];
 const ACTION: &str = "update";
-pub(crate) const EVENTS: EventPolicy = EventPolicy {
+pub const EVENTS: EventPolicy = EventPolicy {
     subject: "voice_conversation",
     privileges: ACCESS,
     allow: project,
@@ -32,7 +28,7 @@ struct Updated {
 
 /// HTTP and monitoring use the same snapshot as the rows they project.
 /// A global agent grant alone does not give access to Voice history.
-pub(super) async fn global_scope(
+pub async fn global_scope(
     db: &mut PgConnection,
     actor: &Actor,
 ) -> Result<Option<bool>, sqlx::Error> {
@@ -45,11 +41,11 @@ pub(super) async fn global_scope(
 
 /// Use the same transaction as the state transition. The client re-reads
 /// Voice history; it never receives the original input, errors, or transcript.
-pub(super) async fn notify_update(db: &mut PgConnection, id: Uuid) -> Result<(), sqlx::Error> {
+pub async fn notify_update(db: &mut PgConnection, id: Uuid) -> Result<(), sqlx::Error> {
     websocket::notify(db, "voice_conversation.update", None, json!({"id": id})).await
 }
 
-pub(super) async fn notify_updates(db: &mut PgConnection, ids: &[Uuid]) -> Result<(), sqlx::Error> {
+pub async fn notify_updates(db: &mut PgConnection, ids: &[Uuid]) -> Result<(), sqlx::Error> {
     if let [id] = ids {
         return notify_update(db, *id).await;
     }

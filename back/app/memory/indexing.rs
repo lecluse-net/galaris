@@ -20,6 +20,13 @@ pub(super) mod repair;
 const ATTEMPTS: &str = "MEMORY_AUTOMATION_MAX_ATTEMPTS";
 const POLL: &str = "MEMORY_AUTOMATION_POLL_SECONDS";
 
+pub(super) fn eligible() -> &'static str {
+    static ELIGIBLE: LazyLock<String> = LazyLock::new(|| {
+        super::goal_source::statement(include_str!("indexing/eligible.sql"))
+    });
+    ELIGIBLE.as_str()
+}
+
 fn statement(template: &str) -> String {
     template
         .replace(
@@ -30,7 +37,7 @@ fn statement(template: &str) -> String {
             "/* eligible document */",
             include_str!("indexing/eligible_document.sql"),
         )
-        .replace("/* eligible projection */", include_str!("indexing/eligible.sql"))
+        .replace("/* eligible projection */", eligible())
         .replace("/* complete projection */", include_str!("indexing/complete.sql"))
 }
 
@@ -117,7 +124,7 @@ impl Job {
         } else if !crate::app::topic::lock_projection(db, self.item_id).await? {
             return Ok(None);
         }
-        const CURRENT: &str = concat!(
+        static CURRENT: LazyLock<String> = LazyLock::new(|| super::goal_source::statement(concat!(
             "SELECT (m.content_hash=$3 AND m.semantic_fingerprint=$4
                  AND m.content IS NOT DISTINCT FROM $5 AND m.title=$6 AND m.keywords=$7
                  AND m.media_type=$8 AND m.managed_source_ref IS NOT DISTINCT FROM $9
@@ -126,8 +133,8 @@ impl Job {
              WHERE m.id=$1 AND m.owner_agent_id IS NOT DISTINCT FROM $2 AND (",
             include_str!("indexing/eligible.sql"),
             ") FOR UPDATE OF m",
-        );
-        sqlx::query_scalar(CURRENT)
+        )));
+        sqlx::query_scalar(sqlx::AssertSqlSafe(CURRENT.as_str()))
             .bind(self.item_id)
             .bind(self.owner_agent_id)
             .bind(&self.content_hash)

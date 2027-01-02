@@ -96,7 +96,7 @@ async fn live_in(
     agent: i32,
 ) -> Result<(i32, Value, (i32, i32)), RunError> {
     let token = origin.token()?;
-    let (manager, token_hash) = crate::app::mcp::lock_visible_principal(tx, agent, token)
+    let (manager, token_hash) = crate::app::multimedia::mcp_port::lock_visible_principal(tx, agent, token)
         .await?
         .ok_or(RunError::Unauthorized)?;
     let can_disable = native_capabilities::lock_bare_account(

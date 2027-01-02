@@ -1,6 +1,6 @@
 //! The approved recipient and configured voice must still match at publication.
 use super::*;
-use crate::app::mcp::native::{Context, audio_message};
+use crate::app::services::providers::mcp::native::{Context, audio_message};
 
 impl Claim {
     pub(super) async fn send_audio(

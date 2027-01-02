@@ -124,7 +124,7 @@ async fn submit(
         purpose: if question.is_some() {
             QUESTION_PURPOSE
         } else if memory.is_some() {
-            crate::app::memory::deduplication::PURPOSE
+            crate::app::inference::source_requests::sources().duplicate_purpose
         } else {
             PURPOSE
         }
@@ -254,39 +254,20 @@ pub(crate) async fn authorize_question(
     room: Uuid,
     external:Option<Uuid>,
 ) -> Result<(), super::contracts::InferenceError> {
-    if let Some(message)=external {
-        return crate::app::messenger::referrer::authorize_implicit(tx,agent,user,room,message).await;
-    }
-    use super::contracts::InferenceError::{Forbidden, Storage};
-    use crate::app::messenger::native_input;
-    if !crate::core::authorize::lock_any(tx, user, role, &["CHAT_SEND"])
-        .await
-        .map_err(|_| Storage)?
-    {
-        return Err(Forbidden);
-    }
-    let target = native_input::lock_target(tx, room, user)
-        .await?
-        .ok_or(Forbidden)?;
-    if target.agent_id != agent
-        || !native_input::channel_enabled(tx)
-            .await
-            .map_err(|_| Storage)?
-        || !native_input::target_enabled(tx, &target)
-            .await
-            .map_err(|_| Storage)?
-        || !crate::app::agent::dialogue::lock_human_dialogue_for_role(tx, agent, user, role)
-            .await
-            .map_err(|_| Storage)?
-    {
-        return Err(Forbidden);
-    }
-    Ok(())
+    #[cfg(test)]
+    crate::bind_domain_adapters();
+    super::source_requests::QUESTION.emit((tx, agent, user, role, room, external))
+        .await.expect("question authorization bound at startup")
+}
+
+pub(crate) enum Sender<'a> {
+    Chat(&'a Actor),
+    External { user: i32, message: Uuid },
 }
 
 pub(crate) async fn question_reply(
     state: &AppState,
-    sender:crate::app::messenger::questions::Sender<'_>,
+    sender: Sender<'_>,
     agent: i32,
     room: Uuid,
     prompt: String,
@@ -294,7 +275,6 @@ pub(crate) async fn question_reply(
 ) -> Result<Option<DecisionResult>, ApiError> {
     let headers = HeaderMap::new();
     let mut tx = state.pool.begin().await?;
-    use crate::app::messenger::questions::Sender;
     let (actor,user,role,external)=match sender {
         Sender::Chat(a)=>(Some(a),a.user.id,a.role_id,None),
         Sender::External{user,message}=>(None,user,None,Some(message))

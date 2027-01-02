@@ -1,4 +1,3 @@
-use crate::app::chat::activity_router;
 
 use super::*;
 
@@ -52,8 +51,7 @@ async fn postgres_chat_http_work_preparation_stops_before_and_during_provider_ca
     );
     let outsider = token(source.other, source.role, "other", source.room, &key);
     let shutdown = CancellationToken::new();
-    let app = message_router::routes()
-        .merge(activity_router::routes())
+    let app = crate::chat_fixture::activity()
         .with_state(AppState {
             pool: pool.clone(),
             secure_cookies: false,

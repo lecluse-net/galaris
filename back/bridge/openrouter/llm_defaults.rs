@@ -1,6 +1,6 @@
-use crate::app::llm::provider_catalog::InitialModel as Model;
+use galaris_app_llm::definitions::InitialModel as Model;
 
-pub(crate) const DEFAULT_MODELS: &[Model] = &[
+pub const DEFAULT_MODELS: &[Model] = &[
     Model {
         code: "deepseek-deepseek-v4.1-flash-1017",
         name: "deepseek/deepseek-v4.1-flash-1017",
@@ -80,7 +80,7 @@ pub(crate) const DEFAULT_MODELS: &[Model] = &[
     },
 ];
 
-pub(crate) const SELECTIONS: &[(&str, &str)] = &[
+pub const SELECTIONS: &[(&str, &str)] = &[
     ("text_ultra_low_llm_id", "deepseek-deepseek-v4.1-flash-1017"),
     ("text_low_llm_id", "deepseek-deepseek-v4.1-flash-1017"),
     ("text_standard_llm_id", "deepseek-deepseek-v4.1-flash-1017"),

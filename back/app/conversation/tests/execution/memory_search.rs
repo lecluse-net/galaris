@@ -1,5 +1,5 @@
 use super::*;
-use crate::{app::inference::worker::tests::recall, core::crypto::Encryption};
+use crate::{app::memory::recall_fixture as recall, core::crypto::Encryption};
 
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL"]
@@ -249,7 +249,7 @@ async fn exercise(deep: bool, voice: bool) -> Result<(), Box<dyn std::error::Err
     // Both text calls share the first vector. The explicit batch embeds once.
     assert_eq!(count.load(Ordering::SeqCst), if deep { 1 } else { 2 });
     if let OriginClaim::Deep(submission) = claim {
-        let context = crate::app::mcp::native::Context::Deep {
+        let context = crate::app::conversation::mcp_port::native::Context::Deep {
             terminal_at: None,
             key: None,
             claim: submission,

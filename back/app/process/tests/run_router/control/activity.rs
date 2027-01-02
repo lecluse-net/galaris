@@ -2,7 +2,7 @@ use super::*;
 use crate::app::{inference::embedded_anthropic::fixture, llm::fixture_catalog::with_catalog_slot};
 use crate::app::{
     inference::worker, process::mcp::change, process::mcp::Change as ProcessChange,
-    orchestration::work::native_text,
+    process::execution_port::work::native_text,
 };
 use axum::{Json, routing::post};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -37,7 +37,7 @@ async fn activity(
     let marker = Uuid::new_v4().simple().to_string();
     let owner = user(&pool, format!("work-{marker}"), Some("PROCESS_LAUNCH")).await;
     let (agent, definition, _) = seed_definition(&pool, owner.id, &marker).await;
-    crate::app::skill::disable_shared_for_test(&pool, agent).await?;
+    crate::app::process::journey_ports::skill::disable_shared_for_test(&pool, agent).await?;
     let key = Arc::new(Encryption::from_master_key(
         Some("synthetic process Work integration key"),
         false,
@@ -146,7 +146,7 @@ async fn activity(
         .await?;
         let (worker, _, _) =
             seed_definition(&pool, owner.id, &Uuid::new_v4().simple().to_string()).await;
-        crate::app::skill::disable_shared_for_test(&pool, worker).await?;
+        crate::app::process::journey_ports::skill::disable_shared_for_test(&pool, worker).await?;
         sqlx::query(
             "UPDATE public.agents a SET agent_driver=b.agent_driver,profile_id=b.profile_id
             FROM public.agents b WHERE a.id=$1 AND b.id=$2",
@@ -394,7 +394,7 @@ async fn answer(
   FROM public.messenger_interactions i JOIN public.work w ON w.data#>'{input_request,key}'=to_jsonb(i.id)
   WHERE w.id=$1 AND w.status='DISPATCH' AND i.status='PENDING'").bind(work).fetch_optional(pool).await? else{return Ok(false)};
     assert!(no_lease);
-    Box::pin(crate::app::messenger::process_choices::reminders::tests::process(pool, room, role))
+    Box::pin(crate::app::process::journey_ports::reminders::process(pool, room, role))
         .await;
     submit(pool, agent, user, room, reference, json!({"amount":14})).await
 }
@@ -408,7 +408,7 @@ pub(super) async fn submit(
     output: Value,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     use crate::app::{
-        messenger::process_choices::Participant,
+        process::journey_ports::choices::Participant,
         process::mcp::reply::{Mode, evaluate, respond},
     };
     let mut tx = pool.begin().await?;

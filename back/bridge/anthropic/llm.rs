@@ -1,13 +1,13 @@
-use crate::app::inference::adapters::{Adapter, TextOptions};
-use crate::app::inference::rig::RigProtocol;
+use galaris_app_inference::adapters::{Adapter, TextOptions};
+use galaris_app_inference::text::RigProtocol;
 
-pub(crate) static PROVIDER_MANAGEMENT: crate::app::llm::provider_catalog::Management =
+pub static PROVIDER_MANAGEMENT: crate::app::llm::provider_catalog::Management =
     crate::app::llm::provider_catalog::Management {
         catalog: &super::catalog::Resources,
         ..crate::app::llm::provider_catalog::Management::DEFAULT
     };
 
-pub(crate) static PROVIDER: Adapter = Adapter {
+pub static PROVIDER: Adapter = Adapter {
     protocol: Some(RigProtocol::Anthropic),
     text: |_| TextOptions {
         before_sampling: |_, never, request| {

@@ -1,3 +1,4 @@
+use crate::app::inference::rig::{ModelDriver, PhysicalCall};
 use super::*;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 

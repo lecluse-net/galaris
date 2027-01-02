@@ -1,3 +1,5 @@
+use crate::app::inference::rig::ProviderProtocol as _;
+use crate::app::inference::rig::ModelDriver;
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -18,6 +20,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::app::inference::inference_router::ownership_tests::token;
+
+const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAen63NgAAAAASUVORK5CYII=";
 
 mod cohere;
 mod compact;

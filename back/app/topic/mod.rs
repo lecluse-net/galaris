@@ -8,7 +8,7 @@ mod edit;
 pub(crate) mod projections;
 mod models;
 mod privileges;
-mod read;
+use galaris_app_topic::read;
 pub(crate) mod resources;
 mod router;
 pub(crate) mod tools;

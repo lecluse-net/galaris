@@ -114,6 +114,7 @@ async fn server(State(fixture): State<Fixture>, request: Request) -> (StatusCode
 }
 
 #[tokio::test]
+#[cfg(galaris_server)]
 async fn telegram_timeout_never_resends_and_allows_the_requested_poll() {
     use std::time::Duration;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

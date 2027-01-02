@@ -1,3 +1,4 @@
+use crate::app::inference::rig::ModelDriver;
 pub(crate) use crate::app::llm::api_access::{invalid_token, require_llm_api, runtime_required};
 use crate::core::authorize::ActorGrants as _;
 use std::io;

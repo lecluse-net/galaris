@@ -64,7 +64,7 @@ impl Interrupt {
     ) -> Result<Option<Value>, InferenceError> {
         loop {
             tokio::select! {
-                frame = output.read() => return frame,
+                frame = output.read() => return frame.map_err(Into::into),
                 _ = self.requested() => {
                     if let Err(error) = self.send(input).await {
                         // The CLI can close stdin after finishing a turn while its

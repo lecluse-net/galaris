@@ -135,7 +135,7 @@ impl Reader {
         let html = !file_response::source_code(&name, &media)
             && (media == "text/html" || name.ends_with(".html") || name.ends_with(".htm"));
         if html || url.is_some() {
-            let settings = dream::thumbnail_settings(&self.state.pool).await.ok()?;
+            let settings = (renderer().settings)(&self.state.pool).await.ok()?;
             let owner = match self.agent {
                 Some(agent) => json!({"agent_id":agent}),
                 None => json!({"user_id":self.actor.user.id}),
@@ -153,7 +153,7 @@ impl Reader {
                     return None;
                 }
             }
-            return dream::capture_thumbnail(settings, owner, url, &bytes)
+            return (renderer().capture)(settings, owner, url, &bytes)
                 .await
                 .ok();
         }
@@ -238,7 +238,7 @@ pub(super) async fn read(
     {
         let mut bytes = Vec::new();
         if file.take(source.size).read_to_end(&mut bytes).await.is_ok() {
-            url = dream::thumbnail_url(&bytes);
+            url = (renderer().target)(&bytes);
         }
     }
     if let Some(data) = cache::read(&cache::root(), url.as_deref().unwrap_or(&reference)).await {

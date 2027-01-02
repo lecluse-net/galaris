@@ -13,7 +13,7 @@ use crate::{
             native_input::lock_work_target,
             native_reply::{Reply, ReplySource, publish_reply},
         },
-        orchestration::work::chat_admission::{
+        conversation::execution_port::work::chat_admission::{
             AcceptedChatWork, PreparedChatWork, QueueFailure, QueueKey, QueuedClaim,
             available_slots, claim_queued_in, close_queued_in,
         },

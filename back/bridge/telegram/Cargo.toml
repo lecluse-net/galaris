@@ -1,0 +1,26 @@
+[package]
+name = "galaris-bridge-telegram"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+galaris-app-messenger = { path = "../../app/messenger" }
+galaris-core-http = { path = "../../core/http" }
+galaris-core-tls = { path = "../../core/tls" }
+reqwest.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(galaris_server)'] }

@@ -71,10 +71,6 @@ impl Control {
     }
 }
 
-pub(crate) fn navigation(file: Option<&str>, view: Option<&str>) -> Value {
-    json!({"file": file, "view": view.unwrap_or("changes")})
-}
-
 impl EditorEndpoint {
     pub(crate) async fn open(self, target: &RepositoryTarget, mode: &str) -> Outcome {
         let payload = json!({

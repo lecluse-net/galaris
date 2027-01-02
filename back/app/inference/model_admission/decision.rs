@@ -365,7 +365,7 @@ pub(in crate::app::inference) fn decision_provider(
     match (catalog_code, provider_type) {
         (Some(code), kind) => crate::app::llm::provider_catalog::by_code(code)
             .filter(|profile| profile.provider_type == kind)
-            .and_then(|profile| crate::app::inference::adapters::by_code(Some(profile.code)).decision.map(|protocol| (profile.code, protocol))),
+            .and_then(|profile| crate::app::inference::adapters::registration(Some(profile.code))?.decision.map(|protocol| (profile.code, protocol))),
         (None, "decision") => Some(("systemone", Protocol::SystemOne)),
         (None, kind) => crate::app::llm::provider_catalog::managed(kind)
             .filter(|provider| provider.capabilities.contains(&"decision"))

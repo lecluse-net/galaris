@@ -396,3 +396,7 @@ async fn content(tx: &mut Tx<'_>, args: &Value) -> Result<Value, InferenceError>
       "offset_unit":"character","total":total,"next_offset":offset.checked_add(length).filter(|n|*n<total)}),
     )
 }
+
+pub(crate) fn edit_privileges() -> &'static [&'static str] {
+    &EDIT
+}

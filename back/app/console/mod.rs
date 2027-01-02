@@ -18,7 +18,7 @@ mod authorization;
 pub(crate) use authorization::check_release_authorization;
 mod files;
 mod keys;
-mod manager;
+use galaris_app_console::manager;
 pub(crate) use manager::embedded_enabled;
 mod models;
 mod native;
@@ -28,7 +28,7 @@ pub(crate) use provision::subscribe_to_agents;
 mod router;
 mod sftp;
 mod transport;
-pub(crate) mod uri;
+pub(crate) use galaris_app_console::uri;
 
 pub(crate) use bound::{
     BoundConsole, CheckoutObservation, CommandError, CommandPlan, CommandRequest, ConsoleError,

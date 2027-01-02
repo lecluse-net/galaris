@@ -281,14 +281,14 @@ pub(super) async fn prepare(
             || file.name.to_ascii_lowercase().ends_with(".pdf")
             || file.bytes.starts_with(b"%PDF-");
         if pdf {
-            let pages = crate::app::image::pdf::extract_text(file.bytes.clone(), &state.shutdown)
+            let pages = crate::app::document::pdf_reader::extract_text(file.bytes.clone(), &state.shutdown)
                 .await
                 .map_err(|_| invalid("Invalid or unsupported PDF."))?;
             source = plain(&pages.join("\n"));
         } else if source.is_empty()
             && let Ok(Some(bytes)) =
                 crate::app::file_share::pdf::office_pdf(&file.bytes, &file.name, &file.mime).await
-            && let Ok(pages) = crate::app::image::pdf::extract_text(bytes, &state.shutdown).await
+            && let Ok(pages) = crate::app::document::pdf_reader::extract_text(bytes, &state.shutdown).await
         {
             // Conversion is optional. The original remains downloadable even
             // when the local Office renderer cannot open this format.

@@ -1,5 +1,7 @@
 //! Locked routing choices for native Work. Dispatch freezes identifiers only.
 //! Admission still validates the chosen live provider and model.
+use crate::app::inference::rig::ProviderProtocol as _;
+use crate::app::inference::rig::ModelDriver;
 use super::{RigDriver, RigProtocol, RigProviderSettings, TEXT_PROVIDER_JOIN};
 use crate::app::inference::contracts::{InferenceError, InferenceRequest, ModelParameters, Output};
 use serde_json::json;

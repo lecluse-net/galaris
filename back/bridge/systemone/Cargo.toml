@@ -1,0 +1,24 @@
+[package]
+name = "galaris-bridge-systemone"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+galaris-core-http = { path = "../../core/http" }
+axum.workspace = true
+reqwest.workspace = true
+rig-reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+galaris-core-tls = { path = "../../core/tls" }
+tokio.workspace = true

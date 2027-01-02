@@ -3,8 +3,8 @@ use super::*;
 use super::super::MetadataAccess;
 use crate::app::{
     process::browser::{self, Target},
-    project,
-    skill::files,
+    file_share::providers::project,
+    file_share::providers::skill::files,
 };
 use std::collections::BTreeMap;
 

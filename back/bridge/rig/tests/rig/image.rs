@@ -1,3 +1,4 @@
+use crate::app::inference::rig::{ModelDriver, Media};
 use std::{
     io::{self, Write},
     sync::{Arc, Mutex},

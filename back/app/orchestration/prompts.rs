@@ -34,9 +34,16 @@ use crate::app::inference::{
 use crate::app::{contact::acquisition::Failure, inference::decision::DecisionQuestions};
 use serde_json::{Value, json};
 
-pub(crate) struct Prompts;
 
-impl PromptBuilder for Prompts {
+impl PromptBuilder for crate::modules::Prompts {
+    const WORK: &'static str = WORK;
+    const CHAT: &'static str = CHAT;
+    const VOICE: &'static str = VOICE;
+
+    async fn render(db: &mut PgConnection, agent: Option<i32>, stage: &str, names: &[&str]) -> Result<String, sqlx::Error> {
+        render(db, agent, stage, names).await
+    }
+
     fn structured(
         request: &mut InferenceRequest,
         key: &str,

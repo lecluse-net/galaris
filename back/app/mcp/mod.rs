@@ -1,5 +1,6 @@
 use crate::modules::Module;
 
+use galaris_app_mcp::schema;
 pub(crate) mod arguments;
 pub(crate) mod round_requests;
 mod credentials;
@@ -35,3 +36,5 @@ pub(crate) use tests::{exercise_project, exercise_archive_read};
 pub(crate) use tests::file_search::exercise as exercise_file_search;
 #[cfg(test)]
 pub(crate) use tests::response as test_response;
+
+pub(crate) mod execution_port;

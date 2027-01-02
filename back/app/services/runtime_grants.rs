@@ -3,7 +3,7 @@
 use crate::{
     app::{
         services::round_requests as runtime_snapshot, harnesses::configuration,
-        orchestration::work::inference::tool_effects,
+        services::execution_port::work::inference::tool_effects,
     },
     core::crypto::Encryption,
 };
@@ -109,25 +109,7 @@ pub(crate) struct ManagedContext {
     pub(crate) task: Option<(Uuid, i32)>,
 }
 
-/// A billable gateway request requires a live native Work attempt or Deep submission.
-#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct RuntimeGateway {
-    grant: Uuid,
-    token: i32,
-    pub agent: i32,
-    pub requester: i32,
-    pub run: Uuid,
-    #[serde(flatten)]
-    pub source: GatewaySource,
-    pub model: String,
-}
-
-#[derive(Debug, PartialEq, Eq, Clone, Copy, serde::Serialize, serde::Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-pub(crate) enum GatewaySource {
-    Work { work: Uuid, attempt: Uuid },
-    Deep { session: Uuid },
-}
+use crate::app::inference::gateway::{RuntimeGateway, GatewaySource};
 
 pub(crate) async fn runtime_gateway(
     tx: &mut Transaction<'_, Postgres>,
@@ -159,33 +141,32 @@ pub(crate) async fn runtime_gateway(
     gateway_binding(tx, grant, agent, token).await
 }
 
-impl RuntimeGateway {
-    /// Only a binding admitted from both credentials is stored in the
-    /// private journal. Re-read all grants and domain locks before spending.
-    pub(crate) async fn valid(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        key: &Encryption,
-    ) -> Result<bool, sqlx::Error> {
-        let Some(grant) = find_grant(
-            tx,
-            key,
-            self.agent,
-            self.token,
-            None,
-            Some(self.grant),
-            false,
-        )
+/// Only a binding admitted from both credentials is stored in the
+/// private journal. Re-read all grants and domain locks before spending.
+pub(crate) async fn valid_gateway(
+    gateway: &RuntimeGateway,
+    tx: &mut Transaction<'_, Postgres>,
+    key: &Encryption,
+) -> Result<bool, sqlx::Error> {
+    let Some(grant) = find_grant(
+        tx,
+        key,
+        gateway.agent,
+        gateway.token,
+        None,
+        Some(gateway.grant),
+        false,
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+    Ok(gateway_binding(tx, grant, gateway.agent, gateway.token)
         .await?
-        else {
-            return Ok(false);
-        };
-        Ok(gateway_binding(tx, grant, self.agent, self.token)
-            .await?
-            .as_ref()
-            == Some(self))
-    }
+        .as_ref()
+        == Some(gateway))
 }
+
 
 async fn gateway_binding(
     tx: &mut Transaction<'_, Postgres>,
@@ -377,7 +358,7 @@ async fn find_grant(
         match tool_effects::runtime_snapshot(tx, agent, work, attempt).await? {
             Some(legacy) => Some(legacy),
             None => {
-                crate::app::orchestration::work::native_text::managed_snapshot(
+                crate::app::services::execution_port::work::native_text::managed_snapshot(
                     tx, key, agent, work, attempt, g.run_key, g.id, token, control,
                 )
                 .await?
@@ -455,7 +436,7 @@ pub(crate) async fn issue_work(
     if marked.rows_affected() != 1 {
         return Ok(None);
     }
-    let Some(snapshot) = crate::app::orchestration::work::native_text::managed_snapshot(
+    let Some(snapshot) = crate::app::services::execution_port::work::native_text::managed_snapshot(
         tx, key, agent, work, attempt, run, id, token, false,
     )
     .await?

@@ -1,3 +1,4 @@
+use crate::app::inference::rig::ModelDriver;
 use super::*;
 
 const REASONING: &str = "command-a-reasoning-08-2025";

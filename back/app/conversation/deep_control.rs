@@ -549,7 +549,7 @@ pub(crate) async fn stop(
     // A queued or expired sender has no worker left to publish that decision.
     if let Some(run) = target.run {
         if target.managed && state != "running" {
-            crate::app::orchestration::execution::managed::cancel(db, run)
+            crate::app::conversation::execution_port::execution::managed::cancel(db, run)
                 .await
                 .map_err(super::execution::store_error)?;
         } else {

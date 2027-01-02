@@ -272,7 +272,7 @@ async fn postgres_capture_uses_rig_and_rechecks_permission_before_decision() {
 }
 
 async fn exercise_rig(pool: &sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::app::inference::{contact, store::InferenceStore, worker};
+    use crate::app::inference::{store::InferenceStore, worker};
     let owner = account(&mut *pool.acquire().await?, "CONTACT_EDIT").await?;
     let nonce = Uuid::new_v4().simple().to_string();
     let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -346,7 +346,7 @@ async fn exercise_rig(pool: &sqlx::PgPool) -> Result<(), Box<dyn std::error::Err
     let stop = CancellationToken::new();
     let _stop_on_drop = stop.clone().drop_guard();
     let store = InferenceStore::new(pool.clone());
-    let capture = tokio::spawn(contact::serve(pool.clone(), None, stop.clone()));
+    let capture = tokio::spawn(crate::app::contact::acquisition::serve(pool.clone(), None, stop.clone()));
     for (literal, revoke) in [
         ("contact1@example.org", false),
         ("contact2@example.org", true),

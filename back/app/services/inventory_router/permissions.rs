@@ -165,7 +165,7 @@ pub(super) async fn catalog(
     let mut current = diagnostics::saved_many(&mut tx, &state, &checked).await?;
     let chat_accounts = accounts.iter().filter(|a| services[&a.service_id].code == "chat")
         .map(|a| (a.service_id, a.id)).collect::<Vec<_>>();
-    let channels_enabled = crate::app::messenger::native_input::enabled_connections(&mut tx, &chat_accounts).await?;
+    let channels_enabled = crate::app::services::providers::messenger::native_input::enabled_connections(&mut tx, &chat_accounts).await?;
     let pairs = accounts.iter().map(|a| (a.id, a.service_id)).collect::<Vec<_>>();
     let mut policies = BTreeMap::<i32, Vec<_>>::new();
     for (id, local, kind, name, policy) in capabilities::account_policies(&mut tx, &pairs, None, None).await? {

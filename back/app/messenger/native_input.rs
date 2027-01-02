@@ -1,7 +1,7 @@
 //! Canonical journal operations for a human posting native Chat text.
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
@@ -494,20 +494,7 @@ impl WorkInput<'_> {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ImageBinding {
-    pub file_id: Uuid,
-    pub role_id: i32,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ConversationImage {
-    pub message_id: Uuid,
-    pub uri: String,
-    pub binding: ImageBinding,
-}
+pub(crate) use crate::app::inference::source_requests::{ConversationImage, ImageBinding};
 
 #[derive(FromRow)]
 pub(crate) struct JournalEntry {

@@ -1,6 +1,7 @@
 //! Complete durable file links left by a previous runtime. Never replay a
 //! creation or a model call. Native execution already writes both atomically.
-use crate::app::{document::work_files, services::native_capabilities};
+use super::providers::recover_creation;
+use crate::app::services::native_capabilities;
 use serde_json::{Value, json};
 use sqlx::{Acquire, PgPool, Postgres, Transaction};
 use std::time::Duration;
@@ -9,7 +10,7 @@ use uuid::Uuid;
 
 #[cfg(test)]
 #[path = "tests/file_links/mod.rs"]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
     let mut timer = crate::app::signals::SUBMISSION.clock(Duration::from_secs(2));
@@ -85,7 +86,7 @@ async fn repair(
     {
         return Ok(());
     }
-    let Some((uri, title)) = work_files::data::recover_creation(tx, agent, work, operation).await?
+    let Some((uri, title)) = recover_creation(tx, agent, work, operation).await?
     else {
         return Ok(());
     };

@@ -3,7 +3,7 @@
 
 use super::{AIResult, InferenceError, RoundClaim, Uuid, Value, json};
 use crate::app::inference::store::{files, hydrate_result};
-use crate::app::mcp::native::ToolReceipt;
+use crate::app::conversation::mcp_port::native::ToolReceipt;
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 use std::collections::BTreeSet;

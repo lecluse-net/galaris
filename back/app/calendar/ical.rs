@@ -12,14 +12,14 @@ use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub(super) type Result<T> = std::result::Result<T, &'static str>;
+pub type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Clone, Debug)]
-pub(super) struct Property {
+pub struct Property {
     name: String,
     params: BTreeMap<String, String>,
     zone: Option<Zone>,
-    pub(super) value: String,
+    pub value: String,
 }
 
 fn fields(line: &str, delimiter: char) -> impl Iterator<Item = &str> {
@@ -37,7 +37,7 @@ fn valid_name(name: &str) -> bool {
 }
 
 impl Property {
-    pub(super) fn raw(name: &str, value: impl Into<String>) -> Self {
+    pub fn raw(name: &str, value: impl Into<String>) -> Self {
         Self {
             name: name.into(),
             params: BTreeMap::new(),
@@ -71,16 +71,16 @@ impl Property {
         Ok(property)
     }
 
-    pub(super) fn param(&self, name: &str) -> Option<&str> {
+    pub fn param(&self, name: &str) -> Option<&str> {
         self.params.get(name).map(|value| value.trim_matches('"'))
     }
 
-    pub(super) fn with_param(mut self, name: &str, value: &str) -> Self {
+    pub fn with_param(mut self, name: &str, value: &str) -> Self {
         self.params.insert(name.to_owned(), value.to_owned());
         self
     }
 
-    pub(super) fn text(name: &str, value: &str) -> Self {
+    pub fn text(name: &str, value: &str) -> Self {
         Self::raw(
             name,
             value
@@ -130,10 +130,10 @@ impl Property {
 }
 
 #[derive(Debug)]
-pub(super) struct Component {
-    pub(super) name: String,
-    pub(super) properties: Vec<Property>,
-    pub(super) children: Vec<Component>,
+pub struct Component {
+    pub name: String,
+    pub properties: Vec<Property>,
+    pub children: Vec<Component>,
 }
 
 // Component extensions may nest. Parsing, copying, encoding and dropping
@@ -174,7 +174,7 @@ impl Drop for Component {
 }
 
 impl Component {
-    pub(super) fn new(name: &str) -> Self {
+    pub fn new(name: &str) -> Self {
         Self {
             name: name.into(),
             properties: Vec::new(),
@@ -182,30 +182,30 @@ impl Component {
         }
     }
 
-    pub(super) fn get(&self, name: &str) -> Option<&Property> {
+    pub fn get(&self, name: &str) -> Option<&Property> {
         self.properties.iter().find(|prop| prop.name == name)
     }
 
-    pub(super) fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Property> {
+    pub fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Property> {
         self.properties.iter().filter(move |prop| prop.name == name)
     }
 
-    pub(super) fn text(&self, name: &str) -> String {
+    pub fn text(&self, name: &str) -> String {
         self.get(name)
             .map_or_else(String::new, Property::as_text)
     }
 
-    pub(super) fn remove(&mut self, names: &[&str]) {
+    pub fn remove(&mut self, names: &[&str]) {
         self.properties
             .retain(|prop| !names.contains(&prop.name.as_str()));
     }
 
-    pub(super) fn set(&mut self, prop: Property) {
+    pub fn set(&mut self, prop: Property) {
         self.remove(&[&prop.name]);
         self.properties.push(prop);
     }
 
-    pub(super) fn encode(&self) -> String {
+    pub fn encode(&self) -> String {
         fn line(output: &mut String, input: &str) {
             // Python's icalendar includes folding in the digest checked by
             // the outbox. Reserve a byte for continuation whitespace, and
@@ -272,7 +272,7 @@ fn property_order(component: &str, property: &str) -> usize {
         .unwrap_or(names.len())
 }
 
-pub(super) fn parse(text: &str) -> Result<Component> {
+pub fn parse(text: &str) -> Result<Component> {
     if text.contains('\0') {
         return Err("NUL is not valid in an iCalendar content line");
     }
@@ -323,7 +323,7 @@ pub(super) fn parse(text: &str) -> Result<Component> {
     Ok(root)
 }
 
-pub(super) fn resources(text: &str, zone: Tz) -> Result<BTreeMap<String, Component>> {
+pub fn resources(text: &str, zone: Tz) -> Result<BTreeMap<String, Component>> {
     let mut root = parse(text)?;
     let mut groups = BTreeMap::<String, Vec<Component>>::new();
     let mut timezones = Vec::new();
@@ -378,7 +378,7 @@ pub(super) fn resources(text: &str, zone: Tz) -> Result<BTreeMap<String, Compone
     Ok(result)
 }
 
-pub(super) fn calendar() -> Component {
+pub fn calendar() -> Component {
     let mut root = Component::new("VCALENDAR");
     root.set(Property::raw("VERSION", "2.0"));
     root.set(Property::raw("PRODID", "-//Galaris Agenda//EN"));
@@ -387,13 +387,13 @@ pub(super) fn calendar() -> Component {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(untagged)]
-pub(super) enum Temporal {
+pub enum Temporal {
     Timed(DateTime<chrono::FixedOffset>),
     Day(NaiveDate),
 }
 
 impl Temporal {
-    pub(super) fn from_property(prop: &Property, default_zone: Tz) -> Result<Self> {
+    pub fn from_property(prop: &Property, default_zone: Tz) -> Result<Self> {
         if prop.param("VALUE") == Some("DATE")
             || (prop.value.len() == 8 && !prop.value.contains('T'))
         {
@@ -407,7 +407,7 @@ impl Temporal {
         Ok(Self::Timed(Zone::of(prop, default_zone)?.resolve(naive)?))
     }
 
-    pub(super) fn property(self, name: &str, zone: Tz) -> Property {
+    pub fn property(self, name: &str, zone: Tz) -> Property {
         match self {
             Self::Day(date) => {
                 Property::raw(name, date.format("%Y%m%d").to_string()).with_param("VALUE", "DATE")
@@ -428,7 +428,7 @@ impl Temporal {
         }
     }
 
-    pub(super) fn utc(self, zone: Tz) -> Result<DateTime<Utc>> {
+    pub fn utc(self, zone: Tz) -> Result<DateTime<Utc>> {
         match self {
             Self::Timed(value) => Ok(value.with_timezone(&Utc)),
             Self::Day(date) => Ok(local(
@@ -439,7 +439,7 @@ impl Temporal {
         }
     }
 
-    pub(super) fn day(self) -> Option<NaiveDate> {
+    pub fn day(self) -> Option<NaiveDate> {
         if let Self::Day(date) = self {
             Some(date)
         } else {
@@ -447,7 +447,7 @@ impl Temporal {
         }
     }
 
-    pub(super) fn key(self) -> String {
+    pub fn key(self) -> String {
         match self {
             Self::Day(date) => format!("D:{date}"),
             Self::Timed(date) => format!(
@@ -458,7 +458,7 @@ impl Temporal {
         }
     }
 
-    pub(super) fn from_key(key: &str) -> Result<Self> {
+    pub fn from_key(key: &str) -> Result<Self> {
         if let Some(value) = key.strip_prefix("D:") {
             return value
                 .parse()
@@ -474,7 +474,7 @@ impl Temporal {
     }
 }
 
-pub(super) fn local(zone: Tz, date: NaiveDateTime) -> Result<DateTime<Tz>> {
+pub fn local(zone: Tz, date: NaiveDateTime) -> Result<DateTime<Tz>> {
     match zone.from_local_datetime(&date) {
         LocalResult::Single(value) | LocalResult::Ambiguous(value, _) => Ok(value),
         LocalResult::None => {
@@ -495,7 +495,7 @@ pub(super) fn local(zone: Tz, date: NaiveDateTime) -> Result<DateTime<Tz>> {
     }
 }
 
-pub(super) fn duration(raw: &str) -> Result<TimeDelta> {
+pub fn duration(raw: &str) -> Result<TimeDelta> {
     let (sign, raw) = if let Some(value) = raw.strip_prefix('-') {
         (-1, value)
     } else {
@@ -542,11 +542,11 @@ pub(super) fn duration(raw: &str) -> Result<TimeDelta> {
     TimeDelta::try_seconds(sign * seconds).ok_or("Invalid iCalendar duration")
 }
 
-pub(super) fn digest(value: &str) -> String {
+pub fn digest(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }
 
-pub(super) fn content_hash(root: &Component) -> String {
+pub fn content_hash(root: &Component) -> String {
     let mut events = root
         .children
         .iter()
@@ -562,29 +562,29 @@ pub(super) fn content_hash(root: &Component) -> String {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub(super) struct Alarm {
-    pub(super) key: String,
-    pub(super) at: DateTime<Utc>,
+pub struct Alarm {
+    pub key: String,
+    pub at: DateTime<Utc>,
     anchor: &'static str,
-    pub(super) offset_seconds: Option<i64>,
+    pub offset_seconds: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub(super) struct Occurrence {
-    pub(super) uid: String,
-    pub(super) summary: String,
-    pub(super) description: String,
-    pub(super) location: String,
-    pub(super) start: DateTime<Utc>,
-    pub(super) end: DateTime<Utc>,
-    pub(super) all_day: bool,
-    pub(super) status: String,
-    pub(super) transparent: bool,
-    pub(super) recurrence_key: String,
-    pub(super) alarms: Vec<Alarm>,
-    pub(super) start_date: Option<NaiveDate>,
-    pub(super) end_date: Option<NaiveDate>,
-    pub(super) timezone_name: String,
+pub struct Occurrence {
+    pub uid: String,
+    pub summary: String,
+    pub description: String,
+    pub location: String,
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    pub all_day: bool,
+    pub status: String,
+    pub transparent: bool,
+    pub recurrence_key: String,
+    pub alarms: Vec<Alarm>,
+    pub start_date: Option<NaiveDate>,
+    pub end_date: Option<NaiveDate>,
+    pub timezone_name: String,
 }
 
 fn python_duration(delta: TimeDelta) -> String {
@@ -638,7 +638,7 @@ fn window_part(event: &Component, zone: Tz) -> Result<(Temporal, Temporal)> {
     Ok((start, end))
 }
 
-pub(super) fn occurrence(event: &Component, zone: Tz) -> Result<Occurrence> {
+pub fn occurrence(event: &Component, zone: Tz) -> Result<Occurrence> {
     let (first, last, display) = times(event, zone)?;
     let start = first.utc(zone)?;
     let end = last.utc(zone)?;
@@ -707,7 +707,7 @@ pub(super) fn occurrence(event: &Component, zone: Tz) -> Result<Occurrence> {
                     .checked_add(count)
                     .and_then(|n| n.checked_mul(std::mem::size_of::<Alarm>()))
                     .ok_or("Alarm list cannot fit in memory")?;
-                if bytes > crate::core::allocation_capacity() {
+                if bytes > galaris_core_buffers::allocation_capacity() {
                     return Err("Alarm list cannot fit in memory");
                 }
                 alarms
@@ -748,7 +748,7 @@ pub(super) fn occurrence(event: &Component, zone: Tz) -> Result<Occurrence> {
     })
 }
 
-pub(super) fn master(root: &Component) -> Result<usize> {
+pub fn master(root: &Component) -> Result<usize> {
     let mut masters = root
         .children
         .iter()
@@ -764,7 +764,7 @@ pub(super) fn master(root: &Component) -> Result<usize> {
     Ok(index)
 }
 
-pub(super) fn recurring(root: &Component, index: usize) -> bool {
+pub fn recurring(root: &Component, index: usize) -> bool {
     let event = &root.children[index];
     event.get("RRULE").is_some()
         || event.get("RDATE").is_some()
@@ -774,7 +774,7 @@ pub(super) fn recurring(root: &Component, index: usize) -> bool {
             .any(|c| c.name == "VEVENT" && c.get("RECURRENCE-ID").is_some())
 }
 
-pub(super) fn recurrence_dates(event: &Component, name: &str, zone: Tz) -> Result<Vec<Temporal>> {
+pub fn recurrence_dates(event: &Component, name: &str, zone: Tz) -> Result<Vec<Temporal>> {
     let mut dates = Vec::new();
     for p in event.all(name) {
         for value in p.value.split(',') {
@@ -867,7 +867,7 @@ fn rule_dates(
     Ok(())
 }
 
-pub(super) fn visit(
+pub fn visit(
     root: &Component,
     zone: Tz,
     lower: DateTime<Utc>,
@@ -1017,7 +1017,7 @@ pub(super) fn visit(
 }
 
 #[cfg(test)]
-pub(super) fn expand(
+pub fn expand(
     root: &Component,
     zone: Tz,
     lower: DateTime<Utc>,
@@ -1036,7 +1036,7 @@ pub(super) fn expand(
     Ok(results)
 }
 
-pub(super) fn overlaps(
+pub fn overlaps(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     lower: DateTime<Utc>,
@@ -1045,7 +1045,7 @@ pub(super) fn overlaps(
     start < upper && (end > lower || start == end && start >= lower)
 }
 
-pub(super) fn find_occurrence(root: &Component, zone: Tz, key: &str) -> Result<Option<Component>> {
+pub fn find_occurrence(root: &Component, zone: Tz, key: &str) -> Result<Option<Component>> {
     let identity = Temporal::from_key(key)?;
     for part in root.children.iter().filter(|c| c.name == "VEVENT") {
         if let Some(prop) = part.get("RECURRENCE-ID") {
@@ -1074,7 +1074,7 @@ pub(super) fn find_occurrence(root: &Component, zone: Tz, key: &str) -> Result<O
     Ok(found)
 }
 
-pub(super) fn range(event: &Component, zone: Tz) -> Result<(Temporal, Temporal)> {
+pub fn range(event: &Component, zone: Tz) -> Result<(Temporal, Temporal)> {
     window_part(event, zone)
 }
 

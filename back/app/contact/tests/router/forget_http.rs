@@ -96,7 +96,7 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
     let mut notices = sqlx::postgres::PgListener::connect_with(&pool).await?;
     notices.listen(crate::core::websocket::CHANNEL).await?;
     let bench = routes()
-        .merge(handler::routes(crate::app::memory::CleanupRoots {
+        .merge(handler::routes(crate::app::contact::memory_port::CleanupRoots {
             legacy: scratch.0.clone(),
             managed: managed.0.clone(),
             legacy_binding: None,
@@ -464,8 +464,8 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
     .bind(deferred_ref).fetch_one(&pool).await?;
     writer.rollback().await?;
     assert_eq!(
-        crate::app::memory::process_legacy_cleanup(&pool, &scratch.0, Some(job)).await?,
-        crate::app::memory::LegacyCleanup::Removed
+        crate::app::contact::memory_port::process_legacy_cleanup(&pool, &scratch.0, Some(job)).await?,
+        crate::app::contact::memory_port::LegacyCleanup::Removed
     );
     assert!(!deferred_file.exists());
     server.abort();

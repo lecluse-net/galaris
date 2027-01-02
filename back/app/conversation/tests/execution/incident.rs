@@ -278,8 +278,8 @@ async fn postgres_deep_journals_one_redacted_agent_failure_without_changing_the_
 async fn postgres_deep_native_sources_recheck_agent_and_requester()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::app::{
-        orchestration::checkpoint::effects::{EffectCall, EffectPolicy},
-        mcp::native::{self, Context},
+        conversation::execution_port::checkpoint::effects::{EffectCall, EffectPolicy},
+        conversation::mcp_port::native::{self, Context},
     };
     let pool = test_pool().await;
     let room = Room::create(&pool, "http://127.0.0.1:1/v1").await;

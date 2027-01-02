@@ -1,10 +1,10 @@
-use crate::modules::{DEFAULT_MODELS, INITIAL_PROVIDER, SELECTIONS};
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 
 use super::profile_admin;
 use crate::core::dbadmin::module_actions::{ModuleAction, Phase, Requirement};
+use crate::modules::INITIAL_LLM_CATALOG;
 
 pub(super) const INITIAL_CONFIGURATION: ModuleAction = ModuleAction {
     key: "app.llm.initial_configuration",
@@ -35,7 +35,7 @@ pub(super) const INITIAL_CONFIGURATION: ModuleAction = ModuleAction {
             if initial_exists(conn).await? {
                 return Ok(());
             }
-            let profile = INITIAL_PROVIDER;
+            let profile = INITIAL_LLM_CATALOG.provider;
             let provider: i32 = sqlx::query_scalar(
                 "INSERT INTO public.llm_providers (name,catalog_code,provider_type,base_url)
             VALUES($1,$2,$3,$4) RETURNING id",
@@ -47,7 +47,7 @@ pub(super) const INITIAL_CONFIGURATION: ModuleAction = ModuleAction {
             .fetch_one(&mut *conn)
             .await?;
             let mut ids = BTreeMap::new();
-            for model in DEFAULT_MODELS {
+            for model in INITIAL_LLM_CATALOG.models {
                 let input = |key| model.input.contains(&key);
                 let output = |key| model.output.contains(&key);
                 let id:i32=sqlx::query_scalar("INSERT INTO public.llms
@@ -76,11 +76,11 @@ pub(super) const INITIAL_CONFIGURATION: ModuleAction = ModuleAction {
                         .await?
                     }
                 };
-            let selection: Map<String, Value> = SELECTIONS
+            let selection: Map<String, Value> = INITIAL_LLM_CATALOG.selections
                 .iter()
                 .map(|(field, code)| (field.to_string(), json!(ids[code])))
                 .collect();
-            let columns = SELECTIONS
+            let columns = INITIAL_LLM_CATALOG.selections
                 .iter()
                 .map(|(field, _)| format!("{field}=v.{field}"))
                 .collect::<Vec<_>>()
@@ -105,7 +105,7 @@ pub(super) const INITIAL_CONFIGURATION: ModuleAction = ModuleAction {
 async fn initial_exists(conn: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
     // Tombstones stop retries from restoring a provider removed by its operator.
     sqlx::query_scalar("SELECT EXISTS(SELECT FROM public.llm_providers WHERE catalog_code=$1)")
-        .bind(INITIAL_PROVIDER.code)
+        .bind(INITIAL_LLM_CATALOG.provider.code)
         .fetch_one(conn)
         .await
 }

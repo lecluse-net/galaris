@@ -4,128 +4,14 @@ use crate::app::inference::contracts::{InferenceError, Usage, UsageQuality};
 use serde_json::Value;
 use url::Url;
 
-pub(crate) fn primary_language(raw: &str) -> String {
-    raw.trim()
-        .split('-')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase()
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum AudioFormat {
-    Webm,
-    Mp4,
-    Mp3,
-    Ogg,
-    Wav,
-    Flac,
-}
-
-impl AudioFormat {
-    pub fn from_mime(value: &str) -> Option<Self> {
-        match value
-            .split(';')
-            .next()?
-            .trim()
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "audio/webm" => Some(Self::Webm),
-            "audio/mp4" => Some(Self::Mp4),
-            "audio/mpeg" => Some(Self::Mp3),
-            "audio/ogg" => Some(Self::Ogg),
-            "audio/wav" | "audio/x-wav" => Some(Self::Wav),
-            "audio/flac" => Some(Self::Flac),
-            _ => None,
-        }
-    }
-
-    pub fn extension(self) -> &'static str {
-        match self {
-            Self::Webm => "webm",
-            Self::Mp4 => "mp4",
-            Self::Mp3 => "mp3",
-            Self::Ogg => "ogg",
-            Self::Wav => "wav",
-            Self::Flac => "flac",
-        }
-    }
-
-    pub fn mime(self) -> &'static str {
-        match self {
-            Self::Webm => "audio/webm",
-            Self::Mp4 => "audio/mp4",
-            Self::Mp3 => "audio/mpeg",
-            Self::Ogg => "audio/ogg",
-            Self::Wav => "audio/wav",
-            Self::Flac => "audio/flac",
-        }
-    }
-}
-
-pub(crate) struct Dictation {
-    pub bytes: Vec<u8>,
-    pub format: AudioFormat,
-    pub language: String,
-}
+pub(crate) use galaris_app_inference::transcription::{AudioFormat, Dictation, TranscriptionWire, primary_language};
+use galaris_app_inference::transcription::unavailable;
 
 pub(crate) struct Transcript {
     pub text: String,
     pub usage: Usage,
     pub request_id: Option<String>,
     pub effective_model: String,
-}
-
-#[async_trait::async_trait]
-pub(crate) trait TranscriptionWire: std::any::Any + Send + Sync {
-    fn base<'a>(&self, base: &'a str) -> &'a str {
-        base
-    }
-    fn receipt_headers(&self) -> [&'static str; 2] {
-        ["x-request-id", "request-id"]
-    }
-    async fn encode(
-        &self,
-        client: &reqwest::Client,
-        endpoint: Url,
-        credential: &str,
-        model: String,
-        input: Dictation,
-    ) -> Result<(reqwest::RequestBuilder, String), InferenceError>;
-}
-
-pub(crate) fn multipart(
-    request: reqwest::RequestBuilder,
-    model: &str,
-    input: Dictation,
-    model_field: &'static str,
-    language_field: &'static str,
-) -> Result<reqwest::RequestBuilder, InferenceError> {
-    let file = reqwest::multipart::Part::bytes(input.bytes)
-        .file_name(format!("dictation.{}", input.format.extension()))
-        .mime_str(input.format.mime())
-        .map_err(|_| unavailable())?;
-    let mut form = reqwest::multipart::Form::new()
-        .text(model_field, model.to_owned())
-        .part("file", file);
-    if !input.language.is_empty() {
-        form = form.text(language_field, input.language);
-    }
-    Ok(request.multipart(form))
-}
-
-pub(crate) fn authorized(
-    client: &reqwest::Client,
-    endpoint: Url,
-    credential: &str,
-) -> reqwest::RequestBuilder {
-    let request = client.post(endpoint);
-    if credential.is_empty() {
-        request
-    } else {
-        request.bearer_auth(credential)
-    }
 }
 
 pub(super) struct TranscriptionDriver {
@@ -214,14 +100,6 @@ impl TranscriptionDriver {
         })
     }
 }
-pub(crate) fn extend(url: &mut Url, segments: &[&str]) -> Result<(), InferenceError> {
-    url.path_segments_mut()
-        .map_err(|_| unavailable())?
-        .pop_if_empty()
-        .extend(segments.iter().copied());
-    Ok(())
-}
-
 pub(super) fn usage(data: &Value) -> Usage {
     let count = |primary: &str, alternate: &str| {
         data[primary]
@@ -249,10 +127,6 @@ pub(super) fn usage(data: &Value) -> Usage {
         },
         ..Default::default()
     }
-}
-
-pub(crate) fn unavailable() -> InferenceError {
-    InferenceError::Provider("The transcription provider did not return a usable response.")
 }
 
 #[cfg(test)]

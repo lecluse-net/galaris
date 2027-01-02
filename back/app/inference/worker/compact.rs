@@ -1,4 +1,5 @@
 //! One physical compact send under the normal inference lease and accounting.
+use crate::app::inference::rig::{ModelDriver, Compact};
 
 use super::*;
 use crate::app::inference::chat_proxy::{COMPACT_PURPOSE, gateway_status};

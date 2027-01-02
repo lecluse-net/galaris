@@ -1,7 +1,7 @@
 use super::*;
-use crate::app::multimedia::contracts::Request as MediaRequest;
+use crate::app::services::providers::multimedia::contracts::Request as MediaRequest;
 #[cfg(test)]
-use crate::app::multimedia::contracts::Operation;
+use crate::app::services::providers::multimedia::contracts::Operation;
 
 impl Request {
     pub(crate) fn generation(&self) -> Result<(MediaRequest, Option<String>), InferenceError> {

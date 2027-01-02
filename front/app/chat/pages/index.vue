@@ -942,7 +942,7 @@ onBeforeUnmount(() => {
 function onObservedEvent(event: { data?: { room_id?: string; document_id?: string } }): void { void onDocumentShow(event).catch(error => console.error('Live refresh failed', error)) }
 </script>
 
-<style scoped src="../conversationBackground.css"></style>
+<style scoped src="../../../core/util/conversationBackground.css"></style>
 
 <style scoped>
 .messenger-page :deep(:is(.disabled, [disabled])),

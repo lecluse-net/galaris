@@ -1,5 +1,6 @@
 //! OpenAI Chat Completions compatibility for an autonomous text request.
 //! The worker, not the HTTP protocol adapter, owns credentials and execution.
+use crate::app::inference::rig::ModelDriver;
 
 use axum::{
     Extension, Router,
@@ -545,7 +546,7 @@ async fn authenticated_request(
 
 enum Principal {
     User(Actor),
-    Managed(crate::app::services::runtime_grants::RuntimeGateway),
+    Managed(crate::app::inference::gateway::RuntimeGateway),
 }
 impl Principal {
     fn authority(self) -> (InferenceAuthority,Option<Actor>) {

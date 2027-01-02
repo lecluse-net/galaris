@@ -7,11 +7,11 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        orchestration::checkpoint::{
+        conversation::execution_port::checkpoint::{
             Checkpoint,
             effects::{EffectCall, EffectJournal, EffectPolicy, Receipt, Recovery},
         },
-        orchestration::claude::PendingToolSession,
+        conversation::execution_port::claude::PendingToolSession,
         inference::contracts::InferenceError,
         messenger::native_reply::lock_text_room,
         services::team_directory::{
@@ -43,6 +43,8 @@ mod resume;
 pub(crate) mod service_deleted;
 pub(super) use resume::{lock_resume_owner, verify_terminal_resume};
 pub(crate) use resume::{open_resume, prepare_resume};
+#[cfg(test)]
+pub(crate) use resume::ResumeEvidence;
 #[cfg(test)]
 #[path = "tests/approval_wait/mod.rs"]
 mod tests;

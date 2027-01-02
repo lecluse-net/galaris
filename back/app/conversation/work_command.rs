@@ -12,7 +12,7 @@ use crate::{
             native_input::Target,
             native_reply::{Reply, ReplySource, publish_reply},
         },
-        orchestration::work::{
+        conversation::execution_port::work::{
             LaunchError,
             chat_admission::{PreparedChatWork, admit_prepared_in},
         },
@@ -120,7 +120,7 @@ async fn settle_locked(
         .bind(target.agent_id)
         .bind(target.requester)
         .bind(json!(prepared.role_id))
-        .bind(crate::app::orchestration::work::chat_admission::OWNER)
+        .bind(crate::app::conversation::execution_port::work::chat_admission::OWNER)
         .fetch_optional(&mut **db)
         .await
         .map_err(storage)?

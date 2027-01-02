@@ -16,7 +16,7 @@ use super::{
     router::{invalid, missing},
 };
 use crate::{
-    app::orchestration::work::scheduled_admission::calendar_receipts,
+    app::calendar::execution_port::work::scheduled_admission::calendar_receipts,
     core::{http::ApiError, crypto::Encryption},
 };
 

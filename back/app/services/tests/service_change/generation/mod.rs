@@ -11,15 +11,14 @@ fn request(operation: Operation, args: Value) -> Result<Request, InferenceError>
 
 #[test]
 fn multimedia_generation_binds_specialist_managed_files_and_principal() {
-    use Operation::*;
     for (operation, name, options) in [
         (
-            SoundGenerate,
+            Operation::SoundGenerate,
             "sound_generate",
             json!({"loop":true,"duration":2}),
         ),
         (
-            MusicGenerate,
+            Operation::MusicGenerate,
             "music_generate",
             json!({"composition":{"sections":[{"name":"intro","duration_ms":3000}]}}),
         ),
@@ -62,14 +61,14 @@ fn multimedia_generation_binds_specialist_managed_files_and_principal() {
     assert!(caps::for_configuration("multimedia", false).all(|tool| tool.name != "video_generate"));
     assert!(
         request(
-            MusicGenerate,
+            Operation::MusicGenerate,
             json!({"prompt":"storm","destination":"file://","loop":true})
         )
         .is_err()
     );
     assert!(
         request(
-            MusicGenerate,
+            Operation::MusicGenerate,
             json!({"prompt":"storm","destination":"file://","composition":{
         "sections":[{"name":"part[title]","duration_ms":0}]}})
         )

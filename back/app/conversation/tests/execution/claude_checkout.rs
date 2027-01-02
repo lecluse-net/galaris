@@ -11,7 +11,6 @@ use reqwest::Url;
 use tokio::sync::Notify;
 
 use crate::app::{
-    chat::{deep_router, message_router},
     console::BoundConsole,
     inference::transport::provider_transport,
 };
@@ -75,8 +74,7 @@ async fn claude_checkout_with_ssh_receives_only_the_admitted_checkout() {
             gate.clone(),
             hold_generation,
         ))
-        .merge(message_router::routes())
-        .merge(deep_router::routes())
+        .merge(crate::chat_fixture::deep())
         .with_state(AppState {
             pool: pool.clone(),
             secure_cookies: false,

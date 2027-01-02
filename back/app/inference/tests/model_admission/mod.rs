@@ -1,3 +1,4 @@
+use crate::app::inference::rig::ModelDriver;
 use super::*;
 
 fn configured_model() -> ConfiguredModel {

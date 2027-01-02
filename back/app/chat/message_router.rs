@@ -698,7 +698,7 @@ async fn submit(
     // Unrecognized or conflicting markers in a user message remain text.
     let direct_work = if matches!(mode, Mode::Standard)
         && (work.requested() || contains_directive(input.text))
-        && crate::app::orchestration::work::chat_admission::valid_source_text(input.text)
+        && crate::app::chat::execution_port::work::chat_admission::valid_source_text(input.text)
     {
         work_command::parse_directive(input.text, work.requested())
     } else {

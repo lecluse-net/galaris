@@ -2,14 +2,14 @@
 use reqwest::{Method, header::HeaderMap};
 use url::Url;
 
-use super::{contracts::ExchangeError, provider::read_body};
-use crate::core::outbound_https;
+use super::{contracts::ExchangeError, transport::read_body};
+use galaris_core_outbound_https as outbound_https;
 
 pub(super) fn validate(url: &Url) -> Result<(), ExchangeError> {
     outbound_https::validate_url(url).map_err(|_| ExchangeError::InvalidOutput)
 }
 
-pub(super) async fn fetch(url: Url) -> Result<Vec<u8>, ExchangeError> {
+pub async fn fetch(url: Url) -> Result<Vec<u8>, ExchangeError> {
     validate(&url)?;
     let response = outbound_https::send(
         Method::GET,

@@ -1,7 +1,7 @@
 use crate::modules::Module;
 
 pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");
-pub(crate) mod tools;
+pub(crate) use galaris_app_image::tools;
 pub(crate) mod dimensions;
 pub(crate) mod analysis;
 pub(crate) mod generation;

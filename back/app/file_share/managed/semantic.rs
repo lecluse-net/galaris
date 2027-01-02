@@ -3,7 +3,7 @@
 use super::{passages, source_id, text_source};
 use crate::{
     app::{
-        document::mcp_reads::Permit,
+        file_share::providers::document::mcp_reads::Permit,
         inference::{PassageSearch, embedding_router},
     },
     core::{http::ApiError, crypto::Encryption, storage},

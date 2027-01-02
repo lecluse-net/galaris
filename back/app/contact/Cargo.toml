@@ -1,0 +1,15 @@
+[package]
+name = "galaris-app-contact"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -32,10 +32,10 @@ async fn exercise(pool: PgPool, code: &str, endpoint: &str, model: String, crede
     let role = named_role(&pool, owner, &format!("live-{room}"), true).await;
     let signing = params::auth_key(&pool, &encryption).await.unwrap();
     let (agent, connection, _, _) = create_room(&pool, room, owner, endpoint).await;
-    let _sources = crate::app::mcp::native::install_test_documentation(
+    let _sources = crate::app::chat::mcp_port::native::install_test_documentation(
         agent,
         crate::app::documentation::Snapshots::fixture(
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("app/mcp/tests/fixtures/documentation"),
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/backend/fixtures/documentation"),
             false,
         ),
     );

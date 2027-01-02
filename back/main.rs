@@ -83,6 +83,9 @@ mod parameter_routes;
 #[path = "tests/backend/provider_fixtures.rs"]
 mod provider_fixtures;
 #[cfg(test)]
+#[path = "bridge/n8n/tests/settings.rs"]
+mod external_provider_fixture;
+#[cfg(test)]
 #[path = "tests/backend/signed_provider.rs"]
 mod signed_provider;
 #[cfg(test)]
@@ -94,6 +97,9 @@ mod dispatch_integration;
 #[cfg(test)]
 #[path = "tests/backend/plugin_documents.rs"]
 mod plugin_documents;
+#[cfg(test)]
+#[path = "tests/backend/chat_fixture.rs"]
+mod chat_fixture;
 
 #[tokio::main]
 async fn main() -> Result<ExitCode, Box<dyn Error>> {
@@ -297,7 +303,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let contact_pool = pool.clone();
     let contact_key = encryption.clone();
     let contact_capture = runtime.supervise("contact_discovery", false, move |shutdown| {
-        app::inference::contact::serve(contact_pool.clone(), contact_key.clone(), shutdown)
+        app::contact::acquisition::serve(contact_pool.clone(), contact_key.clone(), shutdown)
     });
     let index_encryption = encryption.clone();
     let documentation_snapshots = app::documentation::Snapshots::new(settings.is_dev());
@@ -705,21 +711,92 @@ fn project_team_access(
 
 
 mod conversation_bindings;
-
+mod inference_bindings;
+mod execution_ports;
+mod mcp_bindings;
 #[cfg(test)]
-use app::calendar::provider_codec::CODEC as CALENDAR_TEST_CODEC;
+mod messaging_test_bindings;
+mod file_bindings;
+
+crate::app::voice::incoming::connect!(
+    crate::app::voice::incoming,
+    crate::app::chat::incoming
+);
+#[cfg(test)]
+crate::app::voice::incoming::transport::connect!(
+    crate::app::voice::incoming::transport,
+    crate::app::chat::incoming::transport
+);
+
+#[cfg(room_polling)]
+mod room_media {
+    use crate::app::chat::incoming::{Audio, transport};
+    use crate::app::voice::incoming::RoomPeer;
+    use crate::bridge::room_polling::voice::{IceServer, MediaPeer};
+
+    fn servers(items: Vec<IceServer>) -> Vec<transport::IceServer> {
+        items.into_iter().map(|s| transport::IceServer {
+            urls: s.urls, username: s.username, credential: s.credential,
+        }).collect()
+    }
+
+    impl MediaPeer for RoomPeer {
+        type Audio = Audio;
+
+        async fn publish(items: Vec<IceServer>) -> Result<(Self,String,Audio),()> {
+            transport::publish(servers(items)).await.map(|(peer, sdp, audio)| (Self(peer), sdp, audio)).map_err(|_| ())
+        }
+
+        async fn subscribe(sdp: &str, items: Vec<IceServer>) -> Result<(Self,String,Audio),()> {
+            transport::subscribe(sdp,servers(items)).await.map(|(peer, sdp, audio)| (Self(peer), sdp, audio)).map_err(|_| ())
+        }
+
+        fn duplex(mut output: Audio, input: Audio) -> Audio {
+            output.incoming = input.incoming;
+            output
+        }
+
+        async fn apply_answer(&self, sdp: &str) -> Result<(),()> {
+            self.0.apply_answer(sdp).await.map_err(|_| ())
+        }
+
+        async fn candidate(&self, value: Option<&str>, mid: Option<String>, line: Option<u16>) {
+            let _ = self.0.candidate(value,mid,line).await;
+        }
+
+        async fn connected(&self) -> bool { self.0.connected().await }
+        async fn ended(&self) { self.0.ended().await }
+        async fn close(&self) { self.0.close().await }
+    }
+}
+
+mod service_bindings;
+mod orchestration_bindings;
+mod voice_bindings;
+mod work_bindings;
+
+fn bind_dream_consumers() {
+    use app::dream;
+    app::memory::EVIDENCE_SOURCE.get_or_init(|| dream::evidence_source_sql);
+    #[cfg(target_os = "linux")]
+    app::document::THUMBNAIL_RENDERER.get_or_init(|| app::document::ThumbnailRenderer {
+        document_id: dream::document_thumbnail_id,
+        document: |html| Box::pin(dream::render_document_thumbnail(html)),
+        settings: |pool| Box::pin(dream::thumbnail_settings(pool)),
+        capture: |settings, owner, url, bytes| {
+            Box::pin(dream::capture_thumbnail(settings, owner, url, bytes))
+        },
+        target: dream::thumbnail_url,
+    });
+}
 
 fn bind_goal_source() {
     use app::goal::memory_source as goals;
     use app::memory::goal_source::{GOALS, GoalSource};
     GOALS.get_or_init(|| GoalSource {
+        active: goals::ACTIVE,
         detail: |db, id| Box::pin(goals::detail(db, id)),
         attach: |db, id, item| Box::pin(goals::attach(db, id, item)),
-        cycle_ids: |db, id| Box::pin(goals::cycle_ids(db, id)),
-        outside: |db, id, keep| Box::pin(goals::outside(db, id, keep)),
-        cycles: |db, id, ids, owner| Box::pin(goals::cycles(db, id, ids, owner)),
-        attach_cycles: |db, id, links| Box::pin(goals::attach_cycles(db, id, links)),
-        cycle_batch_size: goals::CYCLE_BATCH_SIZE,
     });
 }
 
@@ -730,6 +807,9 @@ fn bind_domain_adapters() {
         bind_messaging_adapters();
         bind_browser_adapters();
         bind_project_and_repository_events();
+        app::calendar::VALIDATE_CONTACT.subscribe(|(db, agent, contact)| {
+            Box::pin(app::contact::reference::validate(db, agent, contact))
+        }).expect("Calendar contact validator already bound");
         use app::inference::model_admission::decision::{MESSAGE_SOURCE, MessageSource};
         MESSAGE_SOURCE.set(MessageSource {
             owns: app::dream::live::owns,
@@ -737,7 +817,9 @@ fn bind_domain_adapters() {
                 Box::pin(app::dream::live::lock_input(tx, id, request, authority, binding))
             },
         }).unwrap_or_else(|_| panic!("message source already bound"));
+        inference_bindings::bind();
         conversation_bindings::bind();
+        bind_dream_consumers();
         bind_goal_source();
         #[cfg(target_os = "linux")]
         bind_pdf_reader();
@@ -762,8 +844,21 @@ fn bind_domain_adapters() {
                 }))
             }))
             .expect("documentation embeddings already bound");
+        app::goal::changes::STAGE
+            .subscribe(|(db, ids)| Box::pin(app::memory::stage_goal_projections(db, ids)))
+            .expect("Goal change responder already bound");
         app::document::events::COMMITTED
-            .subscribe(|(pool, ids, user)| Box::pin(app::goal::observe_document_updates(pool, ids, user)))
+            .subscribe(|(pool, ids, user)| Box::pin(async move {
+                // A committed write must not be retried if a downstream observer fails.
+                let goals = app::goal::tracking_documents_changed(pool, ids, user)
+                    .await.unwrap_or_else(|_| {
+                        tracing::warn!(documents = ids.len(), "Goal Document observer failed");
+                        Vec::new()
+                    });
+                if app::memory::enqueue_document_projections(pool, ids, &goals).await.is_err() {
+                    tracing::warn!(documents = ids.len(), "Memory Document observer failed");
+                }
+            }))
             .expect("document observer already bound");
         app::memory::topic_projection::subscribe();
         app::conversation::LINKED_WORK_TOPIC.subscribe(|(db, message, rounds, agent, requester, topic)| {
@@ -795,7 +890,9 @@ fn bind_domain_adapters() {
 
         image::ADAPTERS.set(image::Adapters {
             openai: openai::native_image::prepare,
-            openrouter: openrouter::native_image::prepare,
+            openrouter: |base, input| openrouter::native_image::prepare(
+                base, input, crate::app::image::dimensions::resolve,
+            ),
             gemini: google::native_image::prepare,
             mammouth: mammouth::native_image::prepare,
             huggingface: |_, input| huggingface::native_image::prepare(input),
@@ -830,8 +927,25 @@ fn bind_domain_adapters() {
         app::harnesses::configuration::RUNTIME_UNAVAILABILITY
             .set(app::orchestration::claude_execution::runtime_unavailability)
             .expect("Harness readiness already bound");
+        use app::llm::codex_accounts::{DeviceAdapter, DEVICE};
+        use bridge::openai::codex;
+        DEVICE.set(DeviceAdapter {
+            same_account: codex::same_account,
+            start: |state,id,actor,headers,owner| Box::pin(codex::catalog::start(state,id,actor,headers,owner)),
+            poll: |state,id,actor,headers,payload| Box::pin(codex::catalog::poll(state,id,actor,headers,payload)),
+            #[cfg(test)]
+            local_issuer: |address, request, next| Box::pin(codex::catalog::local_issuer(address, request, next)),
+        }).unwrap_or_else(|_| panic!("device adapter already bound"));
         app::llm::profile_admin::catalogue::AUTHENTICATE
-            .set(|tx, token| Box::pin(app::mcp::system::authenticate(tx, token)))
+            .set(|tx, bearer, key, credential, deep| Box::pin(async move {
+                use app::services::runtime_grants;
+                let Some((agent, token)) = app::mcp::system::authenticate(tx, bearer).await? else { return Ok(false) };
+                if deep {
+                    Ok(runtime_grants::runtime_gateway(tx, key, credential, agent, token, true).await?.is_some())
+                } else {
+                    Ok(runtime_grants::resolve(tx, key, credential, agent, token).await?.is_some())
+                }
+            }))
             .expect("Managed catalogue authentication already bound");
     });
 }
@@ -1111,6 +1225,7 @@ async fn command(
             Ok(ExitCode::SUCCESS)
         }
         ["memory", "rebuild-source-memory" | "rebuild-memory-index" | "rebuild-memory-links", ..] => {
+            bind_dream_consumers();
             bind_goal_source();
             let result = app::memory::rebuild(pool, &arguments[1..]).await?;
             println!("{result}");
@@ -1884,6 +1999,11 @@ fn subscribe_question_events() {
     app::messenger::questions::subscribe();
     app::messenger::questions::DECIDE
         .subscribe(|(state, actor, agent, room, prompt, questions)| {
+            use app::inference::decision_router::Sender;
+            let actor = match actor {
+                questions::Sender::Chat(actor) => Sender::Chat(actor),
+                questions::Sender::External { user, message } => Sender::External { user, message },
+            };
             Box::pin(app::inference::decision_router::question_reply(
                 state, actor, agent, room, prompt, questions,
             ))
@@ -2067,7 +2187,7 @@ fn subscribe_process_events() {
     ONCE.call_once(|| {
         app::messenger::process_choices::subscribe();
         app::messenger::subscribe_to_process();
-        app::inference::process::subscribe();
+        inference_bindings::subscribe_process();
         app::conversation::subscribe_to_process();
         app::document::process_requests::subscribe();
         app::process_runner::subscribe();

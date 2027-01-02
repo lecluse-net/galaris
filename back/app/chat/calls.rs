@@ -4,6 +4,9 @@ mod audio;
 pub(crate) mod incoming;
 mod input;
 mod network;
+#[cfg(not(test))]
+pub(crate) use galaris_app_chat::transport;
+#[cfg(test)]
 pub(crate) mod transport;
 
 use super::recipients_router::{CALL, authorize_direct_room};

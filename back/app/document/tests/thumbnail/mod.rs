@@ -49,7 +49,7 @@ async fn postgres_document_thumbnail_rechecks_revision_and_access_before_publica
         lock_version: row.lock_version,
         html: "<p>First print</p>".into(),
     };
-    let key = dream::document_thumbnail_id(id, &row.content_hash, &snapshot.html);
+    let key = (renderer().document_id)(id, &row.content_hash, &snapshot.html);
     let version = async || {
         sqlx::query_scalar::<_,serde_json::Value>(
         "SELECT jsonb_build_array(revision,lock_version,updated_at,updated_by,content_hash) FROM documents WHERE id=$1")
@@ -81,7 +81,7 @@ async fn postgres_document_thumbnail_rechecks_revision_and_access_before_publica
         html: "<p>Second print</p>".into(),
         ..snapshot
     };
-    let late = dream::document_thumbnail_id(id, &row.content_hash, &second.html);
+    let late = (renderer().document_id)(id, &row.content_hash, &second.html);
     assert_ne!(key, late);
     sqlx::query("UPDATE documents SET lock_version=lock_version+1 WHERE id=$1")
         .bind(id)

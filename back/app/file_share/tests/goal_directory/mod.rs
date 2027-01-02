@@ -34,6 +34,8 @@ async fn call(
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_goal_directory_pages_cycles_and_rechecks_private_tracking_access()
 -> Result<(), Box<dyn std::error::Error>> {
+    // Root search also queries Process and needs its access responder.
+    crate::subscribe_process_events();
     let env = Settings::from_env()?;
     assert_eq!(env.app_env, "test");
     assert_eq!(env.database.name, "rust_test");

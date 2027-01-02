@@ -1,0 +1,16 @@
+[package]
+name = "galaris-bridge-rig"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+futures-util.workspace = true
+rig-core.workspace = true
+rig-reqwest.workspace = true
+serde_json.workspace = true

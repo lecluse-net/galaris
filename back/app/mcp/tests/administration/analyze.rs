@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::{orchestration::analysis_read::analyze::tick, inference::{store::InferenceStore, worker}};
+use crate::app::{mcp::execution_port::analysis_read::analyze::tick, inference::{store::InferenceStore, worker}};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

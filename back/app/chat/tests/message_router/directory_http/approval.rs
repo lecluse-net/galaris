@@ -2,10 +2,10 @@
 //! execution facade. The original model turn must survive losing its worker.
 use super::*;
 use crate::app::{
-    orchestration::execution as facade,
+    chat::execution_port::execution as facade,
+    chat::execution_port::approval_checks as checks,
     inference::{
         rig::scripted::{Exchange, Reply, ScriptedRig},
-        store::approvals::tests as checks,
     },
 };
 use futures_util::TryStreamExt;

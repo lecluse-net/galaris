@@ -3,15 +3,15 @@ use serde_json::{Value, json};
 
 use super::endpoint::root;
 
-pub(super) fn catalog_url(base: &str) -> String {
+pub fn catalog_url(base: &str) -> String {
     format!("{}/api/tags", root(base))
 }
 
-pub(super) fn catalog(request: RequestBuilder) -> RequestBuilder {
+pub fn catalog(request: RequestBuilder) -> RequestBuilder {
     request.header("content-type", "application/json")
 }
 
-pub(super) fn models(mut data: Value, capability: &str) -> Option<Vec<Value>> {
+pub fn models(mut data: Value, capability: &str) -> Option<Vec<Value>> {
     let Value::Array(rows) = data.get_mut("models")?.take() else { return None };
     Some(rows.into_iter().filter_map(|mut row| {
         let supports = |key: &str| {
@@ -33,7 +33,7 @@ pub(super) fn models(mut data: Value, capability: &str) -> Option<Vec<Value>> {
     }).collect())
 }
 
-pub(super) fn manage(client: &Client, base: &str, model: &str, pull: bool) -> RequestBuilder {
+pub fn manage(client: &Client, base: &str, model: &str, pull: bool) -> RequestBuilder {
     let root = root(base);
     if pull {
         client.post(format!("{root}/api/pull")).json(&json!({"name":model,"stream":false}))

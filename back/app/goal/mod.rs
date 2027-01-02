@@ -4,14 +4,19 @@ mod agenda;
 mod cadence;
 mod calendar;
 mod categories;
+pub(crate) mod changes;
 mod commands;
 mod cycles;
 pub(crate) mod cycle_event;
+mod dbadmin;
+#[cfg(test)]
+#[path = "tests/fixtures.rs"]
+mod fixtures;
 mod forced_work;
 mod judgement;
 mod manual_run;
 pub(crate) mod mcp;
-pub(crate) mod memory_source;
+pub(crate) use galaris_app_goal::memory_source;
 mod models;
 mod privileges;
 mod process;
@@ -24,22 +29,7 @@ mod schedule;
 mod terminal;
 mod windows;
 
-pub(crate) async fn observe_document_updates(pool: &sqlx::PgPool, ids: &[uuid::Uuid], user: i32) {
-    // The Document is final. Observer failures must not make the
-    // client retry a successful write against an obsolete lock version.
-    let goals = commands::tracking_documents_changed(pool, ids, user)
-        .await
-        .unwrap_or_else(|_| {
-            tracing::warn!(documents = ids.len(), "Goal Document observer failed");
-            Vec::new()
-        });
-    if crate::app::memory::enqueue_document_projections(pool, ids, &goals)
-        .await
-        .is_err()
-    {
-        tracing::warn!(documents = ids.len(), "Memory Document observer failed");
-    }
-}
+pub(crate) use commands::tracking_documents_changed;
 pub(crate) use forced_work::close_cycle_after_forced_work;
 pub(crate) use judgement::{
     SOURCE_KIND as TRACKING_SOURCE_KIND, authorize_tracking_call, authorize_tracking_call_in,
@@ -54,6 +44,7 @@ pub(crate) use router::{EVENTS, routes};
 
 pub(crate) const MODULE: Module = Module {
     models: models::MODELS,
+    actions: &[&dbadmin::RETIRE_CYCLE_MEMORY_POINTER],
     enums: models::ENUMS,
     privileges: privileges::DEFINITIONS,
     ..Module::new("app.goal")
@@ -62,3 +53,5 @@ pub(crate) const MODULE: Module = Module {
 pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");
 
 pub(crate) mod access;
+
+pub(crate) mod execution_port;

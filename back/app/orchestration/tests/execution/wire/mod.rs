@@ -3,7 +3,7 @@ use serde_json::json;
 use std::collections::HashMap;
 
 static DIALOGUES: LazyLock<Value> =
-    LazyLock::new(|| serde_json::from_str(include_str!("examples.json")).unwrap());
+    LazyLock::new(|| serde_json::from_str(include_str!("../../../../../tests/backend/fixtures/execution_wire.json")).unwrap());
 
 fn round_trip<T: serde::de::DeserializeOwned + Serialize>(frame: &Value) {
     let decoded: T = serde_json::from_slice(&serde_json::to_vec(frame).unwrap()).unwrap();

@@ -7,7 +7,7 @@ fn upstream(detail: &'static str) -> ApiError {
     ApiError::new(StatusCode::BAD_GATEWAY, detail)
 }
 
-pub(crate) async fn decision_models<F>(
+pub async fn decision_models<F>(
     base: &str,
     request: impl FnOnce(url::Url) -> Result<reqwest::RequestBuilder, ApiError>,
     read_json: impl FnOnce(reqwest::Response) -> F,

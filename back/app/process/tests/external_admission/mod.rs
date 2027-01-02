@@ -16,7 +16,7 @@ use crate::{
 #[ignore = "requires synchronized disposable PostgreSQL and exclusive n8n parameters"]
 async fn postgres_process_external_admission_serializes_replays_before_dispatch() {
     crate::subscribe_process_events();
-    let _settings = crate::bridge::n8n::TEST_SETTINGS.lock().await;
+    let _settings = crate::external_provider_fixture::EXTERNAL_SETTINGS.lock().await;
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

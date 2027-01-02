@@ -46,7 +46,7 @@ pub(super) async fn browser(
     let id:i32=sqlx::query_scalar(
         "INSERT INTO public.llm_providers(name,catalog_code,provider_type,base_url,api_key,user_id,subscription_acknowledged,oauth_credentials,oauth_device_challenge,is_active)
          VALUES($1,'openai-chatgpt','openai_chatgpt',$2,'synthetic-unused-key',$3,true,'synthetic-secret',$4,true) RETURNING id")
-         .bind(format!("Synthetic OAuth authority {}",Uuid::new_v4())).bind(crate::bridge::openai::CHATGPT_PROFILE.base_url)
+         .bind(format!("Synthetic OAuth authority {}",Uuid::new_v4())).bind(crate::modules::SUBSCRIPTION.base_url)
          .bind(owner).bind(json!({"digest":"already-replaced","expires":chrono::Utc::now().timestamp()+300,
               "actor":editor,"delegation":{"actor":editor,"owner":owner}}))
          .fetch_one(pool).await.unwrap();

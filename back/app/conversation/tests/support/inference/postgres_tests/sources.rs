@@ -1,8 +1,8 @@
 use super::*;
 use crate::app::{
     documentation::Snapshots,
-    orchestration::checkpoint::effects::EffectCall,
-    mcp::native::{self, Context, Outcome},
+    conversation::execution_port::checkpoint::effects::EffectCall,
+    conversation::mcp_port::native::{self, Context, Outcome},
 };
 use sqlx::{Acquire, Postgres, Transaction};
 use std::path::PathBuf;
@@ -16,7 +16,7 @@ pub(in crate::app::conversation) async fn check(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut probe = tx.begin().await?;
     let corpus = Snapshots::fixture(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("app/mcp/tests/fixtures/documentation"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/backend/fixtures/documentation"),
         false,
     );
     let mut accounts = vec![];
@@ -61,7 +61,8 @@ pub(in crate::app::conversation) async fn check(
         .bind(hex::encode(<sha2::Sha256 as sha2::Digest>::digest(content.as_bytes()))).bind(content.len() as i64).execute(&mut *probe).await?;
     sqlx::query("INSERT INTO public.share_grants(id,share_id,agent_id,can_write) VALUES(gen_random_uuid(),$1,$2,false)")
         .bind(item).bind(agent).execute(&mut *probe).await?;
-    native::with_documentation(corpus, async {
+    use crate::app::conversation::mcp_port::DocumentationScope;
+    native::Endpoint::with_documentation(corpus, async {
         let defs = native::catalogue(&mut probe, context).await?;
         assert!(!defs.iter().any(|d| d.name == "file_create"));
         #[cfg(target_os = "linux")]

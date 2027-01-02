@@ -100,7 +100,7 @@ fn printable(name: &str, media: &str, bytes: Vec<u8>) -> Result<String, Inferenc
     if matches!(media.as_str(), "text/markdown" | "text/x-markdown")
         || matches!(extension.as_str(), "md" | "markdown")
     {
-        return Ok(crate::app::document::markdown_for_print(&text));
+        return Ok(crate::app::file_share::providers::document::markdown_for_print(&text));
     }
     Ok(format!(
         "<pre style=\"white-space:pre-wrap;overflow-wrap:anywhere\">{}</pre>",

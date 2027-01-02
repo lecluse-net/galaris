@@ -10,7 +10,7 @@ use tokio::time::{Duration, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-mod preview;
+use galaris_bridge_mail::preview;
 #[cfg(test)]
 #[path = "tests/approval_notifications/mod.rs"]
 mod tests;

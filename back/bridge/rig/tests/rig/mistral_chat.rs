@@ -1,3 +1,4 @@
+use crate::app::inference::rig::{ModelDriver, Media};
 use base64::{Engine, engine::general_purpose::STANDARD};
 
 use super::*;

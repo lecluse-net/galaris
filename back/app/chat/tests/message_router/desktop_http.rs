@@ -11,8 +11,8 @@ async fn private_control(
     pool: &PgPool, key: &Encryption, room: Uuid, tab: Uuid,
     claim: &crate::app::conversation::inference::RoundClaim,
 ) {
-    use crate::app::{mcp::native::{Context, desktop}, services::external_mcp};
-    use crate::app::orchestration::execution::catalogue::append_vnc;
+    use crate::app::{chat::mcp_port::native::{Context, desktop}, services::external_mcp};
+    use crate::app::chat::execution_port::execution::catalogue::append_vnc;
     use sha2::{Digest, Sha256};
     let mut tx = pool.begin().await.unwrap();
     let user = sqlx::query_scalar::<_, i32>("SELECT user_id FROM chat_desktop_screen_sessions WHERE id=$1")

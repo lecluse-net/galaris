@@ -4,7 +4,7 @@ use crate::core::authorize::ActorGrants as _;
 use super::{Actor, ApiError, AppState, HeaderMap, Json, Response, StatusCode, Value, json, uri};
 use crate::{
     app::connection::runtime,
-    bridge::mail::{
+    app::file_share::providers::mail::{
         browser::{Account, Folder, label},
         indexed,
     },

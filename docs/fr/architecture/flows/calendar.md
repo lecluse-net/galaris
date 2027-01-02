@@ -5,7 +5,7 @@
 `app.calendar` possède le modèle canonique des agendas internes et externes. Chaque utilisateur
 et chaque agent dispose d’un **Agenda** système (`calendar`) créé automatiquement, sans compte
 externe. Il ne peut pas être désactivé ou supprimé. Les anciens agendas internes supplémentaires
-restent accessibles, sans possibilité d'en créer de nouveaux. `bridge.calendar` traduit
+restent accessibles, sans possibilité d'en créer de nouveaux. `app.calendar` traduit
 CalDAV, Google Agenda, Microsoft 365 / Outlook, iCloud et les abonnements iCalendar ;
 la représentation canonique des événements reste **iCalendar** (`VEVENT`,
 récurrences, exceptions et `VALARM`). Un abonnement à un fichier iCalendar est en lecture seule.

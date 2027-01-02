@@ -1,9 +1,9 @@
 //! Resolve a set of exact references from an authorized conversation.
 //! Return only immutable identity and type information, never the contents.
 use crate::app::{
-    document,
+    file_share::providers::document,
     inference::contracts::InferenceError,
-    services::native_capabilities::{FILE_INFO, file_delivery_access, require_enabled},
+    file_share::tools::FILE_INFO, file_share::providers::services::native_capabilities::{file_delivery_access, require_enabled},
 };
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};

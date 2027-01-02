@@ -1,5 +1,6 @@
 //! Version-bound one-action grants. Agent administration and Services share
 //! connection mutations but authorize them through distinct delegations.
+use crate::app::services::providers;
 use super::{
     native_capabilities::{self as caps, ServiceChange as Op},
     service_reads::{account_version, references, version},
@@ -17,7 +18,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
 use std::sync::LazyLock;
-use crate::app::{image::tools as image_tools, multimedia::tools as media_tools};
+use providers::{image::tools as image_tools, multimedia::tools as media_tools};
 mod generation;
 mod catalogue;
 type Tx<'a> = Transaction<'a, Postgres>;
@@ -31,16 +32,16 @@ pub(crate) fn schema(op: Op) -> Value {
     if let Op::Generation(operation) = op {
         return media_tools::schema(operation);
     }
-    if let Op::File(change)=op{return crate::app::file_share::tools::change_schema(change);}
-    if let Op::Calendar(change) = op { return crate::app::calendar::mcp::change::schema(change); }
-    if let Op::Topic(change)=op{return crate::app::topic::change::schema(change);}
-    if let Op::Lab(change)=op{return crate::app::lab::mcp::change::schema(change);}
+    if let Op::File(change)=op{return providers::file_share::tools::change_schema(change);}
+    if let Op::Calendar(change) = op { return providers::calendar::mcp::change::schema(change); }
+    if let Op::Topic(change)=op{return providers::topic::change::schema(change);}
+    if let Op::Lab(change)=op{return providers::lab::mcp::change::schema(change);}
     if op == Op::DocumentShare {
-        return crate::app::document::mcp_share::schema();
+        return providers::document::mcp_share::schema();
     }
     #[cfg(target_os = "linux")]
     if op == Op::AudioMessage {
-        return crate::app::mcp::native::audio_message::schema();
+        return providers::mcp::native::audio_message::schema();
     }
     if op == Op::GenerateImage {
         return image_tools::generate_schema();
@@ -49,14 +50,14 @@ pub(crate) fn schema(op: Op) -> Value {
         return image_tools::from_pdf_schema();
     }
     if op == Op::AnalysisStart {
-        return crate::app::orchestration::analysis_read::analyze::schema();
+        return crate::app::services::execution_port::analysis_read::analyze::schema();
     }
     if op == Op::AnalysisCancel {
-        return crate::app::orchestration::analysis_read::schema();
+        return crate::app::services::execution_port::analysis_read::schema();
     }
-    if let Op::Goal(change)=op{return crate::app::goal::mcp::schema(change);}
+    if let Op::Goal(change)=op{return providers::goal::mcp::schema(change);}
     if let Op::Skill(change) = op {
-        return crate::app::skill::change::schema(change);
+        return providers::skill::change::schema(change);
     }
     if let Op::Process(change) = op {
         return super::process_commands::change_schema(change);
@@ -99,7 +100,7 @@ pub(crate) async fn grant(tx: &mut Tx<'_>, caller: i32, op: Op) -> Result<Grant,
         Op::Calendar(_) => &["CALENDAR_EDIT"],
         Op::Topic(_)=>&["TOPIC_EDIT"],
         Op::Lab(caps::LabChange::GenerateDataset|caps::LabChange::StartCampaign|caps::LabChange::CancelCampaign|caps::LabChange::ProcessDataset)=>&["PROCESS_EVALUATION_EDIT"],
-        Op::Lab(_)=>&crate::app::lab::mcp::change::EDIT,
+        Op::Lab(_)=>providers::lab::mcp::change::edit_privileges(),
         Op::Skill(change) if change.assignment() => &["SKILL_ASSIGN"],
         Op::Skill(_) => &["SKILL_EDIT"],
         Op::File(_) => &["DOCUMENT_EDIT","DOCUMENT_ADMIN","FILE_EDIT"],
@@ -173,7 +174,7 @@ pub(crate) async fn grant(tx: &mut Tx<'_>, caller: i32, op: Op) -> Result<Grant,
         return Err(DENIED);
         #[cfg(target_os = "linux")]
         {
-            let proof = crate::app::mcp::native::audio_message::scope(tx, caller, manager).await?;
+            let proof = providers::mcp::native::audio_message::scope(tx, caller, manager).await?;
             authority.as_array_mut().ok_or(DENIED)?.push(proof);
         }
     }
@@ -231,8 +232,8 @@ impl Request {
             args["code"] = json!(format!("proc_{}", operation.simple()));
         }
         let input_schema = match op {
-            Op::File(change) if !crate::app::file_share::tools::connected_change(&args) =>
-                crate::app::document::file_change::schema(change),
+            Op::File(change) if !providers::file_share::tools::connected_change(&args) =>
+                providers::document::file_change::schema(change),
             _ => schema(op),
         };
         if !jsonschema::validator_for(&input_schema)
@@ -305,8 +306,8 @@ impl Request {
             Op::Lab(caps::LabChange::StartCampaign)=>return format!("lab_process_campaign_start · {} · {}",fields["mode"].as_str().unwrap_or("live"),fields),
             Op::Lab(change)=>return format!("{} · {} · {}",change.tool().name,fields["mechanism"],fields),
             Op::Calendar(_) => return format!("{} · {}",self.op.tool().name,fields),
-            Op::Goal(change)=>return crate::app::goal::mcp::preview(change,fields),
-            Op::Skill(change) => return crate::app::skill::change::preview(change, fields),
+            Op::Goal(change)=>return providers::goal::mcp::preview(change,fields),
+            Op::Skill(change) => return providers::skill::change::preview(change, fields),
             Op::DocumentShare => return format!("document_share · {}",fields),
             Op::Generation(_) => return media_tools::preview(self.op.tool().name, fields),
             Op::AudioMessage => return format!("messenger_send_audio_message · Chat · {}",fields),
@@ -427,17 +428,17 @@ impl Request {
         if let Op::Goal(change) = self.op
             && change != caps::GoalChange::Delete
         {
-            return crate::app::goal::mcp::receipt_scope(tx, &mut state["reference_before"]).await;
+            return providers::goal::mcp::receipt_scope(tx, &mut state["reference_before"]).await;
         }
         if self.work.is_some() {
             match self.op {
-                Op::File(change) if !crate::app::file_share::tools::connected_change(&self.args) => {
-                    crate::app::document::file_change::receipt_scope(
+                Op::File(change) if !providers::file_share::tools::connected_change(&self.args) => {
+                    providers::document::file_change::receipt_scope(
                         &mut state["reference_before"], change, &self.args, content,
                     )?;
                 }
                 Op::Calendar(_) => {
-                    crate::app::calendar::mcp::change::receipt_scope(&mut state["reference_before"])?;
+                    providers::calendar::mcp::change::receipt_scope(&mut state["reference_before"])?;
                 }
                 _ => {}
             }
@@ -459,7 +460,7 @@ impl Request {
         #[cfg(target_os = "linux")]
         if self.op == Op::AudioMessage {
             self.work.ok_or(DENIED)?;
-            let target = crate::app::mcp::native::audio_message::scope(tx, caller, permit.manager).await?;
+            let target = providers::mcp::native::audio_message::scope(tx, caller, permit.manager).await?;
             if self.args["user"] != target["sender"] && self.args["user"] != format!("user:{}",permit.manager) {
                 return Err(DENIED);
             }
@@ -467,46 +468,46 @@ impl Request {
         }
         if let Op::Generation(operation) = self.op {
             self.generation()?;
-            let model = crate::app::multimedia::managed_model_in(
+            let model = providers::multimedia::managed_model_in(
                 tx, key, caller, permit.manager, operation,
             ).await.map_err(|error| match error {
-                crate::app::multimedia::RunError::Database(_) => InferenceError::Storage,
+                providers::multimedia::RunError::Database(_) => InferenceError::Storage,
                 _ => DENIED,
             })?;
             return Ok(json!({"authority":self.hash,"reference_before":model}));
         }
         if let Op::File(change)=self.op {
-            let proof = if crate::app::file_share::tools::connected_change(&self.args) {
-                Box::pin(crate::app::file_share::tools::Change::prepare(
+            let proof = if providers::file_share::tools::connected_change(&self.args) {
+                Box::pin(providers::file_share::tools::Change::prepare(
                     tx,caller,permit.manager,Some(change),&self.args,key,
                 )).await?.proof()
             } else {
                 if caps::manager_grants(tx,permit.manager,&["DOCUMENT_EDIT","DOCUMENT_ADMIN"])
                     .await.map_err(storage)?.is_empty() {return Err(DENIED)}
-                Box::pin(crate::app::document::file_change::snapshot(tx,caller,permit.manager,self.work,change,&self.args,self.operation)).await?
+                Box::pin(providers::document::file_change::snapshot(tx,caller,permit.manager,self.work,change,&self.args,self.operation)).await?
             };
             return Ok(json!({"authority":self.hash,"reference_before":proof}));
         }
         if let Op::Topic(change)=self.op {
-            let state=Box::pin(crate::app::topic::change::snapshot(tx,caller,permit.manager,change,&self.args)).await?;
+            let state=Box::pin(providers::topic::change::snapshot(tx,caller,permit.manager,change,&self.args)).await?;
             return Ok(json!({"authority":self.hash,"reference_before":state}));
         }
         if let Op::Lab(change)=self.op {
-            let state=Box::pin(crate::app::lab::mcp::change::snapshot(tx,caller,permit.manager,change,&self.args)).await?;
+            let state=Box::pin(providers::lab::mcp::change::snapshot(tx,caller,permit.manager,change,&self.args)).await?;
             return Ok(json!({"authority":self.hash,"reference_before":state}));
         }
         if let Op::Calendar(change) = self.op {
-            let state=Box::pin(crate::app::calendar::mcp::change::snapshot(
+            let state=Box::pin(providers::calendar::mcp::change::snapshot(
                 tx,caller,scope.connection_id,change,&self.args,self.operation
             )).await?;
             return Ok(json!({"authority":self.hash,"reference_before":state}));
         }
         if let Op::Goal(change)=self.op{
-            let state=crate::app::goal::mcp::snapshot(tx,caller,permit.manager,&permit.level,change,&self.args,self.operation).await?;
+            let state=providers::goal::mcp::snapshot(tx,caller,permit.manager,&permit.level,change,&self.args,self.operation).await?;
             return Ok(json!({"authority":self.hash,"reference_before":state}));
         }
         if let Op::Skill(change) = self.op {
-            let state = crate::app::skill::change::snapshot(
+            let state = providers::skill::change::snapshot(
                 tx,
                 caller,
                 permit.manager,
@@ -518,7 +519,7 @@ impl Request {
             return Ok(json!({"authority":self.hash,"reference_before":state}));
         }
         if self.op==Op::DocumentShare {
-            let change=crate::app::document::mcp_share::Change{
+            let change=providers::document::mcp_share::Change{
                 agent:caller,user:permit.manager,scope:permit.level,work:self.work,
             };
             let state=change.snapshot(tx,&self.args).await?;
@@ -526,20 +527,20 @@ impl Request {
         }
         #[cfg(target_os="linux")]
         if self.op==Op::GenerateImage{
-            let proof=Box::pin(crate::app::image::generation::delegated::snapshot(tx,caller,key,&self.args)).await?;
+            let proof=Box::pin(providers::image::generation::delegated::snapshot(tx,caller,key,&self.args)).await?;
             return Ok(json!({"authority":self.hash,"reference_before":proof}));
         }
         #[cfg(target_os="linux")]
         if self.op==Op::PdfPage{
-            let proof=crate::app::image::pdf::approval::snapshot(tx,caller,&self.args).await?;
+            let proof=providers::image::pdf::approval::snapshot(tx,caller,&self.args).await?;
             return Ok(json!({"authority":self.hash,"reference_before":proof}));
         }
         if self.op == Op::AnalysisStart {
-            let state=crate::app::orchestration::analysis_read::analyze::snapshot(tx,caller,&self.args).await?;
+            let state=crate::app::services::execution_port::analysis_read::analyze::snapshot(tx,caller,&self.args).await?;
             return Ok(json!({"authority":self.hash,"reference_before":state}));
         }
         if self.op == Op::AnalysisCancel {
-            let state = crate::app::orchestration::analysis_read::cancel_snapshot(
+            let state = crate::app::services::execution_port::analysis_read::cancel_snapshot(
                 tx,
                 caller,
                 permit.manager,
@@ -659,42 +660,42 @@ impl Request {
         let before = &state["reference_before"];
         if let Op::Calendar(change) = self.op {
             if before["eligible"] != true {return Err(DENIED);}
-            return Box::pin(crate::app::calendar::mcp::change::apply(
+            return Box::pin(providers::calendar::mcp::change::apply(
                 tx,key,scope.connection_id,change,self.args.clone(),self.operation,
             )).await;
         }
         if let Op::File(change)=self.op {
             if before["eligible"]!=true || self.work!=work{return Err(DENIED);}
             let permit=grant(tx,caller,self.op).await?;
-            return Box::pin(crate::app::document::file_change::apply(tx,caller,permit.manager,work,change,&self.args,self.operation)).await;
+            return Box::pin(providers::document::file_change::apply(tx,caller,permit.manager,work,change,&self.args,self.operation)).await;
         }
         if let Op::Topic(change)=self.op {
             if before["eligible"]!=true{return Err(DENIED);}
             let permit=grant(tx,caller,self.op).await?;
-            return Box::pin(crate::app::topic::change::apply(tx,caller,permit.manager,change,&self.args)).await;
+            return Box::pin(providers::topic::change::apply(tx,caller,permit.manager,change,&self.args)).await;
         }
         if let Op::Lab(change)=self.op {
-            return Box::pin(crate::app::lab::mcp::change::apply(tx,caller,work,change,&self.args,before,key)).await;
+            return Box::pin(providers::lab::mcp::change::apply(tx,caller,work,change,&self.args,before,key)).await;
         }
         if self.op==Op::DocumentShare {
             if self.work!=work{return Err(DENIED);}
             let permit=grant(tx,caller,self.op).await?;
-            let change=crate::app::document::mcp_share::Change{
+            let change=providers::document::mcp_share::Change{
                 agent:caller,user:permit.manager,scope:permit.level,work,
             };
             return change.apply(tx,&self.args,before).await;
         }
         if self.op == Op::AnalysisStart {
-            return crate::app::orchestration::analysis_read::analyze::enqueue(tx,caller,&self.args,before,work).await;
+            return crate::app::services::execution_port::analysis_read::analyze::enqueue(tx,caller,&self.args,before,work).await;
         }
         if let Op::Goal(change)=self.op{
-            return crate::app::goal::mcp::apply(tx,change,&self.args,before).await;
+            return providers::goal::mcp::apply(tx,change,&self.args,before).await;
         }
         if let Op::Skill(change) = self.op {
-            return crate::app::skill::change::apply(tx, change, &self.args, before).await;
+            return providers::skill::change::apply(tx, change, &self.args, before).await;
         }
         if self.op == Op::AnalysisCancel {
-            return crate::app::orchestration::analysis_read::cancel(tx, before).await;
+            return crate::app::services::execution_port::analysis_read::cancel(tx, before).await;
         }
         if let Op::Process(change) = self.op {
             let manager = grant(tx, caller, self.op).await?.manager;

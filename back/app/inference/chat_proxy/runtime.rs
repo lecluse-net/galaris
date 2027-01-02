@@ -1,9 +1,6 @@
 //! A managed caller may confirm its execution identity, never choose it.
 use super::*;
-use crate::app::{
-    mcp::system,
-    services::runtime_grants::{self, GatewaySource, RuntimeGateway},
-};
+use crate::app::inference::gateway::{self, GatewaySource, RuntimeGateway};
 
 pub(super) fn claimed(headers: &HeaderMap) -> bool {
     headers.contains_key("x-galaris-run-context") || headers.contains_key("x-galaris-deep-context")
@@ -68,12 +65,10 @@ async fn resolve(
         .ok_or_else(denied)?;
     let key = state.encryption.as_deref().ok_or_else(denied)?;
     let mut tx = state.pool.begin().await?;
-    let (agent, token) = system::authenticate(&mut tx, bearer)
-        .await?
-        .ok_or_else(denied)?;
-    let binding = runtime_grants::runtime_gateway(&mut tx, key, credential, agent, token, deep)
-        .await?
-        .ok_or_else(denied)?;
+    #[cfg(test)]
+    crate::bind_domain_adapters();
+    let binding = gateway::RESOLVE.emit((&mut tx, bearer, key, credential, deep))
+        .await.expect("gateway resolver bound at startup")?.ok_or_else(denied)?;
     tx.commit().await?;
     Ok(binding)
 }

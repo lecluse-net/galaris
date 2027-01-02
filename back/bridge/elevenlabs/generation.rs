@@ -1,13 +1,13 @@
-use crate::app::multimedia::{
+use galaris_app_multimedia::{
     contracts::{
         Artifact, ArtifactSource, Composition, ExchangeError, MediaType,
         Observation, Operation, Request,
     },
-    provider::Transport,
+    transport::Transport,
 };
 use serde_json::{Value, json};
 
-pub(crate) async fn submit(
+pub async fn submit(
     transport: &Transport,
     input: &Request,
 ) -> Result<Observation, ExchangeError> {
@@ -109,6 +109,6 @@ fn composition(model: &str, prompt: &str, plan: &Composition) -> Value {
     })).collect::<Vec<_>>()})
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/generation/mod.rs"]
 mod tests;

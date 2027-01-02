@@ -90,13 +90,13 @@ enum Authorized {
     Mail,
     Upcoming(Option<uuid::Uuid>),
     AdminRead(service_reads::Permit),
-    WorkEffect(crate::app::orchestration::work::progress::external::Permit),
+    WorkEffect(crate::app::mcp::execution_port::work::progress::external::Permit),
     WorkGet((uuid::Uuid, i32)),
     Inspect(caps::Inspection, inspection::Grant),
     AgentReference(agent_management::Permit),
     Skill(skill::Permit),
     DocumentRead(crate::app::document::mcp_reads::Permit),
-    Analysis(crate::app::orchestration::analysis_read::Permit),
+    Analysis(crate::app::mcp::execution_port::analysis_read::Permit),
     #[cfg(target_os="linux")]
     Pdf,
     AgentGet,
@@ -128,7 +128,7 @@ pub(super) fn describe(name: &str) -> Option<Value> {
     }
     if name == caps::WORK_LIST.name {
         return Some(json!({
-            "name":name,"inputSchema":crate::app::orchestration::work::progress::conversation::schema(true),
+            "name":name,"inputSchema":crate::app::mcp::execution_port::work::progress::conversation::schema(true),
             "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true}
         }));
     }
@@ -370,12 +370,12 @@ impl Tool {
     fn build_schema(self) -> Value {
         match self {
             Self::WorkControl(op) => op.schema(),
-            Self::WorkUpdate => crate::app::orchestration::work::progress::schema(),
+            Self::WorkUpdate => crate::app::mcp::execution_port::work::progress::schema(),
             Self::WorkGet => {
                 json!({"type":"object","properties":{"work_id":{"type":"string"}},"required":["work_id"],"additionalProperties":false})
             }
             Self::DocumentRead(op) => crate::app::document::mcp_reads::schema(op),
-            Self::Analysis => crate::app::orchestration::analysis_read::schema(),
+            Self::Analysis => crate::app::mcp::execution_port::analysis_read::schema(),
             #[cfg(target_os="linux")]
             Self::Pdf=>crate::app::file_share::pdf::schema(),
             Self::AgentGet => {
@@ -441,7 +441,7 @@ impl Tool {
                 let (true, Some(task)) = (principal.managed, principal.task) else {
                     return Ok(None);
                 };
-                crate::app::orchestration::work::progress::external::authorize(
+                crate::app::mcp::execution_port::work::progress::external::authorize(
                     tx,
                     principal.agent_id,
                     task,
@@ -495,7 +495,7 @@ impl Tool {
                 principal.internal_driver && !principal.managed && principal.task.is_none(),
             ))),
             Self::Analysis => {
-                crate::app::orchestration::analysis_read::authorize(tx, principal.agent_id, principal.task)
+                crate::app::mcp::execution_port::analysis_read::authorize(tx, principal.agent_id, principal.task)
                     .await
                     .map(Authorized::Analysis)
             }
@@ -635,7 +635,7 @@ async fn list_authorized(
         );
     }
     if principal.managed && principal.task.is_some() && encryption.is_some() {
-        match crate::app::orchestration::work::native_text::delegation::account(tx, principal.agent_id).await {
+        match crate::app::mcp::execution_port::work::native_text::delegation::account(tx, principal.agent_id).await {
             Ok(_) => tools.push(delegation::definition()),
             Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => {}
             Err(_) => return Err(ApiError::internal()),
@@ -1019,7 +1019,7 @@ async fn call_ordinary(
             let Some(uri) = arguments.get("work_id").and_then(Value::as_str) else {
                 return Ok(invalid_call(schema, params));
             };
-            match crate::app::orchestration::work::progress::read_external(tx, principal.agent_id, task, uri).await
+            match crate::app::mcp::execution_port::work::progress::read_external(tx, principal.agent_id, task, uri).await
             {
                 Ok(value) => (value, false),
                 Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_call(schema, params)),

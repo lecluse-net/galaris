@@ -7,7 +7,7 @@ use super::super::{
 use super::{AppState, Scope, Uuid, Value};
 use crate::app::{
     console::{ConsoleFiles, FileError},
-    messenger,
+    file_share::providers::messenger,
 };
 use serde_json::json;
 use sqlx::{FromRow, PgConnection};

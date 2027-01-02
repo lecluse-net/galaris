@@ -113,7 +113,7 @@ impl Candidates {
 }
 
 async fn read_chat(tx: &mut Tx<'_>, account: Account) -> Result<bool, InferenceError> {
-    use crate::app::messenger::native_input;
+    use crate::app::services::providers::messenger::native_input;
     Ok(native_input::channel_enabled(tx)
         .await
         .map_err(|_| InferenceError::Storage)?

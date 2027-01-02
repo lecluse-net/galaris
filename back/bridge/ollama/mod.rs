@@ -1,13 +1,12 @@
-use crate::{app::llm::provider_catalog::ManagedProvider, modules::Module};
+use galaris_app_llm::definitions::ManagedProvider;
+use galaris_app_inference::text::ManagedTransport;
 
 mod chat;
 mod embeddings;
 mod endpoint;
 mod models;
 
-pub(crate) const MODULE: Module = Module::new("bridge.ollama");
-
-pub(crate) static PROVIDER: ManagedProvider = ManagedProvider {
+pub static PROVIDER: ManagedProvider = ManagedProvider {
     code: "ollama",
     capabilities: &["chat", "vision", "embedding", "decision"],
     catalog_url: models::catalog_url,
@@ -18,8 +17,8 @@ pub(crate) static PROVIDER: ManagedProvider = ManagedProvider {
     management_rejection: "Ollama rejected the model operation",
 };
 
-pub(crate) static TRANSPORT: crate::app::inference::adapters::ManagedTransport =
-    crate::app::inference::adapters::ManagedTransport {
+pub static TRANSPORT: ManagedTransport =
+    ManagedTransport {
         provider: &PROVIDER,
         connect: chat::connect,
         adapt_chat: chat::adapt_chat,

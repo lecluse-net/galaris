@@ -1,28 +1,15 @@
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::app::multimedia::{
+use galaris_app_multimedia::{
     contracts::{Artifact, ExchangeError, MAX_OUTPUTS, MediaType, Observation, Operation, Request},
-    provider::{Transport, identifier, public_artifact},
+    transport::{Transport, identifier, public_artifact},
 };
 
-pub(crate) fn model_supported(model: &str) -> bool {
-    matches!(
-        model,
-        "V4" | "V4_5"
-            | "V4_5PLUS"
-            | "V4_5ALL"
-            | "V5"
-            | "V5_5"
-            | "V6"
-            | "V6_WILD"
-            | "V6_MINI"
-            | "V6_1"
-            | "V6_1_WILD"
-    )
-}
+pub use super::protocol::model_supported;
+use super::protocol::status_code;
 
-pub(crate) async fn submit(
+pub async fn submit(
     transport: &Transport,
     input: &Request,
     callback: &str,
@@ -95,7 +82,7 @@ pub(crate) async fn submit(
     Ok(Observation::Running { external_id })
 }
 
-pub(crate) async fn poll(transport: &Transport, id: &str) -> Result<Observation, ExchangeError> {
+pub async fn poll(transport: &Transport, id: &str) -> Result<Observation, ExchangeError> {
     let wire = transport
         .json(&["generate", "record-info"], &[("taskId", id)], None)
         .await?;
@@ -139,24 +126,4 @@ pub(crate) async fn poll(transport: &Transport, id: &str) -> Result<Observation,
             external_id: id.to_owned(),
         },
     })
-}
-
-fn status_code(wire: &Value, post: bool) -> Result<(), ExchangeError> {
-    match wire["code"].as_u64() {
-        Some(200) => Ok(()),
-        // A provider-level 429 rejects a new generation. During polling it
-        // only limits the read and must not terminate an admitted task.
-        Some(code)
-            if (400..500).contains(&code)
-                && !matches!(code, 408 | 455)
-                && (post || code != 429) =>
-        {
-            Err(ExchangeError::Rejected)
-        }
-        _ => Err(if post {
-            ExchangeError::UncertainSubmission
-        } else {
-            ExchangeError::Unavailable
-        }),
-    }
 }

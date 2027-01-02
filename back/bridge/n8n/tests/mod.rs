@@ -663,7 +663,7 @@ async fn public_api_client_preserves_control_methods_and_classifies_safely() {
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_n8n_diagnostics_and_process_catalogue_enforce_rights_and_do_not_launch() {
-    let _settings = super::TEST_SETTINGS.lock().await;
+    let _settings = crate::external_provider_fixture::EXTERNAL_SETTINGS.lock().await;
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

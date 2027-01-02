@@ -11,13 +11,13 @@ use rig_reqwest::ReqwestClient;
 use serde_json::Value;
 
 #[derive(Clone)]
-pub(super) struct ToolNameFragments {
+pub struct ToolNameFragments {
     transport: ReqwestClient,
     expected: Arc<str>,
 }
 
 impl ToolNameFragments {
-    pub(super) fn new(transport: ReqwestClient, expected: Arc<str>) -> Self {
+    pub fn new(transport: ReqwestClient, expected: Arc<str>) -> Self {
         Self {
             transport,
             expected,

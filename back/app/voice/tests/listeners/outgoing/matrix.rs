@@ -1,5 +1,8 @@
 use super::*;
-use crate::{app::chat::incoming::transport, bridge::matrix};
+use crate::app::{
+    messenger::adapters::matrix::receive_connection,
+    voice::{incoming::transport, listeners::matrix::{Fixture, LocalPeer}},
+};
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -186,7 +189,7 @@ async fn postgres_voice_outbound_matrix_negotiates_once_and_handles_rejection() 
     };
     let listener_state = state.clone();
     let receiver =
-        tokio::spawn(async move { matrix::receive_connection(&listener_state, scope).await });
+        tokio::spawn(async move { receive_connection(&listener_state, scope).await });
     tokio::time::timeout(Duration::from_secs(8),async{
         while !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM messenger_listener_state WHERE connection_id=$1 AND protocol_cursors ? 'matrix_account')")
             .bind(connection).fetch_one(&pool).await.unwrap(){
@@ -229,7 +232,9 @@ async fn postgres_voice_outbound_matrix_negotiates_once_and_handles_rejection() 
         tx.commit().await.unwrap();
         tokio::time::timeout(
             Duration::from_secs(20),
-            matrix::voice::LOCAL_PEER.scope((), run(state.clone(), id)),
+            // The worker normally runs in a Tokio task. Keep its negotiation
+            // future off the test stack while preserving the local peer scope.
+            Fixture::with_local_peer(Box::pin(run(state.clone(), id))),
         )
         .await
         .unwrap();

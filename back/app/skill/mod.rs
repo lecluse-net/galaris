@@ -16,13 +16,16 @@ mod router;
 pub(crate) mod runtime;
 mod seed;
 mod service;
+use galaris_app_skill::paths;
+#[cfg(any(test, galaris_coverage))]
+pub(crate) use galaris_app_skill::has_configured_skills;
 mod storage;
 
 pub(crate) use router::{routes, service_skill_target, skill_code};
 #[cfg(test)]
 pub(crate) use service::{deactivate_owned_assignments, initialize_agent_assignments};
 pub(crate) use service::{
-    has_configured_skills, initialize_galaris_agent_skills, lock_agent_assignment_catalogue,
+    initialize_galaris_agent_skills, lock_agent_assignment_catalogue,
 };
 
 /// Agent and Skill share a transaction for the lifetime of each change.
@@ -78,3 +81,10 @@ pub(crate) mod tools;
 pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");
 
 pub(crate) mod access;
+
+#[cfg(test)]
+pub(crate) mod execution_port;
+
+#[cfg(test)]
+#[path = "tests/mcp_port.rs"]
+pub(crate) mod mcp_port;

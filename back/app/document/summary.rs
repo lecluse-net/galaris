@@ -21,9 +21,9 @@ pub(crate) async fn generate_summary(
     validate_source(normalized_source)?;
     let model = DocumentSummaryModel::resolve(state, owner_agent_id).await?;
     let model = &model;
-    let instructions = crate::app::orchestration::prompts::render(
+    let instructions = crate::app::inference::preparation::render(
         &mut *state.pool.acquire().await.map_err(|_| InferenceError::Storage)?,
-        owner_agent_id, "document-summary", &[crate::app::orchestration::prompts::WORK],
+        owner_agent_id, "document-summary", &[crate::app::inference::preparation::WORK],
     ).await.map_err(|_| InferenceError::Storage)?;
     generate_description(title, normalized_source, &instructions, move |prompt, system_prompt| {
         model.summarize(state, requester_user_id, prompt, system_prompt)

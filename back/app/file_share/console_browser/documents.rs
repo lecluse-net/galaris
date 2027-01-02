@@ -5,7 +5,7 @@ use super::{
     Transaction, Value, json, native,
 };
 use super::super::access::{any, for_agent_with_grants};
-use crate::app::document::{
+use crate::app::file_share::providers::document::{
     AttachmentEntry, data_lifecycle,
     file_browser::{self, Attachment, Doc, Viewer},
 };
@@ -102,7 +102,14 @@ fn root(data: bool) -> Value {
     })
 }
 
-impl Doc {
+trait DocView {
+    fn describe(&self, search: bool, admin: bool) -> Value;
+    fn collection(&self) -> Value;
+    fn manifest(&self) -> impl Iterator<Item = AttachmentEntry> + '_;
+    fn attachment(&self, a: AttachmentEntry) -> Value;
+}
+
+impl DocView for Doc {
     fn describe(&self, search: bool, admin: bool) -> Value {
         let data = self.format == "data";
         if data && !search {
@@ -325,7 +332,11 @@ impl<'a> Page<'a> {
     }
 }
 
-impl Attachment {
+trait AttachmentView {
+    fn describe(&self, doc: &Doc) -> Value;
+}
+
+impl AttachmentView for Attachment {
     fn describe(&self, doc: &Doc) -> Value {
         descriptor(
             json!({"uri":self.uri,"name":self.name,"media_type":self.media_type,"size":self.size_bytes,

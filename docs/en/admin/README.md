@@ -472,7 +472,7 @@ conversations independently of their channel. Dream first classifies work items 
 projects the memory links. A manual correction changes the assignment without modifying the
 sources; automatic merging and splitting are not part of the current contract.
 
-Agent records, Goals, and cycle reports also appear as generated documents.
+Agent and Goal records also appear as generated documents.
 Their banner clearly indicates this, and their owner remains visible. They are private, read-only,
 not shareable, and not deletable from this page, including by an administrator:
 modify or delete the source Agent record or Goal to change them. Keywords and
@@ -481,8 +481,7 @@ content are recalculated automatically; no human approval is required.
 The list uses the application's standard pagination: 50 rows by default, with a choice of
 10, 20, 50, 100, or 500 rows. Markdown content is rendered in the viewing window, and
 ordinary Markdown memories can be edited with the visual editor.
-To permanently bound the volume, only the last 100 cycles of each Goal have a
-memory projection; older business cycles remain unchanged in their canonical table.
+Open the Goal history to review cycles. Memory retains the Goal record and current tracking information.
 
 The [agent retrospective](../user/skills.md) improves
 personal skills. Every agent receives this Goal by default. Its detail view lets authorized
@@ -507,8 +506,7 @@ To repair only sources whose memory link is missing:
 make rebuild-source-memory
 ```
 
-This reconciliation also forgets generated documents whose Agent record, Goal, or
-parent Goal of the cycle no longer exists, for example after a temporarily missed deletion event.
+Reconciliation also removes legacy cycle records and projections whose agent or Goal has been deleted.
 
 To verify and refresh all projections without changing their UUIDs:
 
@@ -524,7 +522,7 @@ make rebuild-source-memory ARGS='--recreate --provider native'
 ```
 
 This last command deletes old projected resources, creates new items, and updates
-the UUIDs in the Agent, Goal, and GoalCycle tables. It does not alter business data.
+the UUIDs in the Agent and Goal tables. It does not alter business data.
 
 To repair the current semantic index without recalculating chunks that are already up to date:
 
@@ -548,7 +546,7 @@ make rebuild-memory-links
 The command creates no links until a work item or Voice session carrying memory provenance has a topic
 folder. It puts exhausted classifications back into a pending state: then let
 Dream finish the classifications and rerun the command. It rebuilds the
-`cycle_of`, `result_of`, and `topic_contains` links; manual links or links resulting from a
+`result_of` and `topic_contains` links; manual links or links resulting from a
 consolidation decision cannot be recovered after a complete SQL deletion.
 
 The `rebuild-memory-index` commands do not calculate anything in the CLI process: they register

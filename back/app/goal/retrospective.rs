@@ -122,7 +122,7 @@ async fn provision(
     .bind(next)
     .execute(&mut **tx)
     .await?;
-    crate::app::memory::stage_goal_projections(tx, &[goal_id]).await?;
+    crate::app::goal::changes::stage(tx, &[goal_id]).await?;
     Ok(Some(goal_id))
 }
 

@@ -1,3 +1,4 @@
+use crate::app::inference::rig::{ModelDriver, PhysicalCall, Compact};
 use super::*;
 
 const CHAT: RigProtocol = RigProtocol::Compatible {

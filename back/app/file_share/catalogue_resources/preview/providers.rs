@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::messenger;
+use crate::app::file_share::providers::messenger;
 use sqlx::{Postgres, Transaction};
 use tokio::io::AsyncWriteExt;
 
@@ -243,7 +243,7 @@ async fn mail(
     download: bool,
 ) -> Result<Source, ApiError> {
     let uri = l.uri.replacen("://mail/account/", "://account/", 1);
-    let (probe, content) = crate::bridge::mail::indexed::prepare_with_content(
+    let (probe, content) = crate::app::file_share::providers::mail::indexed::prepare_with_content(
         &mut db,
         request.agent,
         l.connection_id,

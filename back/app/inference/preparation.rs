@@ -4,11 +4,29 @@ use crate::app::inference::{
     model_admission::specialist::Specialty,
     structured_output::StructuredMode,
 };
-use crate::app::{contact::acquisition::Failure, inference::decision::DecisionQuestions};
+use crate::app::{inference::contact::Failure, inference::decision::DecisionQuestions};
 use serde_json::Value;
 use sqlx::PgConnection;
 
+pub(crate) const WORK: &str = crate::modules::Prompts::WORK;
+pub(crate) const CHAT: &str = crate::modules::Prompts::CHAT;
+pub(crate) const VOICE: &str = crate::modules::Prompts::VOICE;
+
+pub(crate) async fn render(
+    db: &mut PgConnection,
+    agent: impl Into<Option<i32>>,
+    stage: &str,
+    names: &[&str],
+) -> Result<String, sqlx::Error> {
+    crate::modules::Prompts::render(db, agent.into(), stage, names).await
+}
+
 pub(crate) trait PromptBuilder {
+    const WORK: &'static str;
+    const CHAT: &'static str;
+    const VOICE: &'static str;
+    async fn render(db: &mut PgConnection, agent: Option<i32>, stage: &str, names: &[&str]) -> Result<String, sqlx::Error>;
+
     fn structured(
         request: &mut InferenceRequest,
         key: &str,

@@ -1,35 +1,27 @@
 //! Rebuild from canonical sources, independently of the automation queue.
-//! A source and its cycles either all commit or all roll back.
+use crate::app::memory::goal_source::statement;
 use super::*;
 
-pub(in crate::app::memory) async fn prune(
+async fn prune(
     db: &mut PgConnection,
-) -> Result<(u64, u64), ProjectionError> {
-    let obsolete:Vec<(Uuid,String,String,i32,bool)>=sqlx::query_as(
+) -> Result<u64, ProjectionError> {
+    let obsolete:Vec<(Uuid,String,String,i32)>=sqlx::query_as(sqlx::AssertSqlSafe(statement(
         "WITH active AS MATERIALIZED (
            SELECT 'agent' AS kind,'agent:'||a.id AS ref FROM public.agents a WHERE a.deleted_at IS NULL
-           UNION ALL SELECT 'goal','goal:'||g.id FROM public.goals g WHERE g.deleted_at IS NULL
-           UNION ALL SELECT 'goal_cycle','goal-cycle:'||c.id FROM public.goals g
-           JOIN public.goal_cycles c ON c.goal_id=g.id WHERE g.deleted_at IS NULL
+           UNION ALL SELECT 'goal','goal:'||g.id FROM /* active goals */ g
          )
-         SELECT m.id,m.managed_source_kind,m.managed_source_ref,m.owner_agent_id,
-           (m.managed_source_kind='goal_cycle' AND EXISTS (
-              SELECT FROM public.goal_cycles c JOIN public.goals g ON g.id=c.goal_id
-              WHERE c.memory_item_id=m.id AND g.deleted_at IS NULL
-           ))
+         SELECT m.id,m.managed_source_kind,m.managed_source_ref,m.owner_agent_id
          FROM public.memory_items m
          WHERE m.source_managed AND m.deleted_at IS NULL AND m.managed_source_ref IS NOT NULL
-           AND m.managed_source_kind IN ('agent','goal','goal_cycle')
+           AND m.managed_source_kind IN ('agent','goal')
            AND NOT EXISTS (SELECT FROM active WHERE kind=m.managed_source_kind AND ref=m.managed_source_ref)
          ORDER BY m.id FOR UPDATE OF m"
-    ).fetch_all(&mut *db).await?;
-    let mut stale = 0;
+    ))).fetch_all(&mut *db).await?;
     let mut orphans = 0;
-    for (id, kind, reference, owner, outside) in obsolete {
+    for (id, kind, reference, owner) in obsolete {
         let kind = match kind.as_str() {
             "agent" => "agent",
             "goal" => "goal",
-            "goal_cycle" => "goal_cycle",
             _ => return Err(ProjectionError::Conflict),
         };
         Source {
@@ -40,13 +32,9 @@ pub(in crate::app::memory) async fn prune(
         }
         .retire(db)
         .await?;
-        if outside {
-            stale += 1;
-        } else {
-            orphans += 1;
-        }
+        orphans += 1;
     }
-    Ok((stale, orphans))
+    Ok(orphans)
 }
 
 pub(in crate::app::memory) async fn rebuild(
@@ -54,10 +42,11 @@ pub(in crate::app::memory) async fn rebuild(
     all: bool,
     recreate: bool,
 ) -> Result<Value, sqlx::Error> {
+    let stale = retire_cycle_reports(pool).await?;
     let mut tx = pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
         .await?;
-    let (stale, orphans) = prune(&mut tx).await.map_err(|e| match e {
+    let orphans = prune(&mut tx).await.map_err(|e| match e {
         ProjectionError::Storage(e) => e,
         ProjectionError::Conflict => {
             sqlx::Error::Protocol("Conflicting orphan memory projection".into())
@@ -105,7 +94,7 @@ pub(in crate::app::memory) async fn targets(
     db: &mut PgConnection,
     all: bool,
 ) -> Result<Vec<(String, String)>, sqlx::Error> {
-    sqlx::query_as(
+    sqlx::query_as(sqlx::AssertSqlSafe(statement(
         "WITH stale AS MATERIALIZED (
             SELECT id FROM public.memory_items
             WHERE source_managed AND deleted_at IS NULL
@@ -115,15 +104,12 @@ pub(in crate::app::memory) async fn targets(
             SELECT id FROM public.agents WHERE deleted_at IS NULL AND
                 ($1 OR memory_item_id IS NULL OR memory_item_id IN (SELECT id FROM stale))
          ), goals AS (
-            SELECT g.id,g.created_at FROM public.goals g WHERE g.deleted_at IS NULL AND
-                ($1 OR g.memory_item_id IS NULL OR g.memory_item_id IN (SELECT id FROM stale)
-                 OR EXISTS (
-                    SELECT FROM public.goal_cycles c WHERE c.goal_id=g.id AND c.memory_item_id IS NULL
-                 ))
+            SELECT g.id,g.created_at FROM /* active goals */ g WHERE
+                ($1 OR g.item_id IS NULL OR g.item_id IN (SELECT id FROM stale))
          )
          SELECT kind,reference FROM (
            SELECT 'agent' AS kind,id::text AS reference,id AS agent,NULL AS created FROM agents
            UNION ALL SELECT 'goal',id::text,NULL,created_at FROM goals
          ) targets ORDER BY kind,agent,created,reference"
-    ).bind(all).fetch_all(db).await
+    ))).bind(all).fetch_all(db).await
 }

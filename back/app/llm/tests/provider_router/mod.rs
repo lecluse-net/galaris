@@ -116,7 +116,7 @@ async fn postgres_provider_model_admin_preserves_credentials_and_profile_referen
             listener,
             routes(crate::modules::CONNECTION_PROBE)
                 .layer(axum::middleware::from_fn(move |request, next| {
-                    crate::bridge::openai::codex::catalog::local_issuer(issuer, request, next)
+                    (crate::app::llm::codex_accounts::device().local_issuer)(issuer, request, next)
                 }))
                 .merge(chatgpt_routes())
                 .merge(super::super::profile_admin::routes())

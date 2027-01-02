@@ -697,8 +697,8 @@ partagée avec cet agent ; un dossier d'un autre agent n'apparaît pas par sa se
 Les Topics, contacts et documents ont des formes distinctes ; leurs relations structurelles sont
 renforcées et légendées, tandis que les suggestions restent fines et discontinues.
 
-`app.memory.source_projection` adapte les données canoniques `Agent`, `Goal` et `GoalCycle` en
-Markdown privé. Les sources conservent leur `memory_item_id`; l'item conserve en retour une identité
+`app.memory.source_projection` adapte les données canoniques `Agent` et `Goal` en
+HTML privé. Les sources conservent leur `memory_item_id`; l'item conserve en retour une identité
 de source unique. `app.memory.messenger_contact` projette séparément l'identité minimale des
 expéditeurs humains observés dans une fiche contact, avec une clé hashée fondée sur l'agent
 propriétaire, le code du bridge et l'identifiant natif exact. Connexion, room et contenu de message
@@ -706,15 +706,11 @@ en sont exclus. `memory_contact_identities` rattache ensuite plusieurs adresses 
 identité `USER` prouvée au même item canonique. `app.contact` fournit l'administration et la fusion
 transactionnelle ; cette opération repointe toutes les portées mémoire et lignées conversationnelles
 avant d'oublier le doublon. Ces items `source_managed` ne passent jamais par les mutations publiques, même avec
-les droits d'administration. Les observers Agent/Goal ne font qu'inscrire un job durable après le
-commit métier. Le worker recharge toujours la dernière version de la source, ce qui rend les jobs
-retardés ou réordonnés sans danger. Il conserve une révision seulement lorsque la projection
-change, relie un cycle à son Goal par `cycle_of` et oublie les ressources quand la source est
-supprimée. Les cycles sont chargés par une requête dédiée, triée par séquence décroissante et
-limitée aux 100 plus récents. Cette fenêtre est aussi une rétention de projection : les items plus
-anciens sont oubliés par lots bornés et leur pointeur source est remis à `null`, sans supprimer le
-cycle canonique. Messenger observe les contacts avant les interactions avec un repli fail-open ;
-son journal permet un rejeu idempotent.
+les droits d’administration. Les changements d’agent ou d’objectif déclenchent une mise en file
+durable. Le worker recharge la dernière version de la source et crée
+une révision seulement si la projection change. Il retire la fiche si sa source est supprimée.
+Les cycles restent dans Goal. Messenger observe les contacts avant les interactions avec un repli fail-open.
+Son journal permet un rejeu idempotent.
 
 La description HTML est stockée directement dans `goals.description`, sans identité
 documentaire ni historique de texte. Le suivi reste l'unique document associé au Goal,
@@ -750,8 +746,7 @@ commande Messenger rejoue les derniers expéditeurs humains du journal sans dép
 des bridges. Les deux commandes d'index réparent ou recalculent l'index sémantique pour le modèle
 vectoriel sélectionné. La synchronisation du dataset réconcilie automatiquement les projections source, attribue
 aux projections publiques de Topic leur clé propriétaire `topic_id`, puis réconcilie les contacts
-Messenger et l'index. Les travaux de Goal sont exclues de la capture terminale générique,
-puisque leur résultat appartient à la projection `GoalCycle`.
+Messenger et l’index. Goal conserve l’historique des cycles et les références aux travaux.
 
 ### Flux d’exécution
 

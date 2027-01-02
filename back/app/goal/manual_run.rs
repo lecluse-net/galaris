@@ -277,7 +277,7 @@ pub(super) async fn stage_cycle(
     }
     // Same transaction lock as the Work scheduler. Recheck pending drafts,
     // including paused work whose lease is still live.
-    if !crate::app::orchestration::work::lock_idle_agent(tx, goal.agent_id).await? {
+    if !crate::app::goal::execution_port::work::lock_idle_agent(tx, goal.agent_id).await? {
         return Ok(None);
     }
     use super::cycle_event::{Cycle, Receipt, Target};
@@ -313,7 +313,7 @@ pub(super) async fn stage_cycle(
                 last_error='The process could not start. Check the agent''s access, the start event and the required inputs.'
                 WHERE id=$1").bind(goal_id).execute(&mut **tx).await?;
             calendar::sync_plan(tx, goal_id, false).await?;
-            crate::app::memory::stage_goal_projections(tx, &[goal_id]).await?;
+            crate::app::goal::changes::stage(tx, &[goal_id]).await?;
             crate::core::websocket::notify(
                 tx,
                 "goal.update",
@@ -401,7 +401,7 @@ pub(super) async fn stage_cycle(
     .bind(source.is_some())
     .execute(&mut **tx)
     .await?;
-    crate::app::memory::stage_goal_projections(tx, &[goal_id]).await?;
+    crate::app::goal::changes::stage(tx, &[goal_id]).await?;
     crate::core::websocket::notify(tx, "goal.update", None, serde_json::json!({"id":goal_id}))
         .await?;
     Ok(Some(match work {

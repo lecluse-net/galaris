@@ -227,7 +227,7 @@ pub(crate) async fn authorize_call(
         .as_str()
         .ok_or(InferenceError::Forbidden)?;
     if candidates.is_empty()
-        || request.system_prompt != crate::app::orchestration::prompts::render(tx, agent, "memory-deduplication", &[crate::app::orchestration::prompts::CHAT]).await.map_err(|_| InferenceError::Storage)?
+        || request.system_prompt != crate::app::inference::preparation::render(tx, agent, "memory-deduplication", &[crate::app::inference::preparation::CHAT]).await.map_err(|_| InferenceError::Storage)?
         || !request.history.is_empty()
         || data != prompt(proposed, &candidates)
         || &questions(&candidates).map_err(|_| InferenceError::Forbidden)? != bound
@@ -269,8 +269,8 @@ impl Decision {
                 .join(" ");
         }
         let choices = questions(&candidates).map_err(|_| ApiError::internal())?;
-        let instructions = crate::app::orchestration::prompts::render(
-            &mut *state.pool.acquire().await?, agent, "memory-deduplication", &[crate::app::orchestration::prompts::CHAT],
+        let instructions = crate::app::inference::preparation::render(
+            &mut *state.pool.acquire().await?, agent, "memory-deduplication", &[crate::app::inference::preparation::CHAT],
         ).await?;
         let result = decision_router::memory_duplicate(
             state,

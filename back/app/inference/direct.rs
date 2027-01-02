@@ -1,5 +1,6 @@
 //! Adapt a validated, tool-free v1 submit to the installed Rig worker.
 //! Neither prompt content nor a purpose is a source of execution authority.
+use crate::app::inference::rig::ModelDriver;
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -8,7 +9,6 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        harnesses::configuration::{self, ExecutionPolicy},
         inference::{
             contracts::{
                 InferenceError, InferenceOrigin, InferenceRequest, ModelParameters, Output,
@@ -161,14 +161,27 @@ pub(crate) async fn recheck_target(
     Ok(())
 }
 
+pub(crate) struct ExecutionPolicy {
+    pub max_result_bytes: u64,
+    pub execution_timeout_seconds: Option<f64>,
+    pub idle_timeout_seconds: Option<f64>,
+}
+
+type Target = (String, ExecutionPolicy, std::collections::BTreeSet<&'static str>);
+pub(crate) static TARGET: crate::core::events::Request<
+    for<'a,'t> fn(&'a mut Transaction<'t, Postgres>) -> crate::core::events::Reply<'a, Result<Target, &'static str>>
+> = crate::core::events::Request::new("inference.direct_target");
+
 async fn target_policy(
     tx: &mut Transaction<'_, Postgres>,
     target: &Value,
     required: Option<&Value>,
 ) -> Result<ExecutionPolicy, &'static str> {
-    let (reference, policy, capabilities) = configuration::direct_internal_target(tx)
+    #[cfg(test)]
+    crate::bind_domain_adapters();
+    let (reference, policy, capabilities) = TARGET.emit(tx)
         .await
-        .map_err(|_| "storage")?;
+        .map_err(|_| "storage")??;
     if target.as_str() != Some(reference.as_str()) {
         return Err(UNSUPPORTED);
     }

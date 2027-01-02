@@ -2,11 +2,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 // Receipt ordinals and the corresponding SQL range use signed integers.
-pub(crate) const MAX_OUTPUTS: usize = i32::MAX as usize;
+pub const MAX_OUTPUTS: usize = i32::MAX as usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Operation {
+pub enum Operation {
     SoundGenerate,
     MusicGenerate,
     ImageRead,
@@ -16,7 +16,7 @@ pub(crate) enum Operation {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Request {
+pub struct Request {
     pub operation: Operation,
     pub model: String,
     pub prompt: String,
@@ -38,7 +38,7 @@ pub(crate) struct Request {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Composition {
+pub struct Composition {
     pub sections: Vec<Section>,
     #[serde(default)]
     pub styles: Vec<String>,
@@ -48,7 +48,7 @@ pub(crate) struct Composition {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Section {
+pub struct Section {
     pub name: String,
     pub duration_ms: u32,
     #[serde(default)]
@@ -62,7 +62,7 @@ pub(crate) struct Section {
 impl Request {
     /// Earlier audio checkpoints included two unused null fields. Keep the
     /// signed input intact and reject any non-null or unknown option.
-    pub(super) fn from_checkpoint(mut value: Value) -> Result<Self, serde_json::Error> {
+    pub fn from_checkpoint(mut value: Value) -> Result<Self, serde_json::Error> {
         if let Some(fields) = value.as_object_mut() {
             for field in ["resolution", "aspect_ratio"] {
                 if fields.get(field).is_some_and(Value::is_null) {
@@ -73,7 +73,7 @@ impl Request {
         serde_json::from_value(value)
     }
 
-    pub(crate) fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         let field = |text: &str| !text.contains('\0');
         let styles = |list: &[String]| list.iter().all(|text| field(text));
         !self.model.trim().is_empty()
@@ -99,25 +99,25 @@ impl Request {
     }
 }
 
-pub(crate) enum ArtifactSource {
+pub enum ArtifactSource {
     Content(Vec<u8>),
     PublicUrl(url::Url),
 }
 
-pub(crate) struct Artifact {
+pub struct Artifact {
     pub external_id: String,
     pub media_type: MediaType,
     pub source: ArtifactSource,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum MediaType {
+pub enum MediaType {
     Mp3,
     Wav,
 }
 
 impl MediaType {
-    pub(crate) fn from_name(name: &str) -> Option<Self> {
+    pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "audio/mpeg" => Some(Self::Mp3),
             "audio/wav" => Some(Self::Wav),
@@ -125,14 +125,14 @@ impl MediaType {
         }
     }
 
-    pub(crate) fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Mp3 => "audio/mpeg",
             Self::Wav => "audio/wav",
         }
     }
 
-    pub(crate) fn valid(self, bytes: &[u8]) -> bool {
+    pub fn valid(self, bytes: &[u8]) -> bool {
         if bytes.is_empty() {
             return false;
         }
@@ -145,7 +145,7 @@ impl MediaType {
     }
 }
 
-pub(crate) enum Observation {
+pub enum Observation {
     Running {
         external_id: String,
     },
@@ -159,7 +159,7 @@ pub(crate) enum Observation {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ExchangeError {
+pub enum ExchangeError {
     InvalidRequest,
     Rejected,
     Unavailable,
@@ -169,7 +169,7 @@ pub(crate) enum ExchangeError {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Status {
+pub enum Status {
     Queued,
     Running,
     Waiting,
@@ -181,10 +181,10 @@ pub(crate) enum Status {
 }
 
 impl Status {
-    pub(crate) fn terminal(self) -> bool {
+    pub fn terminal(self) -> bool {
         matches!(self, Self::Success | Self::Error | Self::Cancelled)
     }
-    pub(crate) fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Queued => "queued",
             Self::Running => "running",
@@ -197,7 +197,7 @@ impl Status {
         }
     }
 
-    pub(crate) fn parse(text: &str) -> Option<Self> {
+    pub fn parse(text: &str) -> Option<Self> {
         [
             Self::Queued,
             Self::Running,
@@ -214,13 +214,13 @@ impl Status {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct Failure {
+pub struct Failure {
     pub code: String,
     pub message: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub(crate) struct Snapshot {
+pub struct Snapshot {
     pub status: Status,
     pub output: Option<Value>,
     pub error: Option<Failure>,

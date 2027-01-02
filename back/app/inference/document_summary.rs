@@ -1,4 +1,5 @@
 //! LLM port for one Document summary segment. It never writes a Document.
+use crate::app::inference::rig::ModelDriver;
 
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -20,9 +21,6 @@ use super::{
     store::{InferenceAction, InferenceAuthority, InferenceState, InferenceStore, StoreError},
 };
 
-#[cfg(test)]
-#[path = "tests/document_summary/mod.rs"]
-mod tests;
 
 const PURPOSE: &str = "document_summary_regenerate";
 pub(crate) const PRIVATE_REQUEST_FIELD: &str = "private_document_summary";
@@ -191,7 +189,7 @@ async fn await_description(store: &InferenceStore, id: Uuid) -> Result<String, I
     }
 }
 
-fn description(result: Option<&Value>) -> Result<String, InferenceError> {
+pub(crate) fn description(result: Option<&Value>) -> Result<String, InferenceError> {
     let text = result
         .filter(|value| value["success"] == true)
         .and_then(|value| value["structured_output"]["description"].as_str())

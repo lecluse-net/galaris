@@ -2,7 +2,7 @@
 //! A suspended Work keeps its journal but its decision stays pending until
 //! the orchestrator resumes it in a new live attempt.
 use super::*;
-use crate::app::{agent::dialogue, code::checkout};
+use crate::app::{agent::dialogue, services::providers::code::checkout};
 
 type Tx<'a> = Transaction<'a, Postgres>;
 

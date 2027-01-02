@@ -1,19 +1,19 @@
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::app::image::{
-    dimensions::{Selection, SizeResolver},
-    native::{Body, Error, Input, path},
+use galaris_app_image::{
+    geometry::{Selection, SizeResolver},
+    request::{Body, Error, Input, path},
 };
 
 mod sizes;
 
-pub(crate) const SIZE_RESOLVER: SizeResolver = SizeResolver {
+pub const SIZE_RESOLVER: SizeResolver = SizeResolver {
     author: "google",
     select: sizes::select,
 };
 
-pub(crate) fn prepare(mut base: Url, input: Input) -> Result<(Body, Option<Selection>), Error> {
+pub fn prepare(mut base: Url, input: Input) -> Result<(Body, Option<Selection>), Error> {
     if let Some(native) = base
         .path()
         .trim_end_matches('/')
@@ -63,7 +63,7 @@ pub(crate) fn prepare(mut base: Url, input: Input) -> Result<(Body, Option<Selec
 #[cfg(test)]
 include!("tests/native_image/cases.rs");
 
-pub(crate) fn image_from_reply(reply: &Value) -> Result<(&str, Value), Error> {
+pub fn image_from_reply(reply: &Value) -> Result<(&str, Value), Error> {
     let usage = &reply["usageMetadata"];
     let result = reply["candidates"]
         .as_array()

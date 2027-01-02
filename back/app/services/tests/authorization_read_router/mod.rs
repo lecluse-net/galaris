@@ -15,13 +15,13 @@ mod coexist;
 mod catalogue;
 use crate::{
     app::{
-        conversation::{
+        services::providers::conversation::{
             approval_wait::{
                 TeamListCall, prepare_resume, reserve_and_park, reserve_scoped_and_park_with_tape,
             },
             inference::{DeepClaim, DeepDriver},
         },
-        orchestration::claude::PendingToolSession,
+        services::execution_port::claude::PendingToolSession,
         inference::transport::provider_transport,
         services::{
             authorization_read::deep_pending_for_viewer,

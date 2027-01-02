@@ -1,7 +1,6 @@
 use crate::app::llm::provider_catalog::ProviderProfile;
-use crate::modules::Module;
 
-pub(crate) const GEMINI_PROFILE: ProviderProfile = ProviderProfile {
+pub const GEMINI_PROFILE: ProviderProfile = ProviderProfile {
     adapter: &crate::app::llm::provider_catalog::Management::DEFAULT,
     code: "gemini",
     display_name: "Google Gemini",
@@ -20,7 +19,7 @@ pub(crate) const GEMINI_PROFILE: ProviderProfile = ProviderProfile {
     management_key_url: None,
 };
 
-pub(crate) const TTS_PROFILE: ProviderProfile = ProviderProfile {
+pub const TTS_PROFILE: ProviderProfile = ProviderProfile {
     adapter: &llm::TTS_MANAGEMENT,
     code: "google-cloud-tts",
     display_name: "Google Cloud Text-to-Speech",
@@ -39,12 +38,10 @@ pub(crate) const TTS_PROFILE: ProviderProfile = ProviderProfile {
     management_key_url: None,
 };
 
-pub(crate) const MODULE: Module = Module::new("bridge.google");
+pub mod native_image;
 
-pub(crate) mod native_image;
+pub mod llm;
 
-pub(crate) mod llm;
+pub mod catalog;
 
-pub(crate) mod catalog;
-
-pub(crate) mod llm_audio;
+pub mod llm_audio;

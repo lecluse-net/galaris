@@ -1,7 +1,7 @@
 //! Catalogue observations ordered by the start of the operation, never by
 //! arrival time. A new occupant of a deleted URI cannot inherit its notes.
 use super::{Scope, Uuid, Value, json};
-use crate::app::{file_share::console_browser::uri, memory::catalogue_projection as memory};
+use crate::app::{file_share::console_browser::uri, file_share::providers::memory::catalogue_projection as memory};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;

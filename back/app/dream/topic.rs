@@ -33,12 +33,7 @@ pub(super) struct Subject {
     subject_id: Uuid,
 }
 
-#[derive(Default, Serialize)]
-struct Decision {
-    action: Option<String>,
-    reason: Option<String>,
-    confidence: Option<f64>,
-}
+use super::classification::{Decision, decision};
 
 #[derive(Serialize)]
 pub(super) struct Audit {
@@ -245,44 +240,6 @@ async fn explain(
     Ok(result)
 }
 
-fn decision(payload: &Value, forced: Option<&str>) -> Decision {
-    let diagnostics = &payload["diagnostics"];
-    let classified = &diagnostics["classification"];
-    let choice = &payload["decision"];
-    let action = forced
-        .or_else(|| diagnostics["resolution"].as_str().filter(|s| !s.is_empty()))
-        .or_else(|| choice["action"].as_str())
-        .filter(|s| matches!(*s, "reuse" | "create" | "continuity"));
-    let (reason, score) = if action == Some("continuity") {
-        let semantic = &diagnostics["semantic_continuity"];
-        (
-            semantic["reason"].as_str(),
-            &semantic["same_topic_probability"],
-        )
-    } else {
-        (
-            choice["reason"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .or_else(|| classified["reason"].as_str()),
-            if choice["confidence"].is_null() {
-                &classified["confidence"]
-            } else {
-                &choice["confidence"]
-            },
-        )
-    };
-    Decision {
-        action: action.map(str::to_owned),
-        reason: reason
-            .filter(|s| !s.is_empty())
-            .map(|s| s.trim().to_owned()),
-        confidence: score
-            .as_f64()
-            .or_else(|| score.as_str()?.parse().ok())
-            .filter(|v| (0.0..=1.0).contains(v)),
-    }
-}
 
 #[cfg(test)]
 #[path = "tests/topic/mod.rs"]

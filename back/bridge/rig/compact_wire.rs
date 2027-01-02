@@ -17,73 +17,6 @@ const INVALID_COMPACT: InferenceError = InferenceError::Protocol("Invalid provid
 
 pub(crate) type CompactFailure = (InferenceError, Option<u16>);
 
-impl RigDriver {
-    pub(crate) fn supports_external_compact(&self) -> bool {
-        self.responses_wire.is_some() && !matches!(self.protocol, RigProtocol::Codex { .. })
-    }
-
-    pub(crate) async fn compact_call(
-        &self,
-        run_id: Uuid,
-        call_id: Uuid,
-        body: &Value,
-    ) -> Result<(Value, Usage), CompactFailure> {
-        let wire = self
-            .responses_wire
-            .as_ref()
-            .filter(|_| self.supports_external_compact())
-            .ok_or((InferenceError::ModelNotFound, None))?;
-        let mut body = body
-            .as_object()
-            .cloned()
-            .filter(|body| {
-                body.get("input").is_some()
-                    && body
-                        .keys()
-                        .all(|key| matches!(key.as_str(), "input" | "instructions"))
-            })
-            .ok_or((
-                InferenceError::InvalidRequest("Invalid Compact request envelope"),
-                None,
-            ))?;
-        (text_options(self.protocol).compact)(&mut body);
-        body.insert("model".into(), Value::String(wire.model.clone()));
-        let body = serde_json::to_vec(&body).map_err(|_| (InferenceError::Storage, None))?;
-        let wire = CompactWire {
-            responses: wire.clone(),
-            body,
-        };
-        let evidence = PhysicalEvidence::for_call(call_id);
-        let transport = provider_transport().map_err(|error| (error, None))?;
-        let model = Model::new(wire, transport).erase();
-        // The completion-shaped SDK input supplies routing/observation only.
-        // CompactWire encodes the original portable history, never this placeholder.
-        let request = CompletionRequest::new("Compact");
-        let response = model
-            .call_observed(request, evidence.observe_run(run_id))
-            .await
-            .map_err(|error| (provider_error(error), evidence.upstream_error_status()))?;
-        if response.error.is_some() || response.aborted.is_some() || !valid_document(&response.raw)
-        {
-            return Err((INVALID_COMPACT, None));
-        }
-        let usage = partial_usage::read(self.protocol, &response).unwrap_or_default();
-        let max_tokens = i32::MAX as u64;
-        if usage.input_tokens.saturating_add(usage.output_tokens) > max_tokens
-            || [
-                usage.cache_read_tokens,
-                usage.cache_write_tokens,
-                usage.reasoning_tokens,
-            ]
-            .into_iter()
-            .any(|tokens| tokens > max_tokens)
-        {
-            return Err((INVALID_COMPACT, None));
-        }
-        Ok((response.raw, usage))
-    }
-}
-
 #[derive(Clone)]
 struct CompactWire {
     responses: Responses,
@@ -202,4 +135,72 @@ pub(crate) fn valid_compaction_item(item: &Value) -> bool {
                         .is_some_and(|id| !id.contains('\0'))
                 })
         })
+}
+
+impl Compact for RigDriver {
+    fn supports_external_compact(&self) -> bool {
+        self.responses_wire.is_some() && !matches!(self.protocol, RigProtocol::Codex { .. })
+    }
+
+    async fn compact_call(
+        &self,
+        run_id: Uuid,
+        call_id: Uuid,
+        body: &Value,
+    ) -> Result<(Value, Usage), CompactFailure> {
+        let wire = self
+            .responses_wire
+            .as_ref()
+            .filter(|_| self.supports_external_compact())
+            .ok_or((InferenceError::ModelNotFound, None))?;
+        let mut body = body
+            .as_object()
+            .cloned()
+            .filter(|body| {
+                body.get("input").is_some()
+                    && body
+                        .keys()
+                        .all(|key| matches!(key.as_str(), "input" | "instructions"))
+            })
+            .ok_or((
+                InferenceError::InvalidRequest("Invalid Compact request envelope"),
+                None,
+            ))?;
+        (text_options(self.protocol).compact)(&mut body);
+        body.insert("model".into(), Value::String(wire.model.clone()));
+        let body = serde_json::to_vec(&body).map_err(|_| (InferenceError::Storage, None))?;
+        let wire = CompactWire {
+            responses: wire.clone(),
+            body,
+        };
+        let evidence = PhysicalEvidence::for_call(call_id);
+        let transport = provider_transport().map_err(|error| (error, None))?;
+        let model = Model::new(wire, transport).erase();
+        // The completion-shaped SDK input supplies routing/observation only.
+        // CompactWire encodes the original portable history, never this placeholder.
+        let request = CompletionRequest::new("Compact");
+        let response = model
+            .call_observed(request, evidence.observe_run(run_id))
+            .await
+            .map_err(|error| (provider_error(error), evidence.upstream_error_status()))?;
+        if response.error.is_some() || response.aborted.is_some() || !valid_document(&response.raw)
+        {
+            return Err((INVALID_COMPACT, None));
+        }
+        let usage = partial_usage::read(self.protocol, &response).unwrap_or_default();
+        let max_tokens = i32::MAX as u64;
+        if usage.input_tokens.saturating_add(usage.output_tokens) > max_tokens
+            || [
+                usage.cache_read_tokens,
+                usage.cache_write_tokens,
+                usage.reasoning_tokens,
+            ]
+            .into_iter()
+            .any(|tokens| tokens > max_tokens)
+        {
+            return Err((INVALID_COMPACT, None));
+        }
+        Ok((response.raw, usage))
+    }
+
 }

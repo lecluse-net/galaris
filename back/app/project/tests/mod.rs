@@ -1059,7 +1059,7 @@ async fn agent_project_access(state: &AppState, user: i32) {
         .unwrap();
     assert_eq!(context[0]["title"], "Synthetic workshop");
     tx.commit().await.unwrap();
-    crate::app::mcp::exercise_project(pool, agent, connection, project).await;
+    crate::app::project::mcp_port::exercise_project(pool, agent, connection, project).await;
     let mut tx = pool.begin().await.unwrap();
     assert!(
         super::mcp::context(&mut tx, agent, Uuid::nil())

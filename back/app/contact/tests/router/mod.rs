@@ -149,7 +149,7 @@ async fn postgres_contact_http_preserves_private_scope_coordinates_and_identity_
     };
     let app = routes()
         .merge(unconfigured_forget())
-        .merge(crate::app::memory::routes())
+        .merge(crate::app::contact::memory_port::routes())
         .with_state(state.clone());
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
     crate::core::tls::install_default();

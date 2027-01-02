@@ -137,7 +137,7 @@ impl Source {
         } else {
             "ai.topic-continuity-system-prompt"
         };
-        let system_prompt = crate::app::orchestration::prompts::render(tx, self.agent, "topic", &[parameter]).await.map_err(storage)?;
+        let system_prompt = crate::app::inference::preparation::render(tx, self.agent, "topic", &[parameter]).await.map_err(storage)?;
         let questions=if self.reuse{
             let mut candidates=crate::app::topic::shortlist(tx,context["current"].as_str().ok_or(DENIED)?).await.map_err(storage)?;
             if candidates.is_empty(){return Err(DENIED)}

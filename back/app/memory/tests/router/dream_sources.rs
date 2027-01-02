@@ -414,7 +414,7 @@ async fn postgres_memory_browse_checks_archived_matrix_document_evidence() -> Te
     let metadata = json!({"evidence_validator":"conversation","source_evidence":[part]});
     let statement = format!(
         "SELECT proof.decision FROM (SELECT $2::jsonb AS metadata) source CROSS JOIN LATERAL ({}) proof",
-        crate::app::dream::evidence_source_sql(),
+        crate::app::memory::browse::evidence_source_sql(),
     );
     let check = async |db: &mut PgConnection| {
         sqlx::query_scalar::<_, i32>(sqlx::AssertSqlSafe(statement.as_str())).bind(agent).bind(&metadata).fetch_one(db).await

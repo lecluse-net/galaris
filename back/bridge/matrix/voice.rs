@@ -1,7 +1,7 @@
 //! Matrix VoIP v1 over the existing authenticated Messenger sync.
 use crate::{
     app::{
-        chat::incoming::{self, Peer},
+        voice::incoming::{self, Peer},
         messenger::{
             external_ingress::Scope,
             remote::{Account, json_response},

@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::{
     app::{
         agent::dialogue::{human_dialogue_allowed, lock_human_dialogue},
-        orchestration::checkpoint::Checkpoint,
+        conversation::execution_port::checkpoint::Checkpoint,
         inference::contracts::{InferenceError, InferenceOrigin, InferenceRequest},
     },
     core::crypto::Encryption,
@@ -61,53 +61,7 @@ impl RoundClaim {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum DeepDriver {
-    Internal,
-    ClaudeEmbedded,
-}
-
-impl DeepDriver {
-    pub(crate) fn code(self) -> &'static str {
-        match self {
-            Self::Internal => "internal",
-            Self::ClaudeEmbedded => "claude_embedded",
-        }
-    }
-}
-
-/// Trusted Deep worker state or a verified, scoped Claude credential.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct DeepClaim {
-    pub session_id: Uuid,
-    pub submission_id: Uuid,
-    pub lease_token: Uuid,
-    pub agent_id: i32,
-    pub model_id: i32,
-    pub model_code: String,
-    pub reasoning_effort: Option<String>,
-    pub request_limit: Option<u32>,
-    pub driver: DeepDriver,
-}
-
-impl DeepClaim {
-    pub fn origin(&self) -> InferenceOrigin {
-        InferenceOrigin::Deep {
-            session_id: self.session_id,
-            submission_id: self.submission_id,
-        }
-    }
-
-    pub fn permits(&self, request: &InferenceRequest) -> bool {
-        request.origin == self.origin()
-            && request.run_id == self.submission_id
-            && request.llm_id == self.model_id
-            && request.purpose == "conversation.deep"
-            && request_effort_matches(request, self.reasoning_effort.as_deref())
-    }
-}
+pub(crate) use crate::app::inference::round_requests::{DeepClaim, DeepDriver};
 
 #[derive(Clone, Debug)]
 pub(crate) struct ConversationAuthority {

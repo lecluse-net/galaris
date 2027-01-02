@@ -673,8 +673,8 @@ with this agent; another agent's dossier does not appear through visibility alon
 Topics, contacts, and documents have distinct shapes; their structural relationships are
 strengthened and labeled, while suggestions remain fine-grained and discontinuous.
 
-`app.memory.source_projection` adapts canonical `Agent`, `Goal`, and `GoalCycle` data into
-private Markdown. Sources retain their `memory_item_id`; the item in turn retains a unique source
+`app.memory.source_projection` adapts canonical `Agent` and `Goal` data into
+private HTML. Sources retain their `memory_item_id`; the item in turn retains a unique source
 identity. `app.memory.messenger_contact` separately projects the minimal identity of human
 senders observed in contact records, with a hashed key based on the owning agent, bridge code,
 and exact native identifier. Connection, room, and message content are excluded.
@@ -682,13 +682,9 @@ and exact native identifier. Connection, room, and message content are excluded.
 identity with the same canonical item. `app.contact` provides administration and transactional
 merging; this operation repoints all memory scopes and conversation lineages before forgetting
 the duplicate. These `source_managed` items never pass through public mutations, even with
-administrative rights. Agent/Goal observers only schedule a durable job after the business
-commit. The worker always reloads the latest source version, making delayed or reordered jobs
-safe. It retains a revision only when the projection changes, links a cycle to its Goal through
-`cycle_of`, and forgets resources when the source is deleted. Cycles are loaded by a dedicated
-query, sorted by descending sequence, and limited to the 100 most recent. This window is also
-projection retention: older items are forgotten in bounded batches and their source pointer is
-reset to `null`, without deleting the canonical cycle. Messenger observes contacts before
+administrative rights. Agent and Goal changes schedule durable projection jobs. The worker
+reloads the latest source, writes a revision only when the projection changes and removes the
+record when the source is deleted. Cycle history stays in Goal. Messenger observes contacts before
 interactions with a fail-open fallback; its journal enables idempotent replay.
 
 HTML descriptions are stored directly in `goals.description`, without a Document identity
@@ -725,8 +721,7 @@ command replays the latest human senders from the journal without depending on t
 registry. The two index commands repair or recalculate the semantic index for the selected
 vector model. Dataset synchronization automatically reconciles source projections, assigns
 public Topic projections their owner key `topic_id`, then reconciles Messenger contacts and the
-index. Goal work items are excluded from generic terminal capture because their result belongs to the
-`GoalCycle` projection.
+index. Goal retains cycle history and references to work items.
 
 ### Execution Flow
 

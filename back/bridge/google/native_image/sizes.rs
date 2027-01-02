@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
-use crate::app::image::dimensions::{Framing, Pixels, Selection, nearest};
+use galaris_app_image::geometry::{Framing, Pixels, Selection, nearest};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Family {

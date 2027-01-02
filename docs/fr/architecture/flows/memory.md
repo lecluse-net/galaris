@@ -512,7 +512,7 @@ respiration ; la même durée sert d'intervalle de vérification lorsqu'aucun su
 `app.memory.link_reconciliation` ne fait aucune inférence. Il relit chaque provenance de travail,
 round ou tour Voice classé, puis rattache le souvenir au Topic canonique. Une source
 conversationnelle utilise en plus le contact exact et le scope Topic/contact autoritatif. Le même
-service en projette l'arête directe `topic_involves_contact` et reconstruit `cycle_of` et
+service en projette l'arête directe `topic_involves_contact` et reconstruit
 `result_of`. Il compare un état désiré aux seuls liens portant sa `projection_key`, de sorte qu'une
 relance crée, met à jour ou retire les projections obsolètes sans toucher aux liens explicites ni
 aux ACL du souvenir.
@@ -531,7 +531,7 @@ sweep planifié concurrent. La commande
 
 Les conversations Messenger et les travaux de Goal peuvent ainsi être examinées sans promotion
 automatique de leur résumé complet : seul un élément satisfaisant le contrat de durabilité devient
-un souvenir. Les projections déterministes de Goal restent l'autorité structurée de leurs cycles.
+un souvenir. Goal conserve l’historique complet de ses cycles.
 Les appels explicites à `memory_remember` ou `memory_summarize` restent immédiats.
 
 `memory.extract_conversation_round` applique le même contrat aux rounds textuels et vocaux
@@ -589,24 +589,17 @@ projection dérivée et ses arêtes, conserve les souvenirs liés et remet toute
 ```text
 Agent ───────────────► fiche de profil ─────────────┐
 Goal ────────────────► description et suivi ────────┼─► MemoryItem privé et source-managed
-GoalCycle + Work ────► compte rendu ────────────────┤          │
-expéditeur Messenger ► fiche contact ──────────────┤          ├─ UUID conservé sur Agent/Goal/Cycle
+expéditeur Messenger ► fiche contact ──────────────┤          ├─ UUID conservé sur Agent/Goal
 Process assigné/réussi ► procédure/résultat ───────┘          │
                                                               └─ identité source hashée pour le contact
 ```
 
-`Agent`, `Goal` et `GoalCycle` restent les sources de vérité de leurs données structurées. Memory
-en construit des pages Markdown pour rendre leurs informations utiles au rappel commun des
-drivers, sans déplacer ni dupliquer la saisie métier. Les mots-clés sont entièrement
-déterministes : type de source,
-identifiants, agent propriétaire, statut, numéro de cycle et verdict. La fiche Agent contient
-l'identité, la personnalité et la fiche de poste, mais jamais les clés, tokens, mots de passe,
-configuration Hermès ou autres secrets techniques. Le Goal contient sa description et son suivi
-canonique. Chaque cycle contient son compte rendu, les preuves, le verdict et le résultat de sa
-Travail, y compris lorsque ce travail a ensuite été historisée. Pour qu'un Goal possédant des milliers
-de cycles ne provoque jamais un chargement non borné, seules les 100 projections de cycles les plus
-récentes sont conservées. La fenêtre est calculée par `sequence`; lorsqu'elle avance, la projection
-sortante est oubliée et son `goal_cycles.memory_item_id` redevient nul.
+Memory conserve une fiche privée par agent et par objectif. La fiche de l’agent décrit son
+identité, sa personnalité et son poste, sans clés, jetons, mots de passe ni configuration technique.
+La fiche de l’objectif reprend sa description, son état et son suivi courant. Les comptes rendus,
+preuves et verdicts des cycles restent consultables dans Goal. Au démarrage et lors de la
+reconstruction des sources, Memory retire les anciennes fiches de cycles et leurs liens par le
+mécanisme d’oubli des projections privées, sans supprimer les cycles ni les travaux.
 
 Une seconde projection, volontairement plus petite, représente chaque expéditeur humain observé
 par Messenger sous la forme d'une fiche contact. Son adresse est exactement
@@ -631,11 +624,10 @@ agent, ni un administrateur, ni l'IHM ne peut la modifier, la partager, la relie
 manuellement ou l'oublier. Une modification de la source inscrit un job durable qui recalcule la
 page et crée une révision seulement si son contenu ou ses métadonnées ont changé. La suppression de
 la source appelle le chemin interne d'oubli. La reconstruction réconcilie également les projections
-orphelines si cet événement n'a pas pu être traité. Les cycles sont reliés à leur Goal par
-`cycle_of`.
+orphelines si cet événement n’a pas pu être traité.
 
-Les UUID logiques sont stockés dans `agents.memory_item_id`, `goals.memory_item_id` et
-`goal_cycles.memory_item_id`. L'identité déterministe `(managed_source_kind, managed_source_ref)`
+Les UUID logiques sont stockés dans `agents.memory_item_id` et `goals.memory_item_id`.
+L’identité déterministe `(managed_source_kind, managed_source_ref)`
 permet de rattacher un item existant si ce pointeur manque, sans créer de doublon. La synchronisation
 du dataset remplit les liens manquants et le worker les réconcilie au démarrage. Les contacts n'ajoutent pas de
 colonne source : leur identité source déterministe les rattache directement, et le journal
@@ -655,8 +647,8 @@ make rebuild-memory-links                           # liens déterministes depui
 `rebuild-memory-links` refuse de créer une arête tant qu'un travail ou session Voice portant déjà une
 provenance mémoire n'a pas de dossier thématique. Il remet en attente les classifications épuisées,
 puis doit être relancé lorsque Dream a terminé cette phase. Après cette barrière globale, il
-reconstruit les arêtes `cycle_of`, `result_of`, `topic_contains`, `contact_contains` et
-`topic_involves_contact` depuis les Goals, Process, travaux, sessions Voice, Topics et scopes
+reconstruit les arêtes `result_of`, `topic_contains`, `contact_contains` et
+`topic_involves_contact` depuis les Process, travaux, sessions Voice, Topics et scopes
 Topic/contact canoniques. Les liens saisis manuellement et les relations issues d'une décision de
 consolidation ne sont pas déductibles de ces sources et ne peuvent pas être recréés après une
 suppression SQL intégrale.
@@ -731,7 +723,7 @@ par type et date la plus ancienne. Cette prévisualisation n'active aucune suppr
 modifie jamais `activity_at`; la valeur livrée de la politique reste donc `0` tant qu'un opérateur
 n'a pas choisi une durée à partir des données observées.
 
-Une mémoire issue d'une source ne suit pas ces commandes publiques. Pour Agent, Goal et GoalCycle,
+Une mémoire issue d'une source ne suit pas ces commandes publiques. Pour Agent et Goal,
 sa suppression est déclenchée exclusivement par la suppression de la donnée canonique. Une fiche
 de contact persiste même si sa connexion est supprimée, puisque cette route ne participe pas à
 l'identité humaine. Lors d'un changement de fournisseur, la procédure `--recreate` oublie les

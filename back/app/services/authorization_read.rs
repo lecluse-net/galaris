@@ -426,14 +426,14 @@ impl StoredApproval {
             return Ok(None);
         };
         let parked =
-            crate::app::orchestration::work::execution::parked_tool(db, encryption, work_id, self.id, for_update)
+            crate::app::services::execution_port::work::execution::parked_tool(db, encryption, work_id, self.id, for_update)
                 .await;
         let (claim, requester, binding, call) = match parked {
             Ok(Some(held)) => held,
             Ok(None) | Err(InferenceError::Forbidden) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let proposal = crate::app::mcp::native::work_proposal(&claim, requester, &binding, &call)?;
+        let proposal = crate::app::services::providers::mcp::native::work_proposal(&claim, requester, &binding, &call)?;
         if proposal.scope != self.scope()
             || proposal.agent_id != self.agent_id
             || proposal.read() != self.read()?

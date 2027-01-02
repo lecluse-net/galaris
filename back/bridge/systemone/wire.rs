@@ -4,11 +4,11 @@ use std::{collections::BTreeMap, error::Error, fmt, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
-pub(crate) type DecisionQuestions = BTreeMap<String, ChoiceQuestion>;
+pub type DecisionQuestions = BTreeMap<String, ChoiceQuestion>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ChoiceQuestion {
+pub struct ChoiceQuestion {
     #[serde(rename = "type", default)]
     kind: ChoiceKind,
     pub instructions: String,
@@ -23,7 +23,7 @@ enum ChoiceKind {
 }
 
 impl ChoiceQuestion {
-    pub(crate) fn new(instructions: String, criteria: BTreeMap<String, String>) -> Self {
+    pub fn new(instructions: String, criteria: BTreeMap<String, String>) -> Self {
         Self { kind: ChoiceKind::Choice, instructions, criteria }
     }
 
@@ -39,7 +39,7 @@ impl ChoiceQuestion {
     }
 }
 
-pub(crate) struct DecisionRequest<'a> {
+pub struct DecisionRequest<'a> {
     pub model: &'a str,
     pub system_prompt: &'a str,
     pub prompt: &'a str,
@@ -57,7 +57,7 @@ impl DecisionRequest<'_> {
     }
 }
 
-pub(crate) fn validate_questions(
+pub fn validate_questions(
     questions: &DecisionQuestions,
 ) -> Result<(), DecisionValidationError> {
     if questions.is_empty() {
@@ -67,7 +67,7 @@ pub(crate) fn validate_questions(
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-pub(crate) struct ChoiceAnswer {
+pub struct ChoiceAnswer {
     #[serde(rename = "type", default)]
     kind: ChoiceKind,
     pub choice: String,
@@ -78,7 +78,7 @@ pub(crate) struct ChoiceAnswer {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
-pub(crate) struct DecisionUsage {
+pub struct DecisionUsage {
     #[serde(default)]
     pub input_tokens: u64,
     #[serde(default)]
@@ -87,7 +87,7 @@ pub(crate) struct DecisionUsage {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-pub(crate) struct ProviderDecisionResponse {
+pub struct ProviderDecisionResponse {
     pub model: String,
     pub answers: BTreeMap<String, ChoiceAnswer>,
     #[serde(default)]
@@ -125,7 +125,7 @@ impl ProviderDecisionResponse {
     }
 }
 
-pub(crate) fn validate_answers(
+pub fn validate_answers(
     answers: &BTreeMap<String, ChoiceAnswer>,
     questions: &DecisionQuestions,
 ) -> Result<(), DecisionValidationError> {
@@ -168,7 +168,7 @@ fn probabilities<'de, D: serde::Deserializer<'de>>(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DecisionValidationError {
+pub enum DecisionValidationError {
     MissingQuestions,
     InvalidQuestion,
     InvalidTimeout,
@@ -197,7 +197,7 @@ impl fmt::Display for DecisionValidationError {
 impl Error for DecisionValidationError {}
 
 impl ChoiceAnswer {
-    pub(crate) fn unscored(choice: String) -> Self {
+    pub fn unscored(choice: String) -> Self {
         Self { kind: ChoiceKind::Choice, choice, probabilities: None, confidence: None }
     }
 }

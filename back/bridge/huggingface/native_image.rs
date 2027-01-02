@@ -1,12 +1,12 @@
 use serde_json::json;
 use url::Url;
 
-use crate::app::image::{
-    dimensions::Selection,
-    native::{Body, Error, Input, path},
+use galaris_app_image::{
+    geometry::Selection,
+    request::{Body, Error, Input, path},
 };
 
-pub(crate) fn prepare(input: Input) -> Result<(Body, Option<Selection>), Error> {
+pub fn prepare(input: Input) -> Result<(Body, Option<Selection>), Error> {
     if !input.sources.is_empty() {
         return Err(Error::Unsupported);
     }

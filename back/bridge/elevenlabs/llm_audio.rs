@@ -1,12 +1,12 @@
-use crate::app::inference::contracts::InferenceError;
-use crate::app::inference::speech_transport::{SpeechWire, Synthesis, failed};
+use galaris_app_inference::error::WireError;
+use galaris_app_inference::synthesis::{SpeechWire, Synthesis, failed};
 pub(crate) struct Playback;
 #[async_trait::async_trait]
 impl SpeechWire for Playback {
     async fn encode(
         &self,
         request: Synthesis<'_>,
-    ) -> Result<(reqwest::RequestBuilder, String), InferenceError> {
+    ) -> Result<(reqwest::RequestBuilder, String), WireError> {
         let Synthesis {
             client,
             credential,
@@ -39,7 +39,7 @@ impl SpeechWire for Playback {
         Ok((request.header("Accept", "audio/mpeg"), model))
     }
 }
-use crate::app::inference::audio_transport::{Dictation, TranscriptionWire, extend, multipart};
+use galaris_app_inference::transcription::{Dictation, TranscriptionWire, extend, multipart};
 pub(crate) struct Transcribe;
 #[async_trait::async_trait]
 impl TranscriptionWire for Transcribe {
@@ -53,7 +53,7 @@ impl TranscriptionWire for Transcribe {
         credential: &str,
         model: String,
         input: Dictation,
-    ) -> Result<(reqwest::RequestBuilder, String), InferenceError> {
+    ) -> Result<(reqwest::RequestBuilder, String), WireError> {
         extend(&mut endpoint, &["speech-to-text"])?;
         let model = model.strip_suffix("_realtime").unwrap_or(&model).to_owned();
         let mut input = input;

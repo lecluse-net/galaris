@@ -353,6 +353,19 @@ pub(crate) enum InferenceError {
     Storage,
 }
 
+impl From<galaris_app_inference::error::WireError> for InferenceError {
+    fn from(error: galaris_app_inference::error::WireError) -> Self {
+        use galaris_app_inference::error::WireError;
+        match error {
+            WireError::InvalidRequest(detail) => Self::InvalidRequest(detail),
+            WireError::Unavailable(detail) => Self::Unavailable(detail),
+            WireError::Provider(detail) => Self::Provider(detail),
+            WireError::Protocol(detail) => Self::Protocol(detail),
+            WireError::Forbidden => Self::Forbidden,
+        }
+    }
+}
+
 impl From<crate::app::agent::directory::DirectoryError> for InferenceError {
     fn from(error: crate::app::agent::directory::DirectoryError) -> Self {
         use crate::app::agent::directory::DirectoryError;

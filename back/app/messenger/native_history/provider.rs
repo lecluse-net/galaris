@@ -153,7 +153,7 @@ async fn persist(
     }
     let files: Vec<_> = ids.iter().zip(rows)
         .filter(|(_, row)| !row.files.is_empty())
-        .map(|(&id, row)| (id, row.files.iter().map(Into::into).collect::<Vec<_>>()))
+        .map(|(&id, row)| (id, row.files.iter().map(received_file).collect::<Vec<_>>()))
         .collect();
     let pages: Vec<_> = files.iter().map(|(id, files)| (*id, files.as_slice())).collect();
     attachments(tx, scope.connection_id, token, &pages).await?;
@@ -165,11 +165,13 @@ async fn persist(
 pub(in crate::app::messenger) mod tests;
 
 #[cfg(room_polling)]
-impl From<&history::File> for crate::app::messenger::external_ingress::push::ReceivedFile {
-    fn from(file: &history::File) -> Self {
-        Self {
-            id: file.id.clone(), name: file.name.clone(), mime: file.mime.clone(),
-            url: file.url.clone(), size: file.size, kind: file.kind,
-        }
+pub(crate) fn received_file(file: &history::File) -> galaris_app_messenger::attachment::ReceivedFile {
+    galaris_app_messenger::attachment::ReceivedFile {
+        id: file.id.clone(),
+        name: file.name.clone(),
+        mime: file.mime.clone(),
+        url: file.url.clone(),
+        size: file.size,
+        kind: file.kind,
     }
 }

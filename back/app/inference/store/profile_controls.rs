@@ -7,8 +7,6 @@ use uuid::Uuid;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
-#[cfg(test)]
-include!("../tests/support/profile_controls.rs");
 
 /// Mirror a change made through the existing owner API before it releases
 /// the source lock. The worker may still be draining a provider response.
@@ -48,7 +46,7 @@ pub(crate) async fn round_changed(db: &mut PgConnection, run: Uuid) -> Result<()
 /// Otherwise only append a state revision to the already parked execution.
 pub(crate) async fn deep_approval_failed(
     db: &mut PgConnection,
-    claim: &crate::app::conversation::inference::DeepClaim,
+    claim: &crate::app::inference::round_requests::DeepClaim,
     requester: i32,
 ) -> Result<(), InferenceError> {
     let settled = sqlx::query_scalar::<_, bool>(

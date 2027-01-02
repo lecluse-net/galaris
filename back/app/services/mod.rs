@@ -29,7 +29,7 @@ mod calendar {
     }
 }
 mod catalog_validation;
-mod configuration_fields;
+use galaris_app_services::configuration_fields;
 mod context_revocation;
 pub(crate) mod runtime_authorizations;
 mod runtime_permissions;
@@ -68,7 +68,7 @@ mod parameter_schema;
 pub(crate) use parameter_schema::file_indexing_modes;
 pub(crate) mod persisted_tool_call;
 mod privileges;
-mod protocol_catalogue;
+use galaris_app_services::protocol_catalogue;
 pub(crate) mod rest_access;
 pub(crate) mod discovery;
 pub(crate) mod service_catalogue;
@@ -77,7 +77,8 @@ pub(crate) mod service_reads;
 pub(crate) mod service_change;
 mod global_policy;
 mod delegated_definition;
-pub(crate) mod setup_status;
+#[cfg(any(test, galaris_coverage))]
+pub(crate) use galaris_app_services::setup_status;
 pub(crate) mod team_directory;
 
 pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
@@ -170,3 +171,6 @@ pub(crate) fn subscribe_to_agents() {
         });
     });
 }
+
+pub(crate) mod execution_port;
+pub(crate) mod providers;

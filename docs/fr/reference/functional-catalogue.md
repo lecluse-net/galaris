@@ -2065,7 +2065,7 @@ Un document n’est pas simplement un autre nom pour une connaissance extraite a
 
 Les connaissances sont reliées à leurs **sources**, à leurs révisions et à des relations avec
 d’autres nœuds. Les projections métier permettent aussi de retrouver agents, contacts, sujets,
-objectifs, cycles et processus depuis la mémoire, tout en conservant leur source d’autorité.
+objectifs et processus depuis la mémoire, tout en conservant leur source d’autorité.
 
 - Créer explicitement une mémoire avec `memory_remember` ou les surfaces d’édition autorisées.
 - Produire une synthèse attribuée de conversation avec `memory_summarize` lorsque cet échange
@@ -4452,7 +4452,7 @@ et droits Memory. Elle ne programme aucune Work ni réservation. Les couches **O
 et **Mémoire** conservent leurs ressources d'origine. Les événements peuvent référencer un
 contact privé de l'agent ; ce lien local n'envoie aucune invitation au fournisseur.
 
-`app.calendar` possède le stockage, les événements, les reçus et le suivi. `bridge.calendar`
+`app.calendar` possède le stockage, les événements, les reçus et le suivi. Il
 fournit le transport HTTPS borné et protégé contre les réseaux privés. Le contenu natif est
 chiffré et édité sous verrou ; les anciens identifiants et historiques iCal restent conservés.
 Les lectures et modifications utilisent la copie locale ; un outbox synchronise les écritures
@@ -6056,8 +6056,7 @@ d’activation et de configuration restent celles du runtime.
 | `bridge.n8n` | [Workflows externes](#processus) |
 | `bridge.vscode` | [Protocole, exécution, profils et déploiement de VS Code OSS](#console) |
 | `bridge.mail` | [IMAP, SMTP, validation humaine et historique](#mail) |
-| `app.calendar` | [Agendas personnels, sources et suivi des rappels](#calendrier) |
-| `bridge.calendar` | [CalDAV, Google Agenda, Microsoft 365, Apple iCloud et abonnements iCalendar HTTPS](#calendrier) |
+| `app.calendar` | [Agendas personnels, sources et suivi des rappels, CalDAV, Google Agenda, Microsoft 365, Apple iCloud et abonnements iCalendar HTTPS](#calendrier) |
 | `bridge.one_bot` | [Adaptateur OneBot v11](#messageries) |
 | `bridge.matrix` | [Messages Matrix](#messageries), [appels](#voix) |
 | `bridge.nextcloud` | [Talk](#messageries), [fichiers](#fichiers), [appels](#voix) |

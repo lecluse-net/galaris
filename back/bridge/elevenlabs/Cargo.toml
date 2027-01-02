@@ -1,0 +1,25 @@
+[package]
+name = "galaris-bridge-elevenlabs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+chrono.workspace = true
+reqwest.workspace = true
+axum.workspace = true
+async-trait.workspace = true
+galaris-core-http = { path = "../../core/http" }
+galaris-app-llm = { path = "../../app/llm" }
+galaris-app-inference = { path = "../../app/inference" }
+serde_json.workspace = true
+url.workspace = true
+galaris-app-multimedia = { path = "../../app/multimedia" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(galaris_server)'] }

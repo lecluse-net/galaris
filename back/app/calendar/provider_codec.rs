@@ -10,20 +10,11 @@ use serde_json::{Value, json};
 
 use super::ical::{self, Component, Property, Temporal};
 
-use crate::bridge::calendar::Codec;
-
-pub(crate) static CODEC: Codec = Codec {
-    graph_property: GRAPH_PROPERTY,
-    decode,
-    encode,
-    projection,
-};
-
-pub(crate) const GRAPH_PROPERTY: &str =
+pub const GRAPH_PROPERTY: &str =
     "String {9b889a18-a508-4b2c-983a-0fe0de5a6f45} Name GalarisCalendar";
 type Result<T> = std::result::Result<T, &'static str>;
 
-pub(super) fn zone(value: &str) -> Result<Tz> {
+pub fn zone(value: &str) -> Result<Tz> {
     // This finite CLDR catalogue is compiled into the binary. Its entries
     // borrow static strings, and no provider-supplied key is ever retained.
     static WINDOWS: LazyLock<BTreeMap<&str, &str>> = LazyLock::new(|| {
@@ -178,7 +169,7 @@ fn graph_rule(data: &Value, start: Temporal, default_zone: Tz) -> Result<String>
     Ok(rule.join(";"))
 }
 
-pub(crate) fn projection(data: &Value, google: bool) -> Result<Value> {
+pub fn projection(data: &Value, google: bool) -> Result<Value> {
     let all_day = bool_field(data, "isAllDay");
     let (start, z) = temporal(&data["start"], all_day)?;
     let (end, _) = temporal(&data["end"], all_day)?;
@@ -445,7 +436,7 @@ fn google_extension(
     google_parts(&stream).ok_or(too_large)
 }
 
-pub(crate) fn decode(data: &Value, google: bool, exceptions: &[Value]) -> Result<Vec<u8>> {
+pub fn decode(data: &Value, google: bool, exceptions: &[Value]) -> Result<Vec<u8>> {
     let envelope = envelope(data, google);
     let original = envelope.as_ref().and_then(|value| value["ics"].as_str());
     let uid = envelope
@@ -554,7 +545,7 @@ pub(crate) fn decode(data: &Value, google: bool, exceptions: &[Value]) -> Result
     Ok(calendar.encode().into_bytes())
 }
 
-pub(crate) fn encode(content: &[u8], google: bool) -> Result<Value> {
+pub fn encode(content: &[u8], google: bool) -> Result<Value> {
     let content = std::str::from_utf8(content).map_err(|_| "Invalid Calendar document")?;
     let root = ical::parse(content)?;
     let index = ical::master(&root)?;

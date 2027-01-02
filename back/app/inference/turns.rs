@@ -10,7 +10,7 @@ use crate::{
             store::{CallAccounting, Claim, InferenceAuthority, InferenceStore, StoreError},
             worker::CallScope,
         },
-        mcp::native::Context,
+        inference::tool_adapter::Context,
     },
     core::crypto::Encryption,
 };

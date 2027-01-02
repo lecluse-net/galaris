@@ -2,12 +2,12 @@ use reqwest::multipart::{Form, Part};
 use serde_json::json;
 use url::Url;
 
-use crate::app::image::{
-    dimensions::{Pixels, Selection, SizeResolver, nearest},
-    native::{Body, Error, Input, path},
+use galaris_app_image::{
+    geometry::{Pixels, Selection, SizeResolver, nearest},
+    request::{Body, Error, Input, path},
 };
 
-pub(crate) const SIZE_RESOLVER: SizeResolver = SizeResolver {
+pub const SIZE_RESOLVER: SizeResolver = SizeResolver {
     author: "openai",
     select: select_size,
 };
@@ -45,7 +45,7 @@ fn select_size(model: &str, requested: Pixels) -> Option<Selection> {
     })
 }
 
-pub(crate) fn prepare(base: Url, input: Input) -> Result<(Body, Option<Selection>), Error> {
+pub fn prepare(base: Url, input: Input) -> Result<(Body, Option<Selection>), Error> {
     if (input.model == "dall-e-2" && input.sources.len() > 1)
         || (input.model == "dall-e-3" && !input.sources.is_empty())
     {

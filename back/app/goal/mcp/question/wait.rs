@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     app::{
         messenger::native_input::Target,
-        orchestration::work::{LaunchError, native_text},
+        goal::execution_port::work::{LaunchError, native_text},
     },
     core::crypto::Encryption,
 };
@@ -128,7 +128,7 @@ async fn resume(
     if s.auto_paused {
         sqlx::query("UPDATE public.goals SET status='ACTIVE',pause_reason=NULL,updated_at=clock_timestamp(),revision=revision+1 WHERE id=$1").bind(s.goal).execute(&mut **tx).await?;
         super::super::super::calendar::sync_plan(tx, s.goal, true).await?;
-        crate::app::memory::stage_goal_projections(tx, &[s.goal]).await?;
+        crate::app::goal::changes::stage(tx, &[s.goal]).await?;
     }
     crate::core::websocket::notify(tx, "goal.update", None, json!({"id":s.goal})).await?;
     referrer::deliver(tx, w.work, id, w.child, &w.body, text).await?;
@@ -213,7 +213,7 @@ async fn advance_one(pool: &PgPool, id: Uuid) -> Result<(), InferenceError> {
             )
             .await
             .map_err(storage)?;
-            crate::app::memory::stage_goal_projections(&mut tx, &[q.scope.goal])
+            crate::app::goal::changes::stage(&mut tx, &[q.scope.goal])
                 .await
                 .map_err(storage)?;
         }

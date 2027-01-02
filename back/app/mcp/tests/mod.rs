@@ -289,7 +289,7 @@ async fn authorized_reads_journey() -> Result<(), Box<dyn std::error::Error>> {
     tx.commit().await?;
 
     let source_root =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("app/mcp/tests/fixtures/documentation");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/backend/fixtures/documentation");
     let (client, base, server) =
         listener(pool.clone(), Some(Sources::fixture(source_root.clone()))).await;
     let url = format!("{base}/{code}");
@@ -900,7 +900,7 @@ async fn authorized_reads_journey() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(second["start"], first["next_offset"]);
     assert_eq!(second["end"], first["total"]);
     assert!(second.get("next_offset").is_none());
-    let expected = include_str!("fixtures/documentation/docs/fr/README.md")
+    let expected = include_str!("../../../tests/backend/fixtures/documentation/docs/fr/README.md")
         .chars()
         .skip(first["start"].as_u64().unwrap() as usize)
         .collect::<String>();

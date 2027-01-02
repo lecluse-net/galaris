@@ -1,4 +1,21 @@
 use super::*;
+
+pub(crate) mod fixture {
+    crate::execution_ports::execution_port! {
+        types {}
+        constants {}
+        sync {}
+        async {
+            async fn create_receipt(
+                tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+                agent: i32,
+                work: uuid::Uuid,
+                operation: uuid::Uuid,
+                args: serde_json::Value,
+            ) -> serde_json::Value;
+        }
+    }
+}
 use crate::core::{database, settings::Settings};
 
 #[test]
@@ -89,15 +106,14 @@ async fn postgres_work_file_links_repairs_once_on_terminal_tree_and_honors_revoc
     let revoked = Uuid::new_v4();
     let mut receipts = Vec::new();
     for op in [operation, denied, revoked] {
-        let (receipt, _) = work_files::data::create(
+        let receipt = fixture::create_receipt(
             &mut tx,
             agent,
             child,
             op,
             json!({"path":"document://","name":"Earlier report","content":"<p>First</p>"}),
         )
-        .await
-        .unwrap();
+        .await;
         receipts.push(receipt["uri"].as_str().unwrap().to_owned());
     }
     tx.commit().await?;

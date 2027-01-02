@@ -181,7 +181,7 @@ async fn records(
     query: Option<&str>,
     projection: Projection,
 ) -> Result<Vec<Record>, ApiError> {
-    use crate::app::messenger;
+    use crate::app::file_share::providers::messenger;
     static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         include_str!("downloads/accessible.sql")
             .replace("/* chat account */", messenger::agent_chat_account_sql())
@@ -643,7 +643,7 @@ pub(super) async fn remove(
             .ok_or_else(|| unavailable(headers))?;
         let id = Uuid::parse_str(document).map_err(|_| invalid())?;
         let file = Uuid::parse_str(file).map_err(|_| invalid())?;
-        crate::app::document::detach_for_agent(state, actor, db, agent, id, file).await?;
+        crate::app::file_share::providers::document::detach_for_agent(state, actor, db, agent, id, file).await?;
     } else {
         let id = managed::file_id(uri).ok_or_else(invalid)?;
         let root = configured_file_root().ok_or_else(|| unavailable(headers))?;
@@ -684,10 +684,10 @@ async fn retire(
     if retired != [id] {
         return Err(unavailable(headers));
     }
-    crate::app::memory::retire_managed_file(&mut db, id, user)
+    crate::app::file_share::providers::memory::retire_managed_file(&mut db, id, user)
         .await
         .map_err(|e| match e {
-            crate::app::memory::ContactForgetError::Database(cause) => ApiError::from(cause),
+            crate::app::file_share::providers::memory::ContactForgetError::Database(cause) => ApiError::from(cause),
             _ => ApiError::new(StatusCode::CONFLICT, "Linked memory could not be retired"),
         })?;
     db.commit().await?;

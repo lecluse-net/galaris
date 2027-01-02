@@ -1,0 +1,16 @@
+[package]
+name = "galaris-bridge-cerebras"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+rig-core.workspace = true
+serde_json.workspace = true
+galaris-app-inference = { path = "../../app/inference" }
+galaris-app-llm = { path = "../../app/llm" }

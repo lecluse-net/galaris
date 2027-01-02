@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::orchestration::work::execution::checkpoint::{self, Kind};
 use crate::app::{
-    inference::worker::{self, tests::recall},
+    inference::worker, memory::recall_fixture as recall,
     mcp::native::ToolReceipt,
 };
 use std::sync::atomic::Ordering;

@@ -2,11 +2,12 @@
 //! Run feeds, broadcasts and agent exports retain their compact fingerprints.
 use crate::app::inference::work_calls::WorkCalls;
 use crate::modules::Turns;
+use crate::inference_bindings::Bindings;
 use std::collections::BTreeMap;
 
 use super::{CallRead, Uuid, Value};
 use crate::{
-    app::{inference::round_requests, mcp::native::trace},
+    app::inference::{round_requests, tool_adapter::ToolAdapter},
     core::crypto::Encryption,
 };
 
@@ -73,15 +74,15 @@ pub(in crate::app::inference) async fn attach(
             tracing::warn!(%run, "Native tool details unavailable for supervision");
             continue;
         };
-        for receipt in trace::visible(db, agent, run, reads).await? {
-            let Some(&index) = selected.get(&receipt.call.turn_id) else {
+        for receipt in Bindings::visible(db, agent, run, reads).await? {
+            let Some(&index) = selected.get(&receipt.turn) else {
                 continue;
             };
             attach_visible(
                 &mut calls[index].tool_calls,
-                receipt.call.operation_id,
-                &receipt.call.tool_name,
-                receipt.call.arguments,
+                receipt.operation,
+                &receipt.name,
+                receipt.arguments,
                 receipt.rejected,
                 receipt.content,
             );
@@ -116,8 +117,8 @@ fn attach_visible(
         tool["arguments"] = serde_json::json!({});
         tool["result"] = serde_json::json!({"error":"Tool call rejected."});
     } else {
-        tool["arguments"] = trace::projected(&Value::Object(arguments));
-        tool["result"] = trace::output(content);
+        tool["arguments"] = Bindings::projected(&Value::Object(arguments));
+        tool["result"] = Bindings::output(content);
     }
 }
 

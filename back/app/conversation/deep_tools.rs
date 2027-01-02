@@ -14,7 +14,7 @@ use crate::{
     app::{
         services::team_directory::receipts::{current_list_visible, directory_receipt_visible},
         inference::contracts::{AIResult, InferenceError, MessageType},
-        orchestration::{
+        conversation::execution_port::{
             checkpoint::{
                 Checkpoint,
                 effects::{EffectCall, EffectJournal, EffectPolicy, Receipt, Recovery},
@@ -143,6 +143,7 @@ impl DeepTeamDirectory {
 
     /// Discover only an enabled function on a still-admitted Deep run. The same
     /// checks run again before the tool executes or a receipt is disclosed.
+    #[cfg(test)]
     pub(crate) async fn initial_binding(
         db: &mut Tx<'_>,
         encryption: &Encryption,
@@ -329,7 +330,7 @@ pub(super) async fn validate_terminal_checkpoint(
             .await?
             .requester_user_id
             .ok_or(InferenceError::Forbidden)?;
-        let context = crate::app::mcp::native::Context::Deep {
+        let context = crate::app::conversation::mcp_port::native::Context::Deep {
             terminal_at: None,
             claim: claim.clone(),
             requester,
@@ -644,7 +645,7 @@ pub(super) async fn validate_history_pair(
     agent_id: i32,
     submission_id: Uuid,
     pending_lease: Option<Uuid>,
-    pair: &crate::app::orchestration::claude::ToolExchange,
+    pair: &crate::app::conversation::execution_port::claude::ToolExchange,
 ) -> Result<bool, InferenceError> {
     let checkpoint: Option<String> = sqlx::query_scalar(
         "SELECT d.encrypted_checkpoint FROM public.deep_submissions d

@@ -6,7 +6,7 @@ pub(crate) mod dispatch_output;
 pub(crate) mod claude {
     pub(crate) use crate::bridge::claude_agent::{
         ApprovalReceipt, PendingToolSession, SessionReceipt, SteeringSignal, TextSession,
-        ToolContinuation, ToolDecision, ToolExchange,
+        ToolContinuation, ToolDecision,
     };
     #[cfg(test)]
     pub(crate) use crate::bridge::claude_agent::{
@@ -44,3 +44,10 @@ pub(crate) const MODULE: Module = Module {
 pub(crate) mod turn_prompt;
 pub(crate) use tools::embedded::{complete as complete_work_tool, execute as execute_work_tool};
 pub(crate) use tools::summary::{matches_memory_summary_input, memory_summary_request};
+
+#[cfg(test)]
+#[path = "tests/embedded_calls.rs"]
+mod embedded_calls;
+#[cfg(test)]
+#[path = "tests/approval_checks.rs"]
+pub(crate) mod approval_checks;

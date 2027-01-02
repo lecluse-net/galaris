@@ -17,7 +17,7 @@ use crate::{
             facade::InferenceFacade,
         },
         inference::{model_admission::{AdmissionError, decision::resolve_goal_tracking_decision_in},store::{InferenceAuthority, InferenceState, InferenceStore, StoreError}}, llm::profile_selection::goal_decision_model_id,
-        orchestration::work::{
+        goal::execution_port::work::{
             goal_outcome::{TerminalOutcome, load_terminal},
             release_goal_judgement_for_terminal_work,
         },
@@ -128,12 +128,7 @@ impl Proof {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct TrackingScope {
-    pub(crate) work_id: Uuid,
-    pub(crate) attempt_id: Uuid,
-    pub(crate) agent_id: i32,
-}
+use crate::app::inference::source_requests::TrackingScope;
 
 /// Parse server-owned lineage. This does not authorize an external request.
 pub(crate) fn tracking_scope(
@@ -381,7 +376,7 @@ async fn response_request(
     tracking: &GoalTrackingSnapshot,
     work: &TerminalOutcome,
 ) -> Result<InferenceRequest, sqlx::Error> {
-    let system = crate::app::orchestration::prompts::render(tx, goal.agent_id, "goal-tracking", &["ai.goal-tracking-system-prompt"]).await?;
+    let system = crate::app::inference::preparation::render(tx, goal.agent_id, "goal-tracking", &["ai.goal-tracking-system-prompt"]).await?;
     let prompt = format!(
         "Original Goal title:\n{}\n\nOriginal criteria (HTML):\n{}\n\nCurrent tracking Document (HTML):\n{}\n\nRecorded terminal Work ({:?}):\n{}",
         goal.title,
@@ -600,7 +595,7 @@ pub(super) async fn poll(
         .execute(&mut **tx).await?;
     calendar::sync_plan(tx, source.goal, !stop).await?;
     cycles::enqueue_children(tx, source.goal, source.cycle).await?;
-    crate::app::memory::stage_goal_projections(tx, &[source.goal]).await?;
+    crate::app::goal::changes::stage(tx, &[source.goal]).await?;
     Ok(Poll::Decided)
 }
 

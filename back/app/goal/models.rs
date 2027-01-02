@@ -120,7 +120,6 @@ const GOAL_CYCLES: Model = Model {
     table: "goal_cycles",
     columns: &[
         C::required("id", "uuid"),
-        C::optional("memory_item_id", "uuid"),
         C::required("goal_id", "uuid"),
         C::required("sequence", "integer"),
         C::required("trigger_kind", "goalcycletriggerkind").default("'TEMPORAL'"),
@@ -158,7 +157,6 @@ const GOAL_CYCLES: Model = Model {
         "UNIQUE (process_run_reference)",
     ],
     foreign_keys: &[
-        "CONSTRAINT fk_goal_cycles_memory_item_id FOREIGN KEY (memory_item_id) REFERENCES memory_items (id) ON DELETE SET NULL",
         "FOREIGN KEY (goal_id) REFERENCES goals (id) ON DELETE CASCADE",
         "FOREIGN KEY (judge_llm_id) REFERENCES llms (id) ON DELETE SET NULL",
         "FOREIGN KEY (source_cycle_id) REFERENCES goal_cycles (id) ON DELETE SET NULL",
@@ -169,7 +167,6 @@ const GOAL_CYCLES: Model = Model {
         I::new("ix_goal_cycles_judge_llm_id", &["judge_llm_id"]),
         I::new("ix_goal_cycles_lease_expires_at", &["lease_expires_at"]),
         I::new("ix_goal_cycles_lease_token", &["lease_token"]),
-        I::unique("ix_goal_cycles_memory_item_id", &["memory_item_id"]),
         I::new("ix_goal_cycles_source_cycle_id", &["source_cycle_id"]),
         I::new("ix_goal_cycles_status", &["status"]),
         I::new("ix_goal_cycles_work_finished_at", &["work_finished_at"]),

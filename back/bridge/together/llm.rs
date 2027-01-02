@@ -1,8 +1,8 @@
-use crate::app::inference::adapters::{Adapter, TextOptions};
-use crate::app::inference::rig::RigProtocol;
+use galaris_app_inference::adapters::{Adapter, TextOptions};
+use galaris_app_inference::text::RigProtocol;
 use rig_core::providers::openai::wire;
 
-pub(crate) static PROVIDER: Adapter = Adapter {
+pub static PROVIDER: Adapter = Adapter {
     protocol: Some(RigProtocol::Compatible {
         dialect: &wire::TOGETHER,
         responses: false,

@@ -34,6 +34,7 @@ pub(crate) fn subscribe() -> crate::core::events::Subscription<()> {
     })
 }
 mod source_admission;
+use galaris_app_dream::classification;
 mod topic;
 
 pub(crate) use receipts::routes;

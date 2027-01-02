@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::conversation::deep_text_admission as deep;
+use crate::chat_fixture as deep;
 use crate::core::settings::Settings;
 
 #[tokio::test]

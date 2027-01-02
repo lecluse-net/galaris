@@ -97,7 +97,7 @@ async fn postgres_process_lab_replay_and_visibility_follow_live_grants() {
     );
     tx.rollback().await.unwrap();
 
-    use crate::{app::file_share::managed, core::storage};
+    use crate::{app::process::journey_ports::managed, core::storage};
     let root = storage::configured_file_root().unwrap();
     sqlx::query(
         "INSERT INTO public.file_stores(id,code) VALUES(gen_random_uuid(),'disk')

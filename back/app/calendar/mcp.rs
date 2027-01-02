@@ -316,7 +316,7 @@ impl Permit {
             }
         }
         if !calendars.is_empty()
-            || !crate::app::memory::agenda_sources_visible(tx, key, self.agent, &memories)
+            || !crate::app::calendar::agenda_source::agenda_sources_visible(tx, key, self.agent, &memories)
                 .await.map_err(storage)?
         {
             return Err(denied);
@@ -536,7 +536,7 @@ impl Permit {
         if self.op == Operation::Events {
             if query.include_memory.unwrap_or(true) && self.memory.is_some() {
                 let (memories, complete) =
-                    crate::app::memory::agenda(tx, key, self.agent, start, end)
+                    crate::app::calendar::agenda_source::agenda(tx, key, self.agent, start, end)
                         .await
                         .map_err(storage)?;
                 window.complete &= complete;

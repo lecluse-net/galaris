@@ -1,7 +1,7 @@
 //! An agent opens a Goal folder to discover the current revision and its cycles.
 //! The first page includes the Goal itself, so cycle offsets start one row later.
 use super::{documentation_navigation as nav, documentation_read};
-use crate::app::{goal::resources, inference::contracts::InferenceError};
+use crate::app::{file_share::providers::goal::resources, inference::contracts::InferenceError};
 use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;

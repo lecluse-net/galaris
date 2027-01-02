@@ -463,5 +463,5 @@ pub(crate) async fn read_with_references(
 
 pub(crate) fn agent_attachment_sql() -> String {
     include_str!("process_attachment.sql")
-        .replace("/* local delegation */", crate::app::services::process_administration_sql())
+        .replace("/* local delegation */", crate::app::file_share::providers::services::process_administration_sql())
 }

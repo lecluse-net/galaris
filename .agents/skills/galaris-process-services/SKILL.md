@@ -106,7 +106,7 @@ du serveur sur le même appel.
 ### Agendas et objectifs
 
 `app.calendar` possède les agendas, événements iCalendar historisés, projections locales,
-actions et références aux exécutions de travaux ou de processus. `bridge.calendar` traduit CalDAV (protocole de référence)
+actions et références aux exécutions de travaux ou de processus. Son sous-module `provider` gère CalDAV, Google Agenda, Microsoft Graph, iCloud
 et les abonnements iCalendar HTTPS en lecture seule. Les consultations et commandes restent
 locales ; la synchronisation bidirectionnelle utilise un outbox transactionnel, les jetons
 CalDAV, les ETag et des écritures conditionnelles, sans écrasement des conflits.
@@ -119,6 +119,7 @@ Publier le code natif exact dans le catalogue assigné et utiliser `metadata.nat
 Refuser les paramètres d’identifiant de processus avant toute mutation de l’événement, car les
 ignorer reviendrait à programmer un travail par défaut. Les processus externes sans code métier
 restent sélectionnables dans l’IHM par les utilisateurs habilités.
+Goal signale les changements dans la transaction appelante. Le serveur raccorde Memory aux opérations de projection sans dépendance directe entre ces modules.
 Calendar signale chaque échéance et Goal chaque cycle. Les abonnés lancent le processus
 ou le Work configuré de manière idempotente, indépendamment des périodes consultées.
 Les modifications contrôlent les révisions et l'identité d'origine des occurrences. Une admission

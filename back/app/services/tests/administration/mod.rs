@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::{
-    app::{calendar, connection, services},
+    app::{services::providers::calendar, connection, services},
     core::{
         http::AppState,
         crypto::Encryption, params,

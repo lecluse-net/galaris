@@ -83,7 +83,7 @@ async fn change_owners(
         websocket::notify(&mut tx, crate::app::document::events::INVALIDATED, None, json!({})).await?;
     }
     if !keywords.is_empty() {
-        crate::app::memory::stage_document_structure(&mut tx, &keywords, &[]).await?;
+        crate::app::document::memory_port::stage_document_structure(&mut tx, &keywords, &[]).await?;
     }
     tx.commit().await?;
     super::super::after_document_updates(&state.pool, &ids, actor.user.id).await;

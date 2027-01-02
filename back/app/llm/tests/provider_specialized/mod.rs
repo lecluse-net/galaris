@@ -5,7 +5,7 @@ use axum::{Json, Router, http::HeaderMap, routing::get};
 
 #[tokio::test]
 async fn sunoapi_separates_music_and_sounds_and_reads_remaining_credits() {
-    let mut provider = provider_admin::preview(&bridge::sunoapi::PROVIDER_PROFILE).unwrap();
+    let mut provider = provider_admin::preview(crate::app::llm::provider_catalog::by_code("sunoapi").unwrap()).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     provider.base_url = format!("http://{}/api/v1", listener.local_addr().unwrap());
     let router = Router::new().route(
@@ -53,7 +53,7 @@ async fn sunoapi_separates_music_and_sounds_and_reads_remaining_credits() {
 #[tokio::test]
 async fn elevenlabs_discovers_all_voices_models_and_signed_remaining_credit() {
     use axum::extract::Query;
-    let mut provider = provider_admin::preview(&bridge::elevenlabs::PROVIDER_PROFILE).unwrap();
+    let mut provider = provider_admin::preview(crate::app::llm::provider_catalog::by_code("elevenlabs").unwrap()).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     provider.base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
     provider.api_key = Some("synthetic-key".into());

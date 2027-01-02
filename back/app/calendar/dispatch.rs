@@ -22,7 +22,7 @@ use super::{
 use crate::{
     app::{
         process::scheduled_status as process,
-        orchestration::work::scheduled_admission::calendar_receipts,
+        calendar::execution_port::work::scheduled_admission::calendar_receipts,
         work::scheduled_status as work,
     },
     core::{

@@ -1,10 +1,11 @@
 //! An external action is admitted once, before committing the provider permit.
 //! The network request never holds the service, user or target locks.
+use crate::app::services::providers;
 use super::*;
 use crate::app::{
-    orchestration::checkpoint::effects::EffectCall,
-    mcp::native::Binding as ToolBinding,
-    orchestration::work::{
+    services::execution_port::checkpoint::effects::EffectCall,
+    services::providers::mcp::native::Binding as ToolBinding,
+    services::execution_port::work::{
         execution::waiting_tool,
         inference::{authorize_work, tool_effects},
     },
@@ -60,7 +61,7 @@ async fn live_tool(
 
 use crate::app::{
     agent::avatar::generation as avatars,
-    image::generation::{self, Dispatch, Prepared},
+    services::providers::image::generation::{self, Dispatch, Prepared},
     services::native_capabilities::Reference,
 };
 use sqlx::{Acquire, PgPool};
@@ -88,7 +89,7 @@ pub(crate) async fn check_available(
     )
     .await
     .map_err(|error| rejected(error.into()))?;
-    crate::app::image::native::Driver::for_provider(&code).ok_or(DENY)?;
+    providers::image::native::Driver::for_provider(&code).ok_or(DENY)?;
     Ok(())
 }
 
@@ -112,8 +113,8 @@ enum Probe {
     Refresh(Vec<i32>),
 }
 #[cfg(target_os="linux")]
-mod pdf;
-use crate::app::lab::mcp::change::generation as lab_generation;
+pub(crate) mod pdf;
+use providers::lab::mcp::change::generation as lab_generation;
 #[cfg(target_os = "linux")]
 mod audio_message;
 enum Preparation {
@@ -127,8 +128,8 @@ enum Preparation {
     Search(search::Plan),
     #[cfg(target_os="linux")]
     PdfPage,
-    Mail(Box<crate::app::messenger::mail::approval::Edit>),
-    File(Box<crate::app::file_share::tools::Change>),
+    Mail(Box<providers::messenger::mail::approval::Edit>),
+    File(Box<providers::file_share::tools::Change>),
     SkillFiles,
     Portrait(Prepared),
     Probe(Probe),
@@ -192,7 +193,7 @@ pub(crate) async fn start(
         _ if proposal.file_change().is_some() => {
             let (op, args) = proposal.file_change().ok_or(DENY)?;
             let (_, requester) = proposal.context.file_origin()?;
-            let mut plan = Box::pin(crate::app::file_share::tools::Change::prepare(
+            let mut plan = Box::pin(providers::file_share::tools::Change::prepare(
                 &mut tx,proposal.agent_id,requester,op,args,key,
             )).await?;
             if proposal.overwrite_copy() {
@@ -317,7 +318,7 @@ pub(crate) async fn start(
 impl Claim {
     async fn file(
         &self, pool: &PgPool, key: &Encryption, shutdown: CancellationToken,
-        plan: crate::app::file_share::tools::Change, started: &mut bool,
+        plan: providers::file_share::tools::Change, started: &mut bool,
     ) -> Result<Value, InferenceError> {
         let ready = tokio::select! {
             biased;
@@ -677,7 +678,7 @@ impl Claim {
         let before = change
             .snapshot(&mut tx, caller, self.proposal.scope, key)
             .await?;
-        let (value, pending) = crate::app::skill::change::files::stage(
+        let (value, pending) = providers::skill::change::files::stage(
             &mut tx,
             caller,
             op,
@@ -781,7 +782,7 @@ impl Claim {
         };
         #[cfg(target_os="linux")]
         if let DirectoryApprovalInput::Service(change)=&self.proposal.arguments && change.op==ServiceChange::GenerateImage{
-            let image=tokio::task::spawn_blocking(move||crate::app::image::native::Source::parse(bytes)).await.map_err(|_|DENY)?.map_err(|_|DENY)?;
+            let image=tokio::task::spawn_blocking(move||providers::image::native::Source::parse(bytes)).await.map_err(|_|DENY)?.map_err(|_|DENY)?;
             let mut tx=pool.begin().await.map_err(storage)?;
             Box::pin(self.recheck(&mut tx,key)).await?;
             let caller=self.proposal.agent_id;
@@ -837,7 +838,7 @@ impl Claim {
         pool: &PgPool,
         key: &Encryption,
         shutdown: CancellationToken,
-        plan: crate::app::messenger::mail::approval::Edit,
+        plan: providers::messenger::mail::approval::Edit,
         imap_started:&mut bool,
     ) -> Result<Value, InferenceError> {
         let mut tx = pool.begin().await.map_err(storage)?;

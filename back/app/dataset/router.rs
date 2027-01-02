@@ -10,7 +10,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::{get, post, put},
 };
-use serde::{Deserialize, Deserializer, de::DeserializeOwned};
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -64,84 +64,7 @@ async fn usages(
     data::usage::list(&state, &actor, &headers, id, filters).await.map(Json)
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Create {
-    title: String,
-    #[serde(default = "initial_source")]
-    content: String,
-    owner_agent_id: Option<i32>,
-}
-
-fn initial_source() -> String {
-    "[]".into()
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Save {
-    content: String,
-    expected_revision: i32,
-    expected_lock_version: Option<i32>,
-    title: Option<String>,
-    #[serde(default, deserialize_with = "present")]
-    keywords: Option<Vec<String>>,
-    #[serde(default, deserialize_with = "present")]
-    summary_content: Option<Option<String>>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Update {
-    expected_lock_version: i32,
-    #[serde(default, deserialize_with = "present")]
-    title: Option<Option<String>>,
-    #[serde(default, deserialize_with = "present")]
-    keywords: Option<Vec<String>>,
-    #[serde(default, deserialize_with = "present")]
-    summary_content: Option<Option<String>>,
-    #[serde(default, deserialize_with = "present")]
-    read_only: Option<bool>,
-    #[serde(default, deserialize_with = "present")]
-    global_access: Option<i32>,
-    #[serde(default, deserialize_with = "present")]
-    group_access: Option<i32>,
-}
-
-fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ExpectedRevision {
-    expected_revision: i32,
-}
-
-#[derive(Deserialize)]
-struct Deletion {
-    expected_lock_version: i32,
-}
-
-#[derive(Deserialize)]
-#[serde(default)]
-struct Page {
-    page: i64,
-    page_size: i64,
-}
-
-impl Default for Page {
-    fn default() -> Self {
-        Self {
-            page: 1,
-            page_size: 50,
-        }
-    }
-}
+use super::input::{Create, Save, Update, ExpectedRevision, Deletion, Page};
 
 async fn payload<T: DeserializeOwned>(
     state: &AppState,

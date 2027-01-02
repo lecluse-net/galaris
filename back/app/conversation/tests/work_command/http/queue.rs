@@ -1,6 +1,6 @@
 use futures_util::FutureExt;
 
-use crate::app::orchestration::work::native_router;
+use crate::app::conversation::execution_port::work::native_router;
 
 use super::*;
 
@@ -164,7 +164,7 @@ async fn qualify_queue(pool: sqlx::PgPool) {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let chat = format!("{base}/api/chat/rooms/{}/messages", source.room);
     let work_items_url = format!("{base}/api/work");
-    let app = message_router::routes()
+    let app = crate::chat_fixture::messages()
         .merge(native_router::routes())
         .merge(embedded_anthropic::routes())
         .with_state(state);

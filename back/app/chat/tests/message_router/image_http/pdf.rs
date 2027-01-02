@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::{
     file_share::managed,
-    orchestration::analysis_read::{self, analyze},
+    chat::execution_port::analysis_read::{self, analyze},
     inference::store::InferenceStore,
     messenger::native_resources::image_fixture::publish_attachment,
 };
@@ -399,7 +399,7 @@ async fn postgres_chat_published_pdf_reloads_authorized_physical_pages()
             .is_err()
     );
     tx.commit().await?;
-    crate::app::mcp::exercise_file_search(&pool, agent, role).await?;
+    crate::app::chat::mcp_port::exercise_file_search(&pool, agent, role).await?;
     shutdown.cancel();
     server.abort();
     Ok(())

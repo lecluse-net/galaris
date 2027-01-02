@@ -54,7 +54,7 @@ impl Permit {
         {
             return Err(INVALID);
         }
-        crate::app::memory::admit_file_search(tx, self.agent, self.user, self.memory_origin, input).await
+        crate::app::document::memory_port::admit_file_search(tx, self.agent, self.user, self.memory_origin, input).await
     }
 
     pub(crate) async fn finish_memory_search(
@@ -68,7 +68,7 @@ impl Permit {
             return Err(InferenceError::Forbidden);
         }
         let caps = capabilities(tx, self).await?;
-        Box::pin(crate::app::memory::ranked_files(
+        Box::pin(crate::app::document::memory_port::ranked_files(
             tx,
             self.agent,
             self.user,
@@ -101,7 +101,7 @@ impl Permit {
             if !self.private_memory || !grants.contains(&"read") || !grants.contains(&"search") {
                 return Err(denied);
             }
-            return crate::app::memory::authorize_files(
+            return crate::app::document::memory_port::authorize_files(
                 tx, self.agent, self.user, self.memory_origin, uri, page,
             ).await;
         }
@@ -215,7 +215,7 @@ pub(super) async fn authorize_schemes(
                 tx, permit.agent, permit.user, writable,
             ).await? => {}
             Some("memory") if permit.private_memory
-                && crate::app::memory::file_search_allowed(
+                && crate::app::document::memory_port::file_search_allowed(
                     tx, permit.agent, permit.user, permit.work,
                 ).await? => {}
             _ => return Err(denied),
@@ -294,7 +294,7 @@ pub(super) async fn schemes(tx: &mut Tx<'_>, permit: &Permit) -> Result<String, 
     if permit.private_memory
         && caps.contains(&"read")
         && caps.contains(&"search")
-        && crate::app::memory::file_search_allowed(tx, permit.agent, permit.user, permit.work)
+        && crate::app::document::memory_port::file_search_allowed(tx, permit.agent, permit.user, permit.work)
             .await?
     {
         let operations: Vec<_> = caps.iter().filter(|op| **op != "list").collect();
@@ -325,7 +325,7 @@ pub(super) async fn search(
     }
     if uri == "memory://" && permit.private_memory {
         let caps = capabilities(tx, permit).await?;
-        return Box::pin(crate::app::memory::file_search(
+        return Box::pin(crate::app::document::memory_port::file_search(
             tx,
             permit.agent,
             permit.user,

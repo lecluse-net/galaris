@@ -14,7 +14,7 @@ const FORMAT: &str = "galaris.rig-effects/v1";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum EffectPolicy {
+pub enum EffectPolicy {
     Read,
     Idempotent,
     #[default]
@@ -30,7 +30,7 @@ impl EffectPolicy {
 /// Provider call IDs can repeat after a new model response, so the turn
 /// identity and operation ID are part of the durable call identity.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct EffectCall {
+pub struct EffectCall {
     pub operation_id: Uuid,
     pub turn_id: Uuid,
     pub tool_call_id: String,
@@ -106,7 +106,7 @@ struct Record {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EffectError {
+pub enum EffectError {
     InvalidJournal,
     UnsupportedVersion,
     WrongRun,
@@ -135,7 +135,7 @@ impl fmt::Display for EffectError {
 impl Error for EffectError {}
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Recovery<'a> {
+pub enum Recovery<'a> {
     Prepare,
     Ready { approval_request_id: Option<Uuid> },
     WaitForAuthorization { request_id: Uuid },
@@ -144,22 +144,21 @@ pub(crate) enum Recovery<'a> {
     ReuseReceipt { receipt: &'a Value, success: bool },
 }
 
-pub(crate) enum Receipt {
+pub enum Receipt {
     Returned(Value),
-    #[cfg_attr(not(test), expect(dead_code, reason = "Reconciliation proofs are exercised only by recovery tests"))]
     Reconciled { operation_id: Uuid, value: Value },
 }
 
 /// Logical-run journal. Attempt replacement does not reset its operation IDs.
 #[derive(Clone, Serialize)]
-pub(crate) struct EffectJournal {
+pub struct EffectJournal {
     format: &'static str,
     run_id: Uuid,
     effects: Vec<Record>,
 }
 
 impl EffectJournal {
-    pub(crate) fn new(run_id: Uuid) -> Result<Self, EffectError> {
+    pub fn new(run_id: Uuid) -> Result<Self, EffectError> {
         if run_id.is_nil() {
             return Err(EffectError::InvalidIdentity);
         }
@@ -170,7 +169,7 @@ impl EffectJournal {
         })
     }
 
-    pub(crate) fn read(value: Value, expected_run: Uuid) -> Result<Self, EffectError> {
+    pub fn read(value: Value, expected_run: Uuid) -> Result<Self, EffectError> {
         if value["format"] != FORMAT {
             return Err(EffectError::UnsupportedVersion);
         }
@@ -206,34 +205,34 @@ impl EffectJournal {
         })
     }
 
-    pub(crate) fn operation_ids(&self) -> impl ExactSizeIterator<Item = Uuid> + '_ {
+    pub fn operation_ids(&self) -> impl ExactSizeIterator<Item = Uuid> + '_ {
         self.effects.iter().map(|record| record.call.operation_id)
     }
 
     /// Old v1 terminal records can lack this field. The owner must separately
     /// verify the domain receipt against the original request in that case.
-    pub(crate) fn authorization_request(
+    pub fn authorization_request(
         &self,
         call: &EffectCall,
     ) -> Result<Option<Uuid>, EffectError> {
         Ok(self.record(call)?.state.authorization())
     }
 
-    pub(crate) fn calls(&self) -> impl ExactSizeIterator<Item = &EffectCall> {
+    pub fn calls(&self) -> impl ExactSizeIterator<Item = &EffectCall> {
         self.effects.iter().map(|record| &record.call)
     }
 
-    pub(super) fn run_id(&self) -> Uuid {
+    pub fn run_id(&self) -> Uuid {
         self.run_id
     }
 
-    pub(super) fn awaiting_authorization(&self) -> bool {
+    pub fn awaiting_authorization(&self) -> bool {
         self.effects
             .iter()
             .any(|record| matches!(record.state, EffectStatus::WaitingForAuthorization { .. }))
     }
 
-    pub(super) fn settled(&self) -> bool {
+    pub fn settled(&self) -> bool {
         self.effects.iter().all(|record| {
             matches!(
                 record.state,
@@ -242,7 +241,7 @@ impl EffectJournal {
         })
     }
 
-    pub(crate) fn recovery(&self, call: &EffectCall) -> Result<Recovery<'_>, EffectError> {
+    pub fn recovery(&self, call: &EffectCall) -> Result<Recovery<'_>, EffectError> {
         let Some(index) = self.position(call)? else {
             return Ok(Recovery::Prepare);
         };
@@ -280,14 +279,14 @@ impl EffectJournal {
         })
     }
 
-    pub(crate) fn operation_id(&self, turn_id: Uuid, provider_call_id: &str) -> Option<Uuid> {
+    pub fn operation_id(&self, turn_id: Uuid, provider_call_id: &str) -> Option<Uuid> {
         self.effects
             .iter()
             .find(|record| record.call.provider_identity() == (turn_id, provider_call_id))
             .map(|record| record.call.operation_id)
     }
 
-    pub(crate) fn prepare(&mut self, call: EffectCall) -> Result<(), EffectError> {
+    pub fn prepare(&mut self, call: EffectCall) -> Result<(), EffectError> {
         match self.recovery(&call)? {
             Recovery::Prepare => self.effects.push(Record {
                 call,
@@ -302,7 +301,7 @@ impl EffectJournal {
     }
 
     /// Record a denial requiring external authorization before any dispatch.
-    pub(crate) fn defer_authorization(
+    pub fn defer_authorization(
         &mut self,
         call: &EffectCall,
         request_id: Uuid,
@@ -334,7 +333,7 @@ impl EffectJournal {
     }
 
     /// The caller resolves the external authorization before recording approval.
-    pub(crate) fn approve(
+    pub fn approve(
         &mut self,
         call: &EffectCall,
         request_id: Uuid,
@@ -356,7 +355,7 @@ impl EffectJournal {
     }
 
     /// Persist before dispatch. An uncertain call cannot pass this transition.
-    pub(crate) fn start(&mut self, call: &EffectCall) -> Result<(), EffectError> {
+    pub fn start(&mut self, call: &EffectCall) -> Result<(), EffectError> {
         let Recovery::Ready {
             approval_request_id,
         } = self.recovery(call)?
@@ -374,7 +373,7 @@ impl EffectJournal {
     /// Reopen only an explicitly replayable call. The caller must recheck the
     /// current tool policy and obtain a fresh lease before this transition.
     #[cfg(test)]
-    pub(crate) fn retry_replayable(
+    pub fn retry_replayable(
         &mut self,
         call: &EffectCall,
         current_policy: EffectPolicy,
@@ -391,7 +390,7 @@ impl EffectJournal {
     }
 
     #[cfg(test)]
-    pub(crate) fn record_uncertain(&mut self, call: &EffectCall) -> Result<(), EffectError> {
+    pub fn record_uncertain(&mut self, call: &EffectCall) -> Result<(), EffectError> {
         let approval_request_id = match self.record(call)?.state {
             EffectStatus::Started {
                 approval_request_id,
@@ -412,7 +411,7 @@ impl EffectJournal {
     /// A caller may reopen the original operation after obtaining the effect
     /// owner's durable proof that it was never dispatched.
     #[cfg(test)]
-    pub(crate) fn reopen_undispatched(
+    pub fn reopen_undispatched(
         &mut self,
         call: &EffectCall,
         confirmed_operation_id: Uuid,
@@ -439,7 +438,7 @@ impl EffectJournal {
 
     /// A returned result belongs to the active invocation. Recovery from an
     /// uncertain state requires verified evidence for the original operation.
-    pub(crate) fn complete(
+    pub fn complete(
         &mut self,
         call: &EffectCall,
         proof: Receipt,
@@ -474,7 +473,7 @@ impl EffectJournal {
 
     /// A rejection records proof that no invocation was accepted. An effect
     /// with an uncertain outcome requires a receipt and cannot be rejected here.
-    pub(crate) fn reject_before_dispatch(
+    pub fn reject_before_dispatch(
         &mut self,
         call: &EffectCall,
         authorization_request: Option<Uuid>,

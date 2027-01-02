@@ -19,7 +19,7 @@ use super::{
     router::{begin_edit, begin_execution, invalid, missing},
 };
 use crate::{
-    app::{contact::reference, process::scheduled_definition},
+    app::process::scheduled_definition,
     core::{
         http::{ApiError, AppState},
         crypto::Encryption,
@@ -79,7 +79,7 @@ async fn validate_contact(
     contact: Option<Uuid>,
 ) -> Result<(), ApiError> {
     if let Some(id) = contact
-        && !reference::validate(
+        && !super::contact_reference::validate(
             db,
             agent.ok_or_else(|| invalid("Agent contact unavailable"))?,
             id,

@@ -1,7 +1,7 @@
 //! Resolve opaque sandbox calls under the current execution authority.
-use crate::app::{orchestration::checkpoint::effects::EffectCall, inference::contracts::InferenceError};
+use crate::app::{mcp::execution_port::checkpoint::effects::EffectCall, inference::contracts::InferenceError};
 use crate::app::mcp::native;
-use crate::app::orchestration::work::inference::process_operation;
+use crate::app::mcp::execution_port::work::inference::process_operation;
 use sha2::{Digest, Sha256};
 
 use crate::{app::process::capabilities::tools, core::crypto::Encryption};

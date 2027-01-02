@@ -1,3 +1,4 @@
+use crate::app::inference::rig::ModelDriver;
 use super::*;
 
 const MODEL: &str = "openai/gpt-oss-120b";

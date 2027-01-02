@@ -49,7 +49,7 @@ async fn stage_placements(
     } else {
         Vec::new()
     };
-    crate::app::memory::stage_document_structure(db, documents, &folders).await
+    crate::app::document::memory_port::stage_document_structure(db, documents, &folders).await
 }
 
 #[derive(Serialize, sqlx::FromRow)]

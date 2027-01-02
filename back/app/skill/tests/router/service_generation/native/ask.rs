@@ -1,8 +1,8 @@
 use crate::{
     app::{
-        orchestration::checkpoint::effects::EffectCall,
-        mcp::native::{self, Context, Outcome},
-        orchestration::work::execution::WaitingTool,
+        skill::execution_port::checkpoint::effects::EffectCall,
+        skill::mcp_port::native::{self, Context, Outcome},
+        skill::execution_port::work::execution::WaitingTool,
     },
     core::{
         crypto::Encryption,

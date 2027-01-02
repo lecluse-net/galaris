@@ -406,7 +406,7 @@ pub(super) async fn publish_tool(
     )
     .await?
     {
-        crate::app::memory::stage_document_structure(db, &[document], &[]).await?;
+        crate::app::document::memory_port::stage_document_structure(db, &[document], &[]).await?;
     }
     Ok(())
 }

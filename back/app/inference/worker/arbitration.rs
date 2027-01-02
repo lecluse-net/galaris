@@ -5,8 +5,8 @@ use super::{Turns,TurnDriver,Claim, InferenceOrigin, InferenceRequest, WORKER_IN
 use crate::{
     app::{
         inference::store::{Changes, InferenceAuthority},
-        services::runtime_grants::GatewaySource,
-        signals, work,
+        inference::gateway::GatewaySource,
+        signals,
     },
     core::websocket::Wakeup,
 };
@@ -53,7 +53,7 @@ pub(crate) fn capacity_wakeup() -> Wakeup {
 /// Subscribe before checking the lease and the current source for the first time.
 pub(in crate::app::inference) struct Controls {
     changes: Changes,
-    work: Option<work::Control>,
+    work: Option<Box<dyn crate::app::inference::source_requests::WorkControl>>,
     deadline: Option<DateTime<Utc>>,
 }
 
@@ -65,7 +65,7 @@ impl Controls {
         });
         Self {
             changes: Changes::new(claim.lease.inference_id),
-            work: work.map(|id| work::Control::subscribe(pool, id)),
+            work: work.map(|id| (crate::app::inference::source_requests::sources().work_control)(pool, id)),
             deadline: claim.deadline_at,
         }
     }

@@ -265,7 +265,7 @@ async fn finish_public_response(
 }
 
 async fn after_sharing(state: &AppState, id: Uuid) {
-    if crate::app::memory::enqueue_document_projection(&state.pool, id)
+    if crate::app::document::memory_port::enqueue_document_projection(&state.pool, id)
         .await
         .is_err()
     {

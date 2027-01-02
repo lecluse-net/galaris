@@ -9,42 +9,7 @@ use super::projection::{digest, fingerprint, stage_indexes};
 
 const BATCH: usize = 250;
 
-/// Resolve the existing attachment pointers before creating missing companions.
-pub(crate) async fn lock_attachment_nodes(
-    db: &mut PgConnection,
-    ids: &[Uuid],
-) -> Result<BTreeSet<Uuid>, sqlx::Error> {
-    if ids.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-    let rows = sqlx::query_scalar(
-        "SELECT id FROM public.memory_items
-         WHERE id=ANY($1) AND node_kind='attachment' AND deleted_at IS NULL
-         ORDER BY id FOR UPDATE",
-    )
-    .bind(ids)
-    .fetch_all(db)
-    .await?;
-    Ok(rows.into_iter().collect())
-}
-
-pub(crate) async fn retire_folder_nodes(
-    db: &mut PgConnection,
-    user: i32,
-    ids: &[Uuid],
-) -> Result<(), sqlx::Error> {
-    if !ids.is_empty() {
-        sqlx::query(
-            "UPDATE public.memory_items SET deleted_at=clock_timestamp()
-             WHERE id=ANY($1) AND node_kind='folder' AND owner_user_id=$2 AND deleted_at IS NULL",
-        )
-        .bind(ids)
-        .bind(user)
-        .execute(db)
-        .await?;
-    }
-    Ok(())
-}
+pub(crate) use super::companion_nodes::{lock_attachment_nodes, retire_folder_nodes};
 
 /// Return every companion, including unchanged ones, without rewriting acquired
 /// text, manual links, revisions or file metadata.

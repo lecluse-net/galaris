@@ -5,7 +5,6 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::app::{
-    goal,
     inference::contracts::{InferenceError, InferenceOrigin, InferenceRequest, Output},
     inference::{
         decision_execution::{owns_lab_decision, text_request},
@@ -122,23 +121,21 @@ impl InferenceStore {
             crate::app::inference::decision_router::authorize_question(transaction,agent,user,role,room,external)
                 .await.map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
         } else if let Some((agent, role)) = preview_binding.memory_scope() {
-            crate::app::memory::deduplication::authorize_call(
+            crate::app::inference::source_requests::DUPLICATE.emit((
                 transaction,
                 &original_scope.request,
                 &original_authority,
                 agent,
                 role,
-            )
-            .await
+            )).await.expect("duplicate check bound at startup")
             .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
         } else if preview_binding.goal_agent_id().is_some() {
-            let active = goal::authorize_tracking_call_in(
+            let active = crate::app::inference::source_requests::TRACKING.emit((
                 transaction,
                 lease.inference_id,
                 &original_scope.request,
                 &original_authority,
-            )
-            .await
+            )).await.expect("tracking bound at startup")
             .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
             if original_scope.work_id != Some(active.work_id)
                 || original_scope.work_attempt_id != Some(active.attempt_id)
@@ -416,7 +413,7 @@ async fn authorize_lab(
     request: &InferenceRequest,
     authority: &InferenceAuthority,
 ) -> Result<(), StoreError> {
-    if !crate::app::lab::worker::inference::authorize_inference(db, inference, request, authority)
+    if !crate::app::inference::source_requests::authorize_lab(db, inference, request, authority)
         .await?
     {
         return Err(StoreError::Admission(AdmissionError::Inference(
@@ -510,7 +507,7 @@ fn decision_scope(
         }
         InferenceOrigin::Standalone if binding.memory_scope().is_some() => {
             let (agent, _) = binding.memory_scope().ok_or_else(invalid)?;
-            if !crate::app::memory::deduplication::owns(operation.id, &original, &authority)
+            if !(crate::app::inference::source_requests::sources().owns_duplicate)(operation.id, &original, &authority)
                 || request["agent_id"].as_i64() != Some(i64::from(agent))
             {
                 return Err(invalid());
@@ -519,7 +516,7 @@ fn decision_scope(
         }
         InferenceOrigin::Standalone if binding.goal_agent_id().is_some() => {
             let scope =
-                goal::tracking_scope(operation.id, &original, &authority).map_err(|_| invalid())?;
+                (crate::app::inference::source_requests::sources().tracking_scope)(operation.id, &original, &authority).map_err(|_| invalid())?;
             if binding.goal_agent_id() != Some(scope.agent_id)
                 || request["agent_id"].as_i64() != Some(i64::from(scope.agent_id))
             {

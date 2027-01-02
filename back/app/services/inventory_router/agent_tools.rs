@@ -57,7 +57,7 @@ impl Projection {
         .await?;
         let chat_accounts = connections.iter().filter(|row| row.2)
             .map(|&(id, service, _)| (service, id)).collect::<Vec<_>>();
-        let channels_enabled = crate::app::messenger::native_input::enabled_connections(tx, &chat_accounts).await?;
+        let channels_enabled = crate::app::services::providers::messenger::native_input::enabled_connections(tx, &chat_accounts).await?;
         let mut pairs = Vec::with_capacity(connections.len());
         for (id, service_id, chat) in connections {
             let channel = !chat || channels_enabled.contains(&(service_id, id));

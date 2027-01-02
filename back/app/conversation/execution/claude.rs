@@ -8,7 +8,7 @@ use crate::app::{
     inference::contracts::AgentEvent,
     code::checkout,
     conversation::{approval_wait::open_resume, deep_checkout, deep_text_admission::pending_text},
-    orchestration::{
+    conversation::execution_port::{
         claude::{ApprovalReceipt, SessionReceipt, SteeringSignal},
         claude_execution::ClaudeExecution,
     },
@@ -216,7 +216,7 @@ async fn drive(
             return (result, error == InferenceError::Cancelled);
         }
     };
-    let mut events = crate::app::orchestration::events::AgentAttempt {
+    let mut events = crate::app::conversation::execution_port::events::AgentAttempt {
         call_id: request.run_id,
         attempt_id: claim.lease.attempt_id,
     }

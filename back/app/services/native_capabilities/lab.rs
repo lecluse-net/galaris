@@ -2,7 +2,7 @@
 use super::*;
 type Tx<'a> = Transaction<'a, Postgres>;
 
-pub(crate) use crate::app::lab::tools::{LabChange, LabRead};
+pub(crate) use crate::app::services::providers::lab::tools::{LabChange, LabRead};
 
 pub(crate) async fn source_access(db: &mut Tx<'_>, agent: i32, discovery: bool) -> Result<(), InferenceError> {
     let (_, admin) = lock_native_account(db, agent, "service").await?;

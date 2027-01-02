@@ -225,7 +225,7 @@ async fn change_owner(
         super::after_document_updates(&state.pool, &[id], actor.user.id).await;
     }
     if transfer && change.is_some_and(|change| change.keywords.is_some())
-        && crate::app::memory::enqueue_document_projection(&state.pool, id).await.is_err()
+        && crate::app::document::memory_port::enqueue_document_projection(&state.pool, id).await.is_err()
     {
         tracing::warn!("Memory Document owner keyword observer failed");
     }

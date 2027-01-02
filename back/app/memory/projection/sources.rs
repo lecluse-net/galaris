@@ -152,9 +152,7 @@ pub(in crate::app::memory) async fn sync(db: &mut PgConnection, payload: &Value,
 }
 
 async fn sync_goal(db: &mut PgConnection, id: Uuid, recreate: bool) -> Result<(), ProjectionError> {
-    #[cfg(test)]
-    crate::bind_goal_source();
-    let goals = crate::app::memory::goal_source::GOALS.get().expect("Goal source bound at startup");
+    let goals = crate::app::memory::goal_source::source();
     let Some((owner, pointer, retired, data)) = (goals.detail)(db, id).await? else {
         return Ok(());
     };
@@ -164,81 +162,56 @@ async fn sync_goal(db: &mut PgConnection, id: Uuid, recreate: bool) -> Result<()
         owner,
         pointer,
     };
-    let cycle_source = |cycle: Uuid, pointer| Source {
-        kind: "goal_cycle",
-        reference: format!("goal-cycle:{cycle}"),
-        owner,
-        pointer,
-    };
     if !retired && data["tracking"].is_null() {
         return Err(ProjectionError::Conflict);
-    }
-    let keep = if retired {
-        Vec::new()
-    } else {
-        (goals.cycle_ids)(db, id).await?
-    };
-    loop {
-        let rows = (goals.outside)(db, id, &keep).await?;
-        if rows.is_empty() {
-            break;
-        }
-        for (cycle, pointer) in rows {
-            cycle_source(cycle, Some(pointer)).retire(db).await?;
-        }
     }
     if retired {
         source.retire(db).await?;
         (goals.attach)(db, id, None).await?;
         return Ok(());
     }
-    let parent = source.persist(db, render::goal(owner, &data)?, recreate).await?;
-    (goals.attach)(db, id, Some(parent)).await?;
-    // Reports can contain large summaries. Retain a small batch while each
-    // item is reconciled, then persist only the resulting identifiers.
-    let mut pointers = Vec::new();
-    let mut children = Vec::with_capacity(keep.len());
-    for batch in keep.rchunks(goals.cycle_batch_size) {
-        let reports = (goals.cycles)(db, id, batch, owner).await?;
-        for (cycle, pointer, report) in reports {
-            let child = cycle_source(cycle, pointer)
-                .persist(db, render::cycle(owner, &data, &report)?, recreate)
-                .await?;
-            if pointer != Some(child) {
-                pointers.push((cycle, child));
-            }
-            children.push(child);
-        }
-    }
-    if !pointers.is_empty() {
-        (goals.attach_cycles)(db, id, &pointers).await?;
-    }
-    if !children.is_empty() {
-        // Remove retired relations first. A soft-deleted pair can share the
-        // new link's unique key and must be absent when the insert runs.
-        sqlx::query(
-            "DELETE FROM public.memory_links WHERE source_item_id=ANY($1) AND relation_type='cycle_of'
-                       AND (target_item_id<>$2 OR deleted_at IS NOT NULL)",
-        )
-        .bind(&children)
-        .bind(parent)
-        .execute(&mut *db)
-        .await?;
-        sqlx::query(
-            "INSERT INTO public.memory_links(id,source_item_id,target_item_id,relation_type,
-                projection_key,projection_version,metadata)
-             SELECT gen_random_uuid(),child,$2,'cycle_of','goal.cycle_membership',1,
-                    jsonb_build_object('managed_projection',true)
-             FROM unnest($1::uuid[]) AS entries(child)
-             WHERE NOT EXISTS (SELECT FROM public.memory_links
-                 WHERE source_item_id=child AND target_item_id=$2 AND relation_type='cycle_of')",
-        )
-        .bind(children)
-        .bind(parent)
-        .execute(&mut *db)
-        .await?;
-    }
+    let item = source.persist(db, render::goal(owner, &data)?, recreate).await?;
+    (goals.attach)(db, id, Some(item)).await?;
     Ok(())
+}
+
+/// Retire the old generated reports through the same storage and ownership
+/// checks as other private projections. Each transaction releases its locks
+/// before the next report and a restart resumes from the remaining rows.
+pub(in crate::app::memory) async fn retire_cycle_reports(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    let mut count = 0;
+    let mut after = String::new();
+    let mut conflict = false;
+    loop {
+        let mut tx = pool.begin().await?;
+        let row: Option<(Uuid, String, i32)> = sqlx::query_as(
+            "SELECT id, managed_source_ref, owner_agent_id FROM public.memory_items
+             WHERE managed_source_kind='goal_cycle' AND source_managed AND read_only
+               AND node_kind='memory' AND owner_agent_id IS NOT NULL AND owner_user_id IS NULL
+               AND managed_source_ref > $1
+             ORDER BY managed_source_ref LIMIT 1 FOR UPDATE",
+        ).bind(&after).fetch_optional(&mut *tx).await?;
+        let Some((id, reference, owner)) = row else {
+            tx.commit().await?;
+            if conflict {
+                return Err(sqlx::Error::Protocol("Conflicting stored cycle projection".into()));
+            }
+            return Ok(count);
+        };
+        after.clone_from(&reference);
+        let report = Source { kind: "goal_cycle", reference, owner, pointer: Some(id) };
+        match report.retire(&mut tx).await {
+            Ok(()) => (),
+            Err(ProjectionError::Storage(error)) => return Err(error),
+            Err(ProjectionError::Conflict) => {
+                conflict = true;
+                tx.rollback().await?;
+                continue;
+            }
+        }
+        tx.commit().await?;
+        count += 1;
+    }
 }
 
 pub(in crate::app::memory) async fn tick(
@@ -315,6 +288,20 @@ pub(in crate::app::memory) async fn tick(
 }
 
 pub(in crate::app::memory) async fn serve(pool: &PgPool, shutdown: &CancellationToken) {
+    let cleanup = async {
+        tokio::select! {
+            _ = shutdown.cancelled() => (),
+            result = retire_cycle_reports(pool) => {
+                if let Err(error) = result {
+                    tracing::warn!(%error, "Memory could not retire legacy cycle reports");
+                }
+            }
+        }
+    };
+    tokio::join!(cleanup, consume(pool, shutdown));
+}
+
+async fn consume(pool: &PgPool, shutdown: &CancellationToken) {
     let mut clock = crate::app::signals::MEMORY_SOURCE.clock(Duration::from_secs(5));
     clock.tick().await;
     loop {

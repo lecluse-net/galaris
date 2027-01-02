@@ -30,9 +30,9 @@ fn input(model: &str, sources: Vec<Source>) -> Input {
         preferred: Some(Pixels::new(1200, 900)),
         sources: sources
             .into_iter()
-            .map(|source| Reference {
-                media: source.media_type().into(),
-                bytes: source.into_bytes(),
+            .map(|source| {
+                let media = source.media_type();
+                Reference::new(source.into_bytes(), media, "").unwrap()
             })
             .collect(),
     }

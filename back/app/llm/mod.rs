@@ -3,6 +3,11 @@ use crate::modules::Module;
 pub(crate) mod api_access;
 pub(crate) mod codex_accounts;
 mod configured_models;
+use galaris_app_llm::definitions;
+#[cfg(any(test, galaris_coverage))]
+mod catalog;
+#[cfg(not(any(test, galaris_coverage)))]
+use galaris_app_llm::catalog;
 pub(crate) mod discovery;
 #[cfg(test)]
 #[path = "tests/support/fixture_catalog.rs"]

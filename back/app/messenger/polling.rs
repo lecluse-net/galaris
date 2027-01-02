@@ -299,7 +299,7 @@ impl wire::Receiver for Account {
     async fn record(&self, tx: &mut Tx<'_>, token: &str, group: bool, recipient: &str,
         item: &history::Message, parent: Option<&str>, observed_at: chrono::DateTime<chrono::Utc>,
     ) -> Result<(Uuid,bool),wire::Error> {
-        let files = item.files.iter().map(Into::into).collect::<Vec<_>>();
+        let files = item.files.iter().map(super::native_history::provider::received_file).collect::<Vec<_>>();
         push::record_locked_files(
             tx, self.scope(),
             ObservedText {

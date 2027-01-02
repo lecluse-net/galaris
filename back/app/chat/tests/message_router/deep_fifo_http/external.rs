@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::orchestration::execution::{self as facade, wire};
+use crate::app::chat::execution_port::execution::{self as facade, wire};
 
 fn snapshot(run: Uuid) -> wire::Get {
     wire::Get::try_from(json!({
@@ -172,7 +172,7 @@ async fn postgres_chat_external_deep_rechecks_history_and_rejects_late_answers()
                 .execute(&pool)
                 .await
                 .unwrap();
-            crate::app::mcp::system::ensure_system_token(&pool, agent, &encryption)
+            crate::app::chat::mcp_port::system::ensure_system_token(&pool, agent, &encryption)
                 .await
                 .unwrap();
             sqlx::query("UPDATE public.agent_harnesses SET provider_metadata='{\"galaris_extensions\":true,\"model_gateway\":\"galaris\",\"run_scoped_llm\":true}',revision=revision+1 WHERE agent_id=$1")

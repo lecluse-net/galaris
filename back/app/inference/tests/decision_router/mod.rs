@@ -171,7 +171,7 @@ async fn exercise_named_decision_http(pool: PgPool, kind: &str, expected_code: &
     ).bind(&code).bind(primary).bind(secondary).fetch_one(&pool).await.unwrap();
 
     use crate::app::inference::process::resolve_selector;
-    let gate = crate::app::process::capabilities::Selector::Gate {
+    let gate = crate::app::inference::process::Selector::Gate {
         profile: Some(profile),
         alternate: None,
     };

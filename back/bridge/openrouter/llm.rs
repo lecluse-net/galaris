@@ -1,9 +1,9 @@
-use crate::app::inference::adapters::{Adapter, TextOptions};
-use crate::app::inference::rig::RigProtocol;
+use galaris_app_inference::adapters::{Adapter, TextOptions};
+use galaris_app_inference::text::RigProtocol;
 use rig_core::completion::CompletionResponse;
 use rig_core::providers::openai::wire;
 
-pub(crate) static PROVIDER_MANAGEMENT: crate::app::llm::provider_catalog::Management =
+pub static PROVIDER_MANAGEMENT: crate::app::llm::provider_catalog::Management =
     crate::app::llm::provider_catalog::Management {
         catalog: &super::catalog::Resources,
         quota: Some(|base, key, management| Box::pin(super::catalog::quota(base, key, management))),
@@ -12,10 +12,9 @@ pub(crate) static PROVIDER_MANAGEMENT: crate::app::llm::provider_catalog::Manage
         ..crate::app::llm::provider_catalog::Management::DEFAULT
     };
 
-pub(crate) static PROVIDER: Adapter = Adapter {
+pub static PROVIDER: Adapter = Adapter {
     transcription: Some(&super::llm_audio::Transcribe),
 
-    decision: Some(crate::bridge::systemone::Protocol::OpenRouter),
     protocol: Some(RigProtocol::Compatible {
         dialect: &wire::OPENROUTER,
         responses: true,

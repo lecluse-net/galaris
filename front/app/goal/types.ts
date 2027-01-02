@@ -121,7 +121,6 @@ export interface Goal {
 
 export interface GoalCycle {
   id: string
-  memory_item_id: string | null
   goal_id: string
   sequence: number
   trigger_kind: GoalCycleTriggerKind

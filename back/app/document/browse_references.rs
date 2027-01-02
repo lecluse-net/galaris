@@ -6,10 +6,10 @@
 /// from `agent_browse_graph_references_sql`. A candidate with unverified derived
 /// evidence must not enter the page without source admission.
 /// The vector expression operates on title, keywords and search_text.
-pub(crate) fn agent_browse_documents_sql(folded_vector: &'static str) -> String {
+pub fn agent_browse_documents_sql(folded_vector: &'static str) -> String {
     include_str!("browse_references.sql").replace("/* folded vector */", folded_vector)
 }
 
 /// Project a selected Document using the rights and matching companion from
 /// the same statement's authorized candidate (`s`).
-pub(crate) const AGENT_BROWSE_ITEM_SQL: &str = include_str!("browse_item.sql");
+pub const AGENT_BROWSE_ITEM_SQL: &str = include_str!("browse_item.sql");

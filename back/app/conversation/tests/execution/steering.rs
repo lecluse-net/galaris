@@ -10,7 +10,6 @@ use super::{
     *,
 };
 use crate::app::{
-    chat::{deep_router, history_router, message_router},
     inference::transport::provider_transport,
 };
 
@@ -146,9 +145,7 @@ async fn postgres_agent_official_claude_deep_steers_before_an_ordinary_followup(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let web = format!("http://{}", listener.local_addr().unwrap());
     let http = embedded_anthropic::routes()
-        .merge(message_router::routes())
-        .merge(history_router::routes())
-        .merge(deep_router::routes())
+        .merge(crate::chat_fixture::deep_history())
         .with_state(AppState {
             pool: pool.clone(),
             secure_cookies: false,

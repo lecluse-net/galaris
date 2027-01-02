@@ -142,7 +142,7 @@ pub(crate) struct InferenceAuthority {
     pub authenticated_direct: bool,
     #[serde(skip_serializing_if="Option::is_none")]
     // Keep the persisted key for Work records written before Deep used the same gateway.
-    pub work_gateway: Option<crate::app::services::runtime_grants::RuntimeGateway>,
+    pub work_gateway: Option<crate::app::inference::gateway::RuntimeGateway>,
     /// Authenticated inline image, sealed for this user and exact model.
     #[serde(skip_serializing_if="Option::is_none")]
     pub sealed_proxy_image:Option<String>,
@@ -165,7 +165,7 @@ pub(crate) struct InferenceAuthority {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation_direct_pair: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub conversation_image: Option<crate::app::messenger::native_input::ConversationImage>,
+    pub conversation_image: Option<super::source_requests::ConversationImage>,
     /// Source-owned drivers claim explicitly and publish their own trace.
     #[serde(skip_serializing_if = "is_false")]
     pub manual_driver: bool,
@@ -228,7 +228,7 @@ impl InferenceAuthority {
 
     fn image_source_is_native(
         &self,
-        image: &crate::app::messenger::native_input::ConversationImage,
+        image: &super::source_requests::ConversationImage,
     ) -> bool {
         if self.requester_user_id.is_none()
             || image.message_id.is_nil()
@@ -671,7 +671,7 @@ impl InferenceStore {
         .bind(id)
         .bind(requester_user_id)
         .bind(allowed_agents)
-        .bind(crate::app::goal::TRACKING_SOURCE_KIND)
+        .bind(crate::app::inference::source_requests::sources().tracking_kind)
         .bind(REQUEST_VERSION)
         .fetch_one(&self.pool)
         .await?)

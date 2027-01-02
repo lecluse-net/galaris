@@ -2,12 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rig_core::http_client::framing::{SseEvent, SseFramer};
 use serde_json::{Map, Value, json};
-use crate::app::mcp::native::console::work::{WorkTool, Grant as WorkGrant};
+use crate::app::inference::tool_adapter::{WorkTool, WorkGrant, ToolAdapter};
+use crate::inference_bindings::Bindings;
 
 mod console;
 pub(super) use console::{console_history, normalize_results};
 
-use crate::bridge::claude_agent::{
+use crate::app::inference::embedded_requests::{
         ToolExchange, ToolHistoryEntry, tool_history_commitment, tool_history_commitment_for,
     };
 use crate::app::{
@@ -15,7 +16,7 @@ use crate::app::{
         AIMessage, AIResult, InferenceError, InferenceRequest, MessageType, ModelParameters,
         Output, StreamMode, UsageQuality,
     },
-    services::team_directory::{DirectoryRead, DirectoryReads, TEAM_NOT_FOUND_MESSAGE},
+    inference::embedded_requests::{DirectoryRead, DirectoryReads, TEAM_NOT_FOUND_MESSAGE},
 };
 
 use super::{
@@ -142,7 +143,7 @@ fn bound_body(
         return Err(InferenceError::Forbidden);
     }
     image::verify_body(&mut body, image)?;
-    crate::modules::messages::normalize_messages(&mut body)?;
+    crate::app::inference::provider_wire::messages::normalize_messages(&mut body)?;
 
     let tools = tool_policy(&mut body, directory)?;
     if !count_only
@@ -630,7 +631,7 @@ fn resume_history(
 fn tool_id(value: &Value) -> Option<&str> {
     value
         .as_str()
-        .filter(|id| crate::app::conversation::deep_tools::valid_call_id(id))
+        .filter(|id| (crate::app::inference::source_requests::sources().valid_call_id)(id))
 }
 
 fn is_local_directory_call(block: &Value) -> bool {
@@ -741,14 +742,14 @@ impl AdmittedTool {
     fn name(&self) -> &str {
         match self {
             Self::Directory(read) => read.name(),
-            Self::Work(tool) => tool.name(),
+            Self::Work(tool) => Bindings::name(tool),
         }
     }
 
     fn valid_arguments(&self, args: &Value) -> bool {
         match self {
             Self::Directory(read) => read.valid_arguments(args),
-            Self::Work(tool) => tool.valid_arguments(args),
+            Self::Work(tool) => Bindings::valid(tool,args),
         }
     }
 }
@@ -833,8 +834,8 @@ impl Receipt {
                     "tool_use" if direct_call(block) => {
                         let name = block["name"].as_str().ok_or(invalid)?;
                         let tool = if let Tools::Work { ref names, advertised: true, .. } = self.tools {
-                            let tool = WorkTool::from_wire_name(name).ok_or(invalid)?;
-                            if !names.contains(tool.name()) || !self.tool_ids.is_empty() {
+                            let tool = Bindings::parse(name).ok_or(invalid)?;
+                            if !names.contains(Bindings::name(&tool)) || !self.tool_ids.is_empty() {
                                 return Err(invalid);
                             }
                             AdmittedTool::Work(tool)

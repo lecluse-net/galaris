@@ -49,7 +49,7 @@ impl MetadataAccess {
         match self {
             Self::Browser => READ,
             Self::Attachment => &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"],
-            Self::DatasetAttachment => crate::app::document::data_lifecycle::EDIT,
+            Self::DatasetAttachment => crate::app::file_share::providers::document::data_lifecycle::EDIT,
         }
     }
 }

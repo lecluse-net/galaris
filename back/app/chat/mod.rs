@@ -61,3 +61,9 @@ pub(crate) const MODULE: Module = Module {
 };
 
 pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");
+
+pub(crate) mod execution_port;
+
+#[cfg(test)]
+#[path = "tests/mcp_port.rs"]
+pub(crate) mod mcp_port;

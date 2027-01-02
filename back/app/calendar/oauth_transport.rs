@@ -1,6 +1,6 @@
 //! Calendar owns the bridge's network policy for OAuth requests.
 use crate::{
-    bridge::calendar::transport::{self, Authorization, Request},
+    app::calendar::provider::transport::{self, Authorization, Request},
     core::http::ApiError,
 };
 use reqwest::{Method, StatusCode, header::{self, HeaderMap}};

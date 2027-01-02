@@ -2,7 +2,7 @@ use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::app::calendar::connection::{CalendarConnectionError, ManagementScope, options, resolve};
+use crate::app::services::providers::calendar::connection::{CalendarConnectionError, ManagementScope, options, resolve};
 use crate::{
     app::{connection::capabilities, services::mandatory},
     core::crypto::Encryption,

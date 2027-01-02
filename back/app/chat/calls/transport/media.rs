@@ -28,7 +28,7 @@ const FRAME: usize = 480;
 const RATE: i32 = 24_000;
 const PERIOD: Duration = Duration::from_millis(20);
 
-pub(crate) struct Audio {
+pub struct Audio {
     pub incoming: mpsc::Receiver<Vec<i16>>,
     pub outgoing: mpsc::Sender<Vec<i16>>,
     queue: Arc<Queue>,
@@ -41,10 +41,10 @@ struct Queue {
     empty: Notify,
 }
 
-pub(crate) struct Playback(Arc<Queue>);
+pub struct Playback(Arc<Queue>);
 
 impl Playback {
-    pub(crate) fn try_recv(&mut self) -> Result<Vec<i16>, mpsc::error::TryRecvError> {
+    pub fn try_recv(&mut self) -> Result<Vec<i16>, mpsc::error::TryRecvError> {
         let mut frames = self.0.frames.lock().unwrap();
         let frame = frames.try_recv();
         if frames.is_empty() {
@@ -63,7 +63,7 @@ impl Drop for Playback {
 
 impl Audio {
     /// Keep unheard frames in order while checking a possible interruption.
-    pub(crate) fn pause(&self, remaining: &mut std::collections::VecDeque<i16>) {
+    pub fn pause(&self, remaining: &mut std::collections::VecDeque<i16>) {
         let mut frames = self.queue.frames.lock().unwrap();
         let mut queued = std::collections::VecDeque::new();
         while let Ok(frame) = frames.try_recv() {
@@ -74,7 +74,7 @@ impl Audio {
         *remaining = queued;
     }
 
-    pub(crate) fn clear(&mut self) -> usize {
+    pub fn clear(&mut self) -> usize {
         let mut frames = self.queue.frames.lock().unwrap();
         let mut count = 0;
         while frames.try_recv().is_ok() {
@@ -84,7 +84,7 @@ impl Audio {
         count
     }
 
-    pub(crate) async fn drained(&self) {
+    pub async fn drained(&self) {
         while !self.outgoing.is_closed() && !self.queue.frames.lock().unwrap().is_empty() {
             self.queue.empty.notified().await;
         }
@@ -107,7 +107,7 @@ pub(super) fn channels(capacity: usize) -> (Audio, Playback, mpsc::Sender<Vec<i1
 }
 
 #[cfg(test)]
-pub(crate) fn pair(capacity: usize) -> (Audio, mpsc::Sender<Vec<i16>>, Playback) {
+pub fn pair(capacity: usize) -> (Audio, mpsc::Sender<Vec<i16>>, Playback) {
     let (audio, playback, input) = channels(capacity);
     (audio, input, playback)
 }

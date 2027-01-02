@@ -2,10 +2,10 @@ use super::*;
 use crate::{
     app::{
         connection::runtime::MANAGEMENT_SCOPE,
-        orchestration::checkpoint::effects::EffectCall, inference::contracts::InferenceError,
-        mcp::native::{Context, Outcome, catalogue_with_key, service_skill, verify_receipt},
+        skill::execution_port::checkpoint::effects::EffectCall, inference::contracts::InferenceError,
+        skill::mcp_port::native::{Context, Outcome, catalogue_with_key, service_skill, verify_receipt},
         skill::runtime::with_fixture,
-        orchestration::work::{inference::WorkClaim, skill_admission},
+        inference::work_calls::WorkClaim, skill::execution_port::work::skill_admission,
     },
     core::crypto::Encryption,
 };

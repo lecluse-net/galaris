@@ -57,6 +57,12 @@ pub(crate) struct ToolContinuation {
     read: DirectoryRead,
 }
 
+impl From<&ToolContinuation> for crate::app::inference::embedded_requests::ToolContinuation {
+    fn from(value: &ToolContinuation) -> Self {
+        Self { id: value.id, read: value.read().into(), commitment: value.commitment() }
+    }
+}
+
 impl ToolContinuation {
     pub(crate) fn restore(&self, workspace: &Path) -> Result<(), InferenceError> {
         write_transcript(workspace, self.id, &self.transcript)
@@ -71,14 +77,9 @@ impl ToolContinuation {
     }
 }
 
-#[derive(Serialize)]
-pub(crate) struct ToolHistoryEntry {
-    pub id: String,
-    pub arguments: Map<String, Value>,
-    pub content: String,
-    pub is_error: bool,
-}
+use crate::app::inference::embedded_requests::ToolHistoryEntry;
 
+#[cfg(test)]
 pub(crate) fn tool_history_commitment(
     history: &[ToolHistoryEntry],
 ) -> Result<[u8; 32], InferenceError> {

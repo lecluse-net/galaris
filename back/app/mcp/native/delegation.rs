@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::inference::store::InferenceStore;
-use crate::app::orchestration::work::{native_text::delegation, progress};
+use crate::app::mcp::execution_port::work::{native_text::delegation, progress};
 use sqlx::Acquire;
 
 pub(super) fn message_schema() -> Value {
@@ -25,7 +25,7 @@ pub(super) async fn source(
     // calls still permit delegation is checked again inside invoke.
     let (claim, lease) = context.work()?;
     let user = progress::control::locked_actor(tx, access.work()?, *lease).await?;
-    let catalogue = claim.driver == crate::app::orchestration::work::inference::WorkDriver::ClaudeEmbedded;
+    let catalogue = claim.driver == crate::app::mcp::execution_port::work::inference::WorkDriver::ClaudeEmbedded;
     check_source(tx, context, user, dialogue, catalogue).await
 }
 
@@ -37,7 +37,7 @@ async fn check_source(
     catalogue: bool,
 ) -> Result<(i32, i32, [u8; 32]), InferenceError> {
     let (claim, lease) = context.work()?;
-    if crate::app::orchestration::work::inference::tool_effects::personal_reader(tx, claim.agent_id, claim.work_id)
+    if crate::app::mcp::execution_port::work::inference::tool_effects::personal_reader(tx, claim.agent_id, claim.work_id)
         .await
         .map_err(|_| InferenceError::Storage)?
         != Some(user)
@@ -78,7 +78,7 @@ pub(crate) async fn invoke(
         _ => return Err(InferenceError::Forbidden),
     }
     let (claim, lease) = context.work()?;
-    if claim.driver == crate::app::orchestration::work::inference::WorkDriver::ClaudeEmbedded {
+    if claim.driver == crate::app::mcp::execution_port::work::inference::WorkDriver::ClaudeEmbedded {
         let user = progress::control::actor(tx, claim, *lease).await?;
         check_source(tx, context, user, is_peer(call), false).await?;
     }
@@ -109,11 +109,11 @@ pub(crate) async fn invoke(
                 .await
                 .map_err(|_| InferenceError::Storage)?;
             match err {
-                crate::app::orchestration::work::LaunchError::Storage(_)
-                | crate::app::orchestration::work::LaunchError::Inference(InferenceError::Storage) => {
+                crate::app::mcp::execution_port::work::LaunchError::Storage(_)
+                | crate::app::mcp::execution_port::work::LaunchError::Inference(InferenceError::Storage) => {
                     Err(InferenceError::Storage)
                 }
-                crate::app::orchestration::work::LaunchError::Inference(error @ InferenceError::MissingModel(_)) => Err(error),
+                crate::app::mcp::execution_port::work::LaunchError::Inference(error @ InferenceError::MissingModel(_)) => Err(error),
                 _ => Err(InferenceError::InvalidRequest(
                     "Peer Work unavailable or invalid objective",
                 )),

@@ -27,7 +27,7 @@ pub(crate) mod text;
 pub(crate) mod referrer;
 pub(crate) mod external_ingress;
 pub(crate) mod file_browser;
-pub(crate) mod inbound_work;
+pub(crate) use galaris_app_messenger::inbound_work;
 pub(crate) mod listeners;
 mod models;
 pub(crate) mod process_choices;
@@ -211,3 +211,14 @@ pub(crate) fn webhook_routes() -> axum::Router<crate::core::http::AppState> {
 }
 
 pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");
+
+#[cfg(test)]
+pub(crate) mod execution_port;
+
+#[cfg(test)]
+#[path = "tests/mcp_port.rs"]
+pub(crate) mod mcp_port;
+
+#[cfg(test)]
+#[path = "tests/bridge_fixtures.rs"]
+pub(crate) mod bridge_fixtures;

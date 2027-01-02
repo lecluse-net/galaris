@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use uuid::Uuid;
 
 use crate::app::{
@@ -39,69 +38,7 @@ pub(super) fn user_prompt(
     }))
 }
 
-pub(super) async fn send_frame(
-    output: &mut (impl AsyncWrite + Unpin),
-    frame: &Value,
-) -> Result<(), InferenceError> {
-    let mut bytes = serde_json::to_vec(frame)
-        .map_err(|_| InferenceError::Protocol("Claude Agent input could not be encoded."))?;
-    bytes.push(b'\n');
-    let blocked = |_| InferenceError::Protocol("Claude Agent input closed before admission.");
-    output.write_all(&bytes).await.map_err(blocked)?;
-    output.flush().await.map_err(blocked)
-}
-
-pub(super) struct FrameReader<R> {
-    reader: R,
-    pending: Vec<u8>,
-}
-
-impl<R: AsyncBufRead + Unpin> FrameReader<R> {
-    pub(super) fn new(reader: R) -> Self {
-        Self {
-            reader,
-            pending: Vec::new(),
-        }
-    }
-
-    pub(super) async fn read(&mut self) -> Result<Option<Value>, InferenceError> {
-        loop {
-            let available = self.reader.fill_buf().await.map_err(|_| {
-                InferenceError::Protocol("Claude Agent output closed while reading a frame.")
-            })?;
-            if available.is_empty() {
-                return parse_frame(&std::mem::take(&mut self.pending));
-            }
-            let newline = available.iter().position(|&byte| byte == b'\n');
-            let count = newline.map_or(available.len(), |index| index + 1);
-            self.pending.try_reserve(count).map_err(|_| {
-                InferenceError::Unavailable("Insufficient memory for the Claude Agent frame.")
-            })?;
-            self.pending.extend_from_slice(&available[..count]);
-            self.reader.consume(count);
-            if newline.is_some()
-                && let Some(frame) = parse_frame(&std::mem::take(&mut self.pending))?
-            {
-                return Ok(Some(frame));
-            }
-        }
-    }
-
-    pub(super) async fn drain(&mut self) {
-        let _ = tokio::io::copy(&mut self.reader, &mut tokio::io::sink()).await;
-    }
-}
-
-fn parse_frame(bytes: &[u8]) -> Result<Option<Value>, InferenceError> {
-    // The pinned CLI can print startup diagnostics outside the JSON protocol.
-    // Never log an unparsed frame.
-    if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
-        return Ok(None);
-    }
-    serde_json::from_slice(bytes)
-        .map(Some)
-        .map_err(|_| InferenceError::Protocol("Claude Agent returned invalid stream JSON."))
-}
+pub(super) use super::frames::{FrameReader, send_frame};
 
 use super::tools::Allowed;
 

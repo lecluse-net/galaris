@@ -30,7 +30,7 @@ pub(crate) fn connected_path(value: Option<&Value>) -> bool {
 }
 
 pub(crate) fn change_schema(op: Op) -> Value {
-    let mut schema = crate::app::document::file_change::schema(op);
+    let mut schema = crate::app::file_share::providers::document::file_change::schema(op);
     let source = if op == Op::Copy { "source" } else { "uri" };
     schema["properties"][source] = json!({"type":"string"});
     schema["properties"]["expected_etag"] = json!({"type":["string","null"],"minLength":1,
@@ -381,7 +381,7 @@ impl Change {
                 }
                 match self.op {
                     Some(Op::Edit) => {
-                        bytes = crate::app::document::file_change::edit(
+                        bytes = crate::app::file_share::providers::document::file_change::edit(
                             std::str::from_utf8(&bytes).map_err(|_| INVALID)?,
                             &self.args,
                             content()?,

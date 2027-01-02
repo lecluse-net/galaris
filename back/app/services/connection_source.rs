@@ -1,5 +1,5 @@
 //! Adapt service-owned reads to the projections needed by Connection.
-use crate::app::calendar::connection as calendar;
+use crate::app::services::providers::calendar::connection as calendar;
 use super::{management_read as read, native_capabilities, inventory_router};
 use crate::{
     app::connection::catalogue::Catalogue,

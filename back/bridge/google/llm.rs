@@ -1,9 +1,9 @@
-use crate::app::inference::adapters::{Adapter, TextOptions};
-use crate::app::inference::rig::RigProtocol;
+use galaris_app_inference::adapters::{Adapter, TextOptions};
+use galaris_app_inference::text::RigProtocol;
 use rig_core::completion::{Effort, Reasoning};
 use rig_core::providers::openai::wire;
 
-pub(crate) static GEMINI: Adapter = Adapter {
+pub static GEMINI: Adapter = Adapter {
     pcm_only: true,
     protocol: Some(RigProtocol::Compatible {
         dialect: &DIALECT,
@@ -35,7 +35,7 @@ pub(crate) static GEMINI: Adapter = Adapter {
     ..Adapter::DEFAULT
 };
 
-pub(crate) const DIALECT: wire::Dialect = wire::Dialect::gateway("gemini", "", "GEMINI_API_KEY");
+pub const DIALECT: wire::Dialect = wire::Dialect::gateway("gemini", "", "GEMINI_API_KEY");
 
 fn effort(reasoning: Option<Reasoning>) -> Option<&'static str> {
     match reasoning? {
@@ -47,13 +47,13 @@ fn effort(reasoning: Option<Reasoning>) -> Option<&'static str> {
     }
 }
 
-pub(crate) static TTS_MANAGEMENT: crate::app::llm::provider_catalog::Management =
+pub static TTS_MANAGEMENT: crate::app::llm::provider_catalog::Management =
     crate::app::llm::provider_catalog::Management {
         catalog: &super::catalog::Resources,
         ..crate::app::llm::provider_catalog::Management::DEFAULT
     };
 
-pub(crate) static TTS: Adapter = Adapter {
+pub static TTS: Adapter = Adapter {
     speech: Some(&super::llm_audio::Playback),
 
     ..Adapter::DEFAULT

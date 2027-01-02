@@ -144,7 +144,7 @@ pub(crate) async fn render(
             _ => {
                 let path = if key == "/" { "" } else { &key };
                 item["uri"] =
-                    crate::app::file_share::personal_uri(&code, id, path, kind == "file_folder")
+                    crate::app::services::providers::file_share::personal_uri(&code, id, path, kind == "file_folder")
                         .into();
             }
         }

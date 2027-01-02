@@ -66,7 +66,7 @@ async fn work(
     headers: &HeaderMap,
 ) -> Result<Value, ApiError> {
     // A globally managed historical work may have no assigned agent.
-    let row = crate::app::orchestration::work::lock_execution_evidence(db, source, owner)
+    let row = crate::app::lab::execution_port::work::lock_execution_evidence(db, source, owner)
         .await?
         .ok_or_else(|| cases::missing(headers))?;
     let mut trace = executor::work_projection(&row, source).map_err(failure)?;

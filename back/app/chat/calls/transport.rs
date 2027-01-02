@@ -20,21 +20,21 @@ use webrtc::{
 
 mod media;
 mod split;
-pub(crate) use media::Audio;
+pub use media::Audio;
 #[cfg(test)]
-pub(crate) use media::pair;
-pub(crate) use split::{publish, subscribe};
+pub use media::pair;
+pub use split::{publish, subscribe};
 #[cfg(test)]
 #[path = "../tests/calls/transport/mod.rs"]
 mod tests;
 
-pub(crate) struct IceServer {
+pub struct IceServer {
     pub urls: Vec<String>,
     pub username: Option<String>,
     pub credential: Option<String>,
 }
 
-pub(super) fn supports_turn(url: &str) -> bool {
+pub fn supports_turn(url: &str) -> bool {
     use rtc::ice::url::{ProtoType, SchemeType, Url};
     Url::parse_url(url)
         .is_ok_and(|server| server.scheme == SchemeType::Turn && server.proto == ProtoType::Udp)
@@ -58,7 +58,7 @@ impl IceServer {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Error {
+pub enum Error {
     InvalidOffer,
     InvalidCandidate,
     Unavailable,
@@ -112,10 +112,10 @@ impl Drop for Connection {
 }
 
 #[derive(Clone)]
-pub(crate) struct Peer(Arc<Connection>);
+pub struct Peer(Arc<Connection>);
 
 impl Peer {
-    pub(crate) async fn candidate(
+    pub async fn candidate(
         &self,
         candidate: Option<&str>,
         sdp_mid: Option<String>,
@@ -136,7 +136,7 @@ impl Peer {
             .map_err(|_| Error::InvalidCandidate)
     }
 
-    pub(crate) async fn connected(&self) -> bool {
+    pub async fn connected(&self) -> bool {
         tokio::select! {
             biased;
             _ = self.0.events.stop.cancelled() => false,
@@ -144,11 +144,11 @@ impl Peer {
         }
     }
 
-    pub(crate) async fn ended(&self) {
+    pub async fn ended(&self) {
         self.0.events.closed.cancelled().await;
     }
 
-    pub(crate) async fn close(&self) {
+    pub async fn close(&self) {
         self.0.events.stop.cancel();
         self.ended().await;
     }
@@ -172,7 +172,7 @@ impl Peer {
         Ok(local.sdp)
     }
 
-    pub(crate) async fn apply_answer(&self, sdp: &str) -> Result<(), Error> {
+    pub async fn apply_answer(&self, sdp: &str) -> Result<(), Error> {
         self.0
             .pc
             .set_remote_description(
@@ -183,7 +183,7 @@ impl Peer {
     }
 
     #[cfg(test)]
-    pub(crate) async fn answer_for_test(&self, sdp: &str) {
+    pub async fn answer_for_test(&self, sdp: &str) {
         self.apply_answer(sdp).await.unwrap()
     }
 }
@@ -318,7 +318,7 @@ fn opus_payload(sdp: &str, bundled: bool) -> Result<u8, Error> {
         .ok_or(Error::InvalidOffer)
 }
 
-pub(crate) async fn accept(
+pub async fn accept(
     sdp: &str,
     servers: Vec<IceServer>,
 ) -> Result<(Peer, String, Audio), Error> {
@@ -351,7 +351,7 @@ async fn answer(
     Ok((peer, sdp, audio))
 }
 
-pub(crate) async fn offer(servers: Vec<IceServer>) -> Result<(Peer, String, Audio), Error> {
+pub async fn offer(servers: Vec<IceServer>) -> Result<(Peer, String, Audio), Error> {
     let (peer, audio) = open(servers, 111, Direction::Duplex).await?;
     let offer = peer.0.pc.create_offer(None).await.map_err(|_| Error::Unavailable)?;
     let sdp = peer.gather(offer).await?;
@@ -359,6 +359,6 @@ pub(crate) async fn offer(servers: Vec<IceServer>) -> Result<(Peer, String, Audi
 }
 
 #[cfg(test)]
-pub(crate) async fn offer_for_test() -> (Peer, String, Audio) {
+pub async fn offer_for_test() -> (Peer, String, Audio) {
     offer(vec![]).await.unwrap()
 }

@@ -3,7 +3,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    app::{agent::{configuration::PortraitResource, directory::DirectoryError}, document},
+    app::{agent::{configuration::PortraitResource, directory::DirectoryError}, file_share::providers::document},
     core::storage::{configured_file_root, read_immutable_file},
 };
 

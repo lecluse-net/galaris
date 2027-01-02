@@ -1,5 +1,6 @@
 //! Translate one authenticated Claude SDK turn. Only Claude may schedule tools.
 //! Every generated frame still goes through the gateway receipt and durable trailer.
+use crate::app::inference::rig::{ModelDriver, PhysicalCall};
 use super::EmbeddedAuthority;
 use crate::app::{
     inference::{

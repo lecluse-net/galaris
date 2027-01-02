@@ -1,5 +1,5 @@
-use crate::app::inference::adapters::{Adapter, TextOptions};
-use crate::app::inference::rig::RigProtocol;
+use galaris_app_inference::adapters::{Adapter, TextOptions};
+use galaris_app_inference::text::RigProtocol;
 use rig_core::completion::Reasoning;
 use rig_core::providers::openai::wire;
 
@@ -9,7 +9,7 @@ pub(crate) static PROVIDER_MANAGEMENT: crate::app::llm::provider_catalog::Manage
         ..crate::app::llm::provider_catalog::Management::DEFAULT
     };
 
-pub(crate) static PROVIDER: Adapter = Adapter {
+pub static PROVIDER: Adapter = Adapter {
     embedding_match: |base| {
         url::Url::parse(base).is_ok_and(|url| {
             url.scheme() == "https"
@@ -17,7 +17,6 @@ pub(crate) static PROVIDER: Adapter = Adapter {
                 && url.path().trim_end_matches('/') == "/v1"
         })
     },
-    embeddings: Some(super::llm_embeddings::configure),
     speech: Some(&super::llm_audio::Playback),
     transcription: Some(&super::llm_audio::Transcribe),
 

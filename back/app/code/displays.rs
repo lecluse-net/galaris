@@ -11,7 +11,7 @@ const ACCESS: &str = "FROM public.code_workspaces w
     JOIN public.connections c ON c.id=w.connection_id AND c.active AND c.agent_id=$1
     JOIN public.services s ON s.id=c.service_id AND s.code='console'";
 
-pub(super) async fn permitted(
+pub async fn permitted(
     tx: &mut Tx<'_>,
     agent: i32,
     user: i32,
@@ -28,7 +28,7 @@ pub(super) async fn permitted(
     .await
 }
 
-pub(super) struct Display<'a> {
+pub struct Display<'a> {
     pub workspace: Uuid,
     pub room: Uuid,
     pub work: Option<Uuid>,
@@ -37,7 +37,7 @@ pub(super) struct Display<'a> {
 }
 
 impl Display<'_> {
-    pub(super) async fn recorded(&self, tx: &mut Tx<'_>) -> Result<bool, sqlx::Error> {
+    pub async fn recorded(&self, tx: &mut Tx<'_>) -> Result<bool, sqlx::Error> {
         sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM public.code_display_requests d
              JOIN public.code_conversation_links l ON l.room_id=d.room_id AND l.workspace_id=d.workspace_id
@@ -53,7 +53,7 @@ impl Display<'_> {
         .await
     }
 
-    pub(super) async fn request(&self, tx: &mut Tx<'_>) -> Result<i32, sqlx::Error> {
+    pub async fn request(&self, tx: &mut Tx<'_>) -> Result<i32, sqlx::Error> {
         sqlx::query_scalar(
             "WITH linked AS (
                 INSERT INTO public.code_conversation_links(id,workspace_id,room_id,work_id)
@@ -75,7 +75,7 @@ impl Display<'_> {
     }
 }
 
-pub(super) async fn latest(
+pub async fn latest(
     tx: &mut Tx<'_>,
     agent: i32,
     user: i32,

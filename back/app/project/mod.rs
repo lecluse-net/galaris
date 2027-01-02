@@ -243,12 +243,8 @@ async fn run_with_files(
     Ok(response)
 }
 
-async fn lock_graph(db: &mut PgConnection) -> Result<(), sqlx::Error> {
-    sqlx::query("SELECT pg_advisory_xact_lock(185211,1)")
-        .execute(db)
-        .await?;
-    Ok(())
-}
+use galaris_app_project::work_link;
+use work_link::lock_graph;
 
 fn input_error(error: sqlx::Error) -> ApiError {
     if let Some(e) = error.as_database_error() {
@@ -300,3 +296,7 @@ async fn resource_tasks(
 }
 
 pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");
+
+#[cfg(test)]
+#[path = "tests/mcp_port.rs"]
+pub(crate) mod mcp_port;

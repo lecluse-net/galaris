@@ -4,11 +4,13 @@ export interface ServiceParameterChoices {
   loadUserOptions(): Promise<ConnectionParamOption[]>
 }
 
-// Cross-domain composition follows the same application boundary as resource details.
-const providers = import.meta.glob<ServiceParameterChoices>('../../composition/serviceParameterChoices.ts')
+let provider: (() => Promise<ServiceParameterChoices>) | undefined
+
+export function configureServiceParameterChoices(load?: () => Promise<ServiceParameterChoices>) {
+  provider = load
+}
 
 export async function loadServiceUserOptions(): Promise<ConnectionParamOption[]> {
-  const provider = Object.values(providers)[0]
   if (!provider) throw new Error('Service parameter choices provider unavailable')
   return (await provider()).loadUserOptions()
 }

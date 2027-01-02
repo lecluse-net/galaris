@@ -206,7 +206,7 @@ async fn deliver(db: &mut Tx<'_>, key: &Encryption, lease: &Lease) -> Result<boo
     }) else {
         return Ok(false);
     };
-    use crate::app::messenger::questions::{ApprovalNotice, Prompt, publish};
+    use crate::app::services::providers::messenger::questions::{ApprovalNotice, Prompt, publish};
     let notice = ApprovalNotice {
         agent: lease.agent, user, id: lease.id, work, room, language,
         capability: review.summary.capability_name,

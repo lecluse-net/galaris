@@ -10,10 +10,6 @@ export interface CustomProviderTypeContribution {
   defaultBaseUrl: string
 }
 
-interface ContributionModule {
-  default: CustomProviderTypeContribution
-}
-
 const canonicalOpenAICompatible: CustomProviderTypeContribution = {
   providerType: 'openai_compatible',
   labelKey: 'llm.customOpenAiCompatible',
@@ -26,20 +22,11 @@ const canonicalOpenAICompatible: CustomProviderTypeContribution = {
   defaultBaseUrl: '',
 }
 
-const bridgeModules = import.meta.glob<ContributionModule>(
-  '../../bridge/*/llmProvider.ts',
-  { eager: true },
-)
+export let customProviderTypes = [canonicalOpenAICompatible]
 
-export const customProviderTypes = [
-  canonicalOpenAICompatible,
-  ...Object.values(bridgeModules)
-    .map(module => module.default)
-    .filter(
-      (item): item is CustomProviderTypeContribution =>
-        Boolean(item?.providerType),
-    ),
-]
+export function configureCustomProviderTypes(providers: CustomProviderTypeContribution[]) {
+  customProviderTypes = [canonicalOpenAICompatible, ...providers.filter(item => item?.providerType)]
+}
 
 export function customProviderType(
   providerType: string,

@@ -141,122 +141,63 @@ async fn postgres_memory_agent_goal_source_projections_preserve_revisions_and_sc
     tx.commit().await?;
     projection::enqueue_document_projections(&pool, &[], &[goal]).await?;
     process(&pool, "goal", &goal.to_string()).await?;
-    let (parent, child, revision): (Uuid, Uuid, Value) = sqlx::query_as(
-        "SELECT g.memory_item_id,c.memory_item_id,jsonb_build_array(g.revision,g.updated_at,g.updated_by)
-         FROM public.goals g JOIN public.goal_cycles c ON c.goal_id=g.id
-         JOIN public.memory_links l ON l.source_item_id=c.memory_item_id AND l.target_item_id=g.memory_item_id
-             AND l.relation_type='cycle_of' AND NOT l.suggested
-         WHERE c.id=$1",
-    )
-    .bind(cycle)
-    .fetch_one(&pool)
-    .await?;
+    let (parent, revision): (Uuid, Value) = sqlx::query_as(
+        "SELECT g.memory_item_id,jsonb_build_array(g.revision,g.updated_at,g.updated_by)
+         FROM public.goals g JOIN public.memory_items m ON m.id=g.memory_item_id
+         WHERE g.id=$1 AND m.managed_source_kind='goal' AND m.owner_agent_id=g.agent_id
+            AND m.content LIKE '%Synthetic progress%' AND m.content NOT LIKE '%confirmed%'",
+    ).bind(goal).fetch_one(&pool).await?;
     assert_eq!(revision, initial);
-    // Operator refresh keeps UUIDs unless recreation was explicitly requested.
-    // Exercise both changes in one rollback so the HTTP consumer below still
-    // sees the exact original profile and cycle.
     let mut tx = pool.begin().await?;
     let goal_key = ("goal".to_owned(), goal.to_string());
-    let targets = projection::sources::rebuild::targets(&mut tx, false).await?;
-    assert!(!targets.contains(&goal_key));
-    assert!(
-        projection::sources::rebuild::targets(&mut tx, true)
-            .await?
-            .contains(&goal_key)
-    );
-    sqlx::query("UPDATE public.goal_cycles SET memory_item_id=NULL WHERE id=$1")
-        .bind(cycle)
-        .execute(&mut *tx)
-        .await?;
-    assert!(
-        projection::sources::rebuild::targets(&mut tx, false)
-            .await?
-            .contains(&goal_key)
-    );
+    for all in [false, true] {
+        assert_eq!(projection::sources::rebuild::targets(&mut tx, all).await?.contains(&goal_key), all);
+    }
+    sqlx::query("UPDATE public.goals SET memory_item_id=NULL WHERE id=$1")
+        .bind(goal).execute(&mut *tx).await?;
+    assert!(projection::sources::rebuild::targets(&mut tx, false).await?.contains(&goal_key));
     for recreate in [false, true] {
-        assert!(
-            projection::sources::sync(
-                &mut tx,
-                &json!({"source_kind":"goal","source_id":goal}),
-                recreate
-            )
-            .await
-            .is_ok()
-        );
-        let (p,c):(Uuid,Uuid)=sqlx::query_as(
-            "SELECT g.memory_item_id,c.memory_item_id FROM public.goals g
-             JOIN public.goal_cycles c ON c.goal_id=g.id
-             JOIN public.memory_links l ON l.source_item_id=c.memory_item_id AND l.target_item_id=g.memory_item_id
-               AND l.relation_type='cycle_of' WHERE c.id=$1")
-            .bind(cycle).fetch_one(&mut *tx).await?;
-        assert_eq!(p != parent, recreate);
-        assert_eq!(c != child, recreate);
+        assert!(projection::sources::sync(
+            &mut tx, &json!({"source_kind":"goal","source_id":goal}), recreate
+        ).await.is_ok());
+        let current: Uuid = sqlx::query_scalar("SELECT memory_item_id FROM public.goals WHERE id=$1")
+            .bind(goal).fetch_one(&mut *tx).await?;
+        assert_eq!(current != parent, recreate);
     }
     tx.rollback().await?;
-    let page = browse("cycle")
-        .await?
-        .error_for_status()?
-        .json::<Value>()
-        .await?;
-    assert_eq!(page["hits"][0]["item"]["id"], json!(child), "{page}");
+
+    // A previous release stored a read-only report linked to the Goal.
+    let old_report = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.memory_items
+         (id,owner_agent_id,resource_id,content_hash,source_managed,read_only,managed_source_kind,
+          managed_source_ref,media_type,content,metadata)
+         VALUES($1,$2,$1::uuid::text,repeat('0',64),true,true,'goal_cycle',$3,
+                'text/html','<p>Legacy report</p>',$4)",
+    ).bind(old_report).bind(agent).bind(format!("goal-cycle:{cycle}"))
+        .bind(json!({"goal_id":goal,"goal_cycle_id":cycle})).execute(&pool).await?;
+    sqlx::query(
+        "INSERT INTO public.memory_links(id,source_item_id,target_item_id,relation_type,projection_key,projection_version)
+         VALUES(gen_random_uuid(),$1,$2,'cycle_of','goal.cycle_membership',1)",
+    ).bind(old_report).bind(parent).execute(&pool).await?;
+    assert!(projection::sources::retire_cycle_reports(&pool).await? >= 1);
+    assert_eq!(projection::sources::retire_cycle_reports(&pool).await?, 0);
     sqlx::query(
         "INSERT INTO public.goal_cycles(id,goal_id,sequence)
-        SELECT gen_random_uuid(),$1,seq FROM generate_series(2,101) seq",
-    )
-    .bind(goal)
-    .execute(&pool)
-    .await?;
-    let mut tx = pool.begin().await?;
-    let (stale, _) = projection::sources::rebuild::prune(&mut tx)
-        .await
-        .map_err(|_| "Unexpected prune conflict")?;
-    assert_eq!(stale, 0);
-    assert!(
-        sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM public.memory_items WHERE id=$1)"
-        )
-        .bind(child)
-        .fetch_one(&mut *tx)
-        .await?
-    );
-    // Age alone cannot make a cycle stale. A projection referring to a
-    // missing cycle must still be retired, without deleting its parent.
-    sqlx::query("UPDATE public.memory_items SET managed_source_ref=$2 WHERE id=$1")
-        .bind(child)
-        .bind(format!("goal-cycle:{}", Uuid::new_v4()))
-        .execute(&mut *tx)
-        .await?;
-    let (stale, _) = projection::sources::rebuild::prune(&mut tx)
-        .await
-        .map_err(|_| "Unexpected prune conflict for a missing cycle")?;
-    assert_eq!(stale, 1);
-    let survivors: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM public.memory_items WHERE id IN ($1,$2)")
-            .bind(child)
-            .bind(parent)
-            .fetch_all(&mut *tx)
-            .await?;
-    assert_eq!(survivors, vec![parent]);
-    tx.rollback().await?;
+         SELECT gen_random_uuid(),$1,seq FROM generate_series(2,101) seq",
+    ).bind(goal).execute(&pool).await?;
     projection::enqueue_document_projections(&pool, &[], &[goal]).await?;
     process(&pool, "goal", &goal.to_string()).await?;
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT count(memory_item_id) FROM public.goal_cycles WHERE goal_id=$1"
-        )
-        .bind(goal)
-        .fetch_one(&pool)
-        .await?,
-        101
-    );
-    assert!(
-        sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM public.memory_items WHERE id=$1)"
-        )
-        .bind(child)
-        .fetch_one(&pool)
-        .await?
-    );
+    let counts: (i64, bool, bool, bool) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM public.goal_cycles WHERE goal_id=$1),
+                EXISTS(SELECT FROM public.goals g JOIN public.memory_items m ON g.memory_item_id=m.id
+                    WHERE g.id=$1 AND m.id=$2),
+                EXISTS(SELECT FROM public.memory_items WHERE owner_agent_id=$3 AND managed_source_kind='goal_cycle'),
+                EXISTS(SELECT FROM public.memory_links WHERE source_item_id=$4)",
+    ).bind(goal).bind(parent).bind(agent).bind(old_report).fetch_one(&pool).await?;
+    assert_eq!(counts, (101, true, false, false));
+    let page = browse("confirmed").await?.error_for_status()?.json::<Value>().await?;
+    assert!(page["hits"].as_array().unwrap().is_empty(), "{page}");
     sqlx::query("UPDATE public.goals SET deleted_at=now() WHERE id=$1")
         .bind(goal)
         .execute(&pool)

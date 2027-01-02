@@ -141,7 +141,7 @@ impl<'a> ProfileRoute<'a> {
             "conversation" => {
                 let claim = if purpose == "conversation.text" && is_text_request(request) {
                     authority.native_chat_claim()?
-                } else if crate::app::conversation::work_command::worker::is_preparation_operation(
+                } else if (crate::app::inference::source_requests::sources().preparation_operation)(
                     operation.id,
                     request,
                     authority,
@@ -238,7 +238,7 @@ pub(super) async fn lock_native_alternate(
     if admission.provider_code != Some(crate::modules::SUBSCRIPTION.code)
         || admission.priority != 1
         || !proof.native_round_source().is_some_and(|source| {
-            source.matches_journal(operation.id, authority, admission.agent_id, &request)
+            <crate::inference_bindings::Bindings as crate::app::inference::round_requests::RoundSources>::matches_journal(source, operation.id, authority, admission.agent_id, &request)
         })
     {
         return Err(StoreError::Conflict("Invalid native alternate source"));

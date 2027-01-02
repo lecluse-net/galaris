@@ -50,7 +50,7 @@ pub(super) async fn publisher(
     Ok(())
 }
 
-pub(crate) async fn publish(servers: Vec<IceServer>) -> Result<(Peer, String, Audio), Error> {
+pub async fn publish(servers: Vec<IceServer>) -> Result<(Peer, String, Audio), Error> {
     let (peer, audio) = open(servers, 111, Direction::Publish).await?;
     let offer = peer
         .0
@@ -62,7 +62,7 @@ pub(crate) async fn publish(servers: Vec<IceServer>) -> Result<(Peer, String, Au
     Ok((peer, sdp, audio))
 }
 
-pub(crate) async fn subscribe(
+pub async fn subscribe(
     sdp: &str,
     servers: Vec<IceServer>,
 ) -> Result<(Peer, String, Audio), Error> {

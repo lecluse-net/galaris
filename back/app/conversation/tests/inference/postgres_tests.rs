@@ -15,7 +15,7 @@ use crate::{
             embedded_limit::{LimitError, enforce},
             store::InferenceAuthority,
         },
-        orchestration::work::inference::{WorkClaim, WorkDriver, WorkStep, authorize_work, authorize_work_step},
+        conversation::execution_port::work::inference::{WorkClaim, WorkDriver, WorkStep, authorize_work, authorize_work_step},
     },
     core::{database, settings::Settings},
 };
@@ -636,8 +636,8 @@ async fn assert_directory_boundaries(
     service: i32,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use crate::app::{
-        orchestration::checkpoint::effects::{EffectCall, EffectPolicy},
-        mcp::native::{self, Context, Outcome},
+        conversation::execution_port::checkpoint::effects::{EffectCall, EffectPolicy},
+        conversation::mcp_port::native::{self, Context, Outcome},
     };
     use crate::core::crypto::Encryption;
     use sqlx::Acquire;
@@ -1084,7 +1084,7 @@ async fn assert_directory_boundaries(
         let target = native_input::text_target(&mut reads, room, requester)
             .await?
             .unwrap();
-        use crate::app::mcp::native::conversation_approval as decision;
+        use crate::app::conversation::mcp_port::native::conversation_approval as decision;
         use crate::core::user::{Actor, Profile};
         let actor = Actor {
             user: Profile {

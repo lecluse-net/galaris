@@ -228,3 +228,9 @@ pub async fn visible_mail_runs(
 }
 
 pub const TOOL_INVENTORY: &str = include_str!("tools.json");
+
+#[cfg(all(test, galaris_server))]
+pub(crate) mod execution_port;
+#[cfg(all(test, galaris_server))]
+#[path = "tests/journey_ports.rs"]
+pub(crate) mod journey_ports;

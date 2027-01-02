@@ -35,9 +35,4 @@ pub fn discovery_routes(host: String) -> axum::Router<crate::core::http::AppStat
 #[cfg(test)]
 mod tests;
 
-/// Integration tests temporarily point the shared disposable database at
-/// their own local provider. Keep these fixtures isolated from one another.
-#[cfg(test)]
-pub static TEST_SETTINGS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 pub const MODULE_NAME: &str = "bridge.n8n";

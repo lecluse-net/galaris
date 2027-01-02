@@ -1,5 +1,5 @@
 use crate::app::{
-    orchestration::claude::{ToolContinuation, ToolDecision},
+    conversation::execution_port::claude::{ToolContinuation, ToolDecision},
     inference::contracts::AIResult,
     services::team_directory::approval::{ApprovalOutcome, ApprovalStatus},
 };

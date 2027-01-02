@@ -6,7 +6,7 @@ use super::{
     create, thumbnail,
 };
 use crate::{
-    app::{dream, file_share::thumbnail_cache as cache},
+    app::file_share::thumbnail_cache as cache,
     core::{
         editorial::fragment::{Profile, escape_text, normalize_fragment},
         http::{ApiError, AppState},
@@ -124,12 +124,12 @@ impl Reader<'_> {
     }
 
     async fn capture(&self, url: &Url) -> Option<Vec<u8>> {
-        let settings = dream::thumbnail_settings(&self.state.pool).await.ok()?;
+        let settings = (thumbnail::renderer().settings)(&self.state.pool).await.ok()?;
         let owner = match self.agent {
             Some(id) => json!({"agent_id":id}),
             None => json!({"user_id":self.actor.user.id}),
         };
-        dream::capture_thumbnail(settings, owner, Some(url.as_str()), &[])
+        (thumbnail::renderer().capture)(settings, owner, Some(url.as_str()), &[])
             .await
             .ok()
     }

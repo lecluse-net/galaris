@@ -1,4 +1,5 @@
 use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
 #[test]
 fn onebot_file_responses_obey_the_callers_limit_and_match_the_receipt() {
     let large = vec![b'x'; 4 * 1024 * 1024 + 1];

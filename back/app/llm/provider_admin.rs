@@ -175,9 +175,7 @@ pub(super) fn not_found(id: i32) -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, format!("Provider {id} not found"))
 }
 
-pub(super) fn invalid(detail: impl Into<String>) -> ApiError {
-    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, detail)
-}
+pub(super) use super::catalog::resources::{clean_url, invalid};
 
 pub(super) async fn list(pool: &PgPool, active_only: bool) -> Result<Vec<Provider<bool>>, ApiError> {
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -618,22 +616,6 @@ fn pin_signed(
     provider.base_url.clone_from(&profile.base_url);
     provider.transcription_base_url = None;
     Ok(())
-}
-
-pub(super) fn clean_url(input: &str) -> Result<String, ApiError> {
-    let text = input.trim().trim_end_matches('/');
-    let url = url::Url::parse(text).map_err(|_| invalid("Invalid provider URL"))?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || text.chars().count() > 500
-    {
-        return Err(invalid("Invalid provider URL"));
-    }
-    Ok(text.to_owned())
 }
 
 fn new_provider(

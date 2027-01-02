@@ -1,7 +1,7 @@
 //! Lexical search over one explicitly addressed Skills hierarchy. The caller
 //! holds the live catalogue and membership locks through the blocking scan.
 use super::{catalogue_for, failure, package_descriptor, route, skill_file};
-use crate::app::{inference::contracts::InferenceError, skill::files::Package};
+use crate::app::{inference::contracts::InferenceError, file_share::providers::skill::files::Package};
 use crate::app::file_share::archive_read::{excerpt, fold};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};

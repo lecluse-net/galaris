@@ -53,7 +53,7 @@ pub(crate) async fn catalogue_locations(
          SELECT current_entry.*,e.descriptor,e.id AS location_id,e.source_version,e.file_sha256
          FROM ({}) current_entry JOIN public.file_catalog_entries e ON e.id=current_entry.id
          CROSS JOIN args WHERE current_entry.node_id=args.item ORDER BY current_entry.id",
-        crate::app::messenger::with_archive_accounts(catalogue_entries_sql(), "$7::jsonb")
+        crate::app::file_share::providers::messenger::with_archive_accounts(catalogue_entries_sql(), "$7::jsonb")
     ));
     sqlx::query_as(FILES.as_str())
         .bind(agent)
@@ -119,19 +119,19 @@ pub(crate) async fn probe_catalogue(
     agent: i32,
     mail: bool,
     candidates: &[CatalogueEntry],
-    verified: &[crate::app::messenger::VerifiedArchive],
+    verified: &[crate::app::file_share::providers::messenger::VerifiedArchive],
 ) -> Result<Vec<CatalogueEntry>, CatalogueProbeError> {
     let mut db = pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
-    let archives = crate::app::messenger::archived_accounts(&mut db, agent, encryption, verified).await?;
+    let archives = crate::app::file_share::providers::messenger::archived_accounts(&mut db, agent, encryption, verified).await?;
     // The shared catalogue relation uses $5 because Browse also binds its
     // criteria, offset and limit. Keep the same relation for rebinding here.
     static PROOFS: LazyLock<String> = LazyLock::new(|| format!(
         "WITH inputs AS (SELECT $2::uuid[] AS ids, $3::integer, $4::integer)
          SELECT observed.* FROM ({}) observed CROSS JOIN inputs
          WHERE observed.id = ANY(inputs.ids)",
-        crate::app::messenger::with_archive_accounts(catalogue_entries_sql(), "$7::jsonb"),
+        crate::app::file_share::providers::messenger::with_archive_accounts(catalogue_entries_sql(), "$7::jsonb"),
     ));
     let ids: Vec<_> = candidates.iter().map(|candidate| candidate.id).collect();
     let live: BTreeMap<_, _> = sqlx::query_as::<_, CatalogueEntry>(PROOFS.as_str())
@@ -175,7 +175,7 @@ pub(crate) async fn probe_catalogue(
                 .or_insert_with(Vec::new).push(entry);
         }
         let messages: Vec<_> = parts.keys().map(|(id, uri)| (*id, uri.as_str())).collect();
-        let probes = crate::bridge::mail::indexed::prepare_many(&mut db, agent, &messages, key).await?;
+        let probes = crate::app::file_share::providers::mail::indexed::prepare_many(&mut db, agent, &messages, key).await?;
         for ((id, uri), check) in probes {
             let Some(entries) = parts.remove(&(id, uri)) else { continue };
             // Every MIME part passed its own retained-content check. Fan out

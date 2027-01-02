@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::{
-    app::memory::{CleanupRoots, protect_document_cleanup, protect_storage_orphan},
+    app::document::memory_port::{CleanupRoots, protect_document_cleanup, protect_storage_orphan},
     core::storage::{self, PurgeError},
 };
 

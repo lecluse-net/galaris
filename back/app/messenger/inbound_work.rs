@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 /// An archived inbound Work still consumes the original dispatch. A missing
 /// live link in a human journal is never proof that dispatch can start over.
-pub(crate) async fn already_dispatched(
+pub async fn already_dispatched(
     db: &mut PgConnection,
     platform: &str,
     source: InboundRoom<'_>,
@@ -25,16 +25,16 @@ pub(crate) async fn already_dispatched(
     .await
 }
 
-pub(crate) struct InboundRoom<'a> {
-    pub(crate) connection_id: i32,
-    pub(crate) room: &'a str,
-    pub(crate) agent_id: i32,
+pub struct InboundRoom<'a> {
+    pub connection_id: i32,
+    pub room: &'a str,
+    pub agent_id: i32,
 }
 
 /// Outputs follow input order. Callers must already have scoped their journal
 /// page and checked the viewer's Work privileges. This port cannot create a
 /// Work item, admit a Messenger observation or confer authority to read one.
-pub(crate) async fn live_work_for_inbound_rooms(
+pub async fn live_work_for_inbound_rooms(
     db: &mut PgConnection,
     platform: &str,
     rooms: &[InboundRoom<'_>],
@@ -73,7 +73,7 @@ pub(crate) async fn live_work_for_inbound_rooms(
 /// Resolve both local identities from the admission journal. The raw recipient
 /// on an inbound message is the service's external ID, never its local UUID.
 #[derive(sqlx::FromRow)]
-pub(crate) struct PeerExchange {
+pub struct PeerExchange {
     pub sender_agent: i32,
     pub recipient_agent: i32,
     pub recipient: Uuid,
@@ -82,7 +82,7 @@ pub(crate) struct PeerExchange {
     pub room: Uuid,
 }
 
-pub(crate) async fn peer_exchange(
+pub async fn peer_exchange(
     db: &mut PgConnection,
     message: Uuid,
 ) -> Result<Option<PeerExchange>, sqlx::Error> {
@@ -103,7 +103,7 @@ pub(crate) async fn peer_exchange(
 /// Identity comes from the admitted journal and the live room, never from
 /// sender flags in a remote payload. This projection grants no delivery rights.
 #[derive(sqlx::FromRow)]
-pub(crate) struct DispatchAnchor {
+pub struct DispatchAnchor {
     pub peer: Option<i32>,
     pub requester: Option<i32>,
     pub objective: String,
@@ -114,7 +114,7 @@ pub(crate) struct DispatchAnchor {
     service: i32,
 }
 
-pub(crate) async fn dispatch_anchor(
+pub async fn dispatch_anchor(
     db: &mut PgConnection,
     room: Uuid,
     recipient: i32,
@@ -147,7 +147,7 @@ pub(crate) async fn dispatch_anchor(
 impl DispatchAnchor {
     /// Only persisted senders, newest first. Include human rows so they
     /// terminate the autonomous chain, even when dispatch runs late.
-    pub(crate) async fn recent_senders(
+    pub async fn recent_senders(
         &self,
         db: &mut PgConnection,
         limit: i64,

@@ -14,3 +14,7 @@ mod app {
 #[path = "mod.rs"]
 mod n8n;
 pub use n8n::*;
+
+#[cfg(test)]
+#[path = "tests/settings.rs"]
+mod external_provider_fixture;

@@ -1,6 +1,9 @@
 import './workspaceBindings'
 import { registerSourceKeys } from '@/app/chat/sourcePresentation'
+import { configureCustomProviderTypes, type CustomProviderTypeContribution } from '@/app/llm/customProviderTypes'
+import { configureServiceParameterChoices, type ServiceParameterChoices } from '@/app/services/parameterChoices'
 import { registerConnectionParams } from '@/app/services/presentation'
+import { configureWorkDiagnostics, type WorkDiagnosticsContribution } from '@/app/work/diagnostics'
 import { configureProfile } from '@/core/authorize/session'
 import { AccountDeletionCard, MfaSettings, PasswordSettingsForm, useAuthStore } from '@/core/user'
 import { navigationIcon } from '@/core/navigation/icons'
@@ -38,6 +41,9 @@ for (const [path, access] of Object.entries(policies)) {
 }
 
 fontBrands.push(...active(import.meta.glob<FontBrand>('../bridge/*/brand.json', { eager: true, import: 'default' })))
+configureCustomProviderTypes(Object.values(import.meta.glob<CustomProviderTypeContribution>('../bridge/*/llmProvider.ts', { eager: true, import: 'default' })))
+configureServiceParameterChoices(Object.values(import.meta.glob<ServiceParameterChoices>('./serviceParameterChoices.ts'))[0])
+configureWorkDiagnostics(Object.values(import.meta.glob<WorkDiagnosticsContribution>('./workDiagnostics.ts', { eager: true, import: 'default' }))[0])
 configureProfile({ useAuthStore, AccountDeletionCard, MfaSettings, PasswordSettingsForm, navigationIcon })
 configureNavigation(modules, import.meta.glob<NavigationModule>('@/**/navigation.ts', { eager: true }))
 configureSettings(Object.values(import.meta.glob<SettingsModule>(['../app/*/settings.ts', '../bridge/*/settings.ts'], { eager: true })))

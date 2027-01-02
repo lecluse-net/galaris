@@ -1,17 +1,6 @@
 //! Translate only server-owned approval records and the native receipt journal.
 //! Neither model prose nor a pending authorization is evidence of a mutation.
 use super::{StoreError, notify_changed, record_control};
-#[cfg(test)]
-use super::InferenceStore;
-#[cfg(test)]
-use crate::{
-    app::{
-        inference::contracts::InferenceError,
-        messenger::choices,
-        services::{authorization_read, team_directory::approval::lock_human_privilege},
-    },
-    core::{crypto::Encryption, user::Actor},
-};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection, Postgres, Transaction};
@@ -278,48 +267,8 @@ pub(crate) async fn decision_in(
     Ok(())
 }
 
-/// Revalidate the live reviewer before reading a receipt as well as before
-/// recording a new decision. Services verifies the exact proposal separately.
 #[cfg(test)]
-pub(crate) async fn authorize_respond(tx: &mut Tx<'_>, actor: &Actor) -> Result<(), &'static str> {
-    let role = actor
-        .role_id
-        .filter(|role| *role > 0 && actor.web_session)
-        .ok_or("forbidden")?;
-    if lock_human_privilege(tx, actor, role, "PERMISSION_DECIDE")
-        .await
-        .map_err(|error| error.code())?
-    {
-        Ok(())
-    } else {
-        Err("forbidden")
-    }
-}
-
-#[cfg(test)]
-pub(crate) async fn respond(
-    tx: &mut Tx<'_>,
-    _store: &InferenceStore,
-    key: Option<&Encryption>,
-    actor: &Actor,
-    inference: Uuid,
-    wait: Uuid,
-    answer: &Value,
-) -> Result<(), &'static str> {
-    if answer["kind"] == "clarification" {
-        // Chat creates clarification interactions only after the Work
-        // inference terminates. Its answer opens a new domain attempt.
-        return Err("wait_closed");
-    }
-    if answer["kind"] != "approval" {
-        return Err("invalid_request");
-    }
-    let approved = match answer["decision"].as_str() {
-        Some("approve") => true,
-        Some("deny") => false,
-        _ => return Err("invalid_request"),
-    };
-    let remember = answer["remember"].as_bool().unwrap_or(false);
+pub(crate) async fn check_reviewer(tx: &mut Tx<'_>, inference: Uuid, wait: Uuid, user: i32, remember: bool) -> Result<(), &'static str> {
     let attempt = sqlx::query_scalar(
         "SELECT a.id FROM llm_inferences i
         JOIN llm_inference_attempts a ON a.inference_id=i.id AND a.number=i.generation
@@ -336,28 +285,10 @@ pub(crate) async fn respond(
         .into_iter()
         .find(|r| r.id == wait && r.status == "pending")
         .ok_or("wait_closed")?;
-    if request.reviewer != actor.user.id || (remember && !request.remember) {
+    if request.reviewer != user || (remember && !request.remember) {
         return Err("forbidden");
     }
-    let scope = authorization_read::Scope {
-        viewer: actor.user.id,
-        manage_all: false,
-    };
-    match Box::pin(authorization_read::answer(
-        tx, key, scope, actor, wait, approved, remember,
-    ))
-    .await
-    {
-        Ok(Some(true)) => {
-            choices::sync_authorizations(tx, Some(wait))
-                .await
-                .map_err(|_| "storage")?;
-            Ok(())
-        }
-        Ok(Some(false)) => Err("wait_closed"),
-        Ok(None) | Err(InferenceError::Forbidden) => Err("forbidden"),
-        Err(_) => Err("storage"),
-    }
+    Ok(())
 }
 
 // Called with the expired inference and attempt locked. Only resume a local

@@ -8,6 +8,12 @@ rust-version = "1.100.1"
 publish = false
 
 [workspace.dependencies]
+opus-rs = "=0.1.42"
+rtc = { version = "=0.21.4", default-features = false, features = ["crypto-ring"] }
+webrtc = { version = "=0.21.4", default-features = false, features = ["runtime-tokio", "crypto-ring"] }
+rrule = { version = "0.14.0", features = ["exrule"] }
+rig-reqwest = { version = "=0.45.0", default-features = false }
+rig-core = { version = "=0.45.0", default-features = false }
 pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["html"] }
 caseless = "=0.2.2"
 zip = { version = "=9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
@@ -90,28 +96,87 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(galaris_coverage)'] }
 serde_json.workspace = true
 
 [dependencies]
-galaris-app-documentation = { path = "app/documentation" }
-galaris-app-plugin = { path = "app/plugin" }
-galaris-bridge-samba = { path = "bridge/samba" }
+galaris-app-agent = { path = "app/agent" }
+galaris-app-audio = { path = "app/audio" }
+galaris-app-browser = { path = "app/browser" }
+galaris-app-calendar = { path = "app/calendar" }
+galaris-app-chat = { path = "app/chat" }
+galaris-app-code = { path = "app/code" }
+galaris-app-code-server = { path = "app/code_server" }
+galaris-app-connection = { path = "app/connection" }
+galaris-app-console = { path = "app/console" }
+galaris-app-contact = { path = "app/contact" }
+galaris-app-conversation = { path = "app/conversation" }
+galaris-app-dashboard = { path = "app/dashboard" }
+galaris-app-dataset = { path = "app/dataset" }
 galaris-app-dispatch = { path = "app/dispatch" }
-galaris-bridge-affine = { path = "bridge/affine" }
-galaris-bridge-models-dev = { path = "bridge/models_dev" }
-galaris-bridge-n8n = { path = "bridge/n8n" }
+galaris-app-document = { path = "app/document" }
+galaris-app-documentation = { path = "app/documentation" }
+galaris-app-dream = { path = "app/dream" }
+galaris-app-file-share = { path = "app/file_share" }
+galaris-app-goal = { path = "app/goal" }
+galaris-app-harnesses = { path = "app/harnesses" }
+galaris-app-image = { path = "app/image" }
+galaris-app-incident = { path = "app/incident" }
+galaris-app-inference = { path = "app/inference" }
+galaris-app-lab = { path = "app/lab" }
+galaris-app-llm = { path = "app/llm" }
+galaris-app-mcp = { path = "app/mcp" }
+galaris-app-memory = { path = "app/memory" }
+galaris-app-messenger = { path = "app/messenger" }
+galaris-app-multimedia = { path = "app/multimedia" }
+galaris-app-onboarding = { path = "app/onboarding" }
+galaris-app-orchestration = { path = "app/orchestration" }
+galaris-app-plugin = { path = "app/plugin" }
 galaris-app-process = { path = "app/process" }
 galaris-app-process-runner = { path = "app/process_runner" }
+galaris-app-project = { path = "app/project" }
+galaris-app-rest = { path = "app/rest" }
+galaris-app-services = { path = "app/services" }
+galaris-app-share = { path = "app/share" }
+galaris-app-signals = { path = "app/signals" }
+galaris-app-skill = { path = "app/skill" }
+galaris-app-tools = { path = "app/tools" }
+galaris-app-topic = { path = "app/topic" }
+galaris-app-voice = { path = "app/voice" }
+galaris-app-work = { path = "app/work" }
+galaris-bridge-affine = { path = "bridge/affine" }
+galaris-bridge-anthropic = { path = "bridge/anthropic" }
+galaris-bridge-azure-speech = { path = "bridge/azure_speech" }
+galaris-bridge-cerebras = { path = "bridge/cerebras" }
+galaris-bridge-claude-agent = { path = "bridge/claude_agent" }
+galaris-bridge-cohere = { path = "bridge/cohere" }
+galaris-bridge-deepseek = { path = "bridge/deepseek" }
+galaris-bridge-elevenlabs = { path = "bridge/elevenlabs" }
+galaris-bridge-fireworks = { path = "bridge/fireworks" }
+galaris-bridge-google = { path = "bridge/google" }
+galaris-bridge-groq = { path = "bridge/groq" }
+galaris-bridge-huggingface = { path = "bridge/huggingface" }
+galaris-bridge-mail = { path = "bridge/mail" }
+galaris-bridge-mammouth = { path = "bridge/mammouth" }
+galaris-bridge-matrix = { path = "bridge/matrix" }
+galaris-bridge-mistral = { path = "bridge/mistral" }
+galaris-bridge-models-dev = { path = "bridge/models_dev" }
+galaris-bridge-n8n = { path = "bridge/n8n" }
 galaris-bridge-nextcloud = { path = "bridge/nextcloud" } # discovered
+galaris-bridge-nvidia = { path = "bridge/nvidia" }
+galaris-bridge-ollama = { path = "bridge/ollama" }
+galaris-bridge-one-bot = { path = "bridge/one_bot" }
+galaris-bridge-openai = { path = "bridge/openai" }
+galaris-bridge-openai-messages = { path = "bridge/openai_messages" }
+galaris-bridge-openrouter = { path = "bridge/openrouter" }
+galaris-bridge-perplexity = { path = "bridge/perplexity" }
+galaris-bridge-rig = { path = "bridge/rig" }
+galaris-bridge-samba = { path = "bridge/samba" }
+galaris-bridge-sunoapi = { path = "bridge/sunoapi" }
+galaris-bridge-systemone = { path = "bridge/systemone" }
+galaris-bridge-telegram = { path = "bridge/telegram" }
+galaris-bridge-together = { path = "bridge/together" }
+galaris-bridge-vscode = { path = "bridge/vscode" }
+galaris-bridge-whatsapp = { path = "bridge/whatsapp" }
+galaris-bridge-xai = { path = "bridge/xai" }
 dbadmin = { path = "core/dbadmin" }
 http = "1.6.0"
-galaris-app-audio = { path = "app/audio" }
-galaris-app-agent = { path = "app/agent" }
-galaris-app-browser = { path = "app/browser" }
-galaris-app-connection = { path = "app/connection" }
-galaris-app-dashboard = { path = "app/dashboard" }
-galaris-app-share = { path = "app/share" }
-galaris-app-incident = { path = "app/incident" }
-galaris-app-signals = { path = "app/signals" }
-galaris-app-tools = { path = "app/tools" }
-galaris-app-rest = { path = "app/rest" }
 galaris-core-authorize = { path = "core/authorize" }
 galaris-core-storage = { path = "core/storage" }
 galaris-core-websocket = { path = "core/websocket" }
@@ -133,9 +198,9 @@ galaris-core-util = { path = "core/util" }
 
 tar.workspace = true
 async-trait.workspace = true
-opus-rs = "=0.1.42"
-rtc = { version = "=0.21.4", default-features = false, features = ["crypto-ring"] }
-webrtc = { version = "=0.21.4", default-features = false, features = ["runtime-tokio", "crypto-ring"] }
+opus-rs.workspace = true
+rtc.workspace = true
+webrtc.workspace = true
 ammonia.workspace = true
 async-stream.workspace = true
 axum.workspace = true
@@ -170,11 +235,11 @@ png = "0.18.1"
 pulldown-cmark.workspace = true
 regex.workspace = true
 reqwest.workspace = true
-rig-core = { version = "=0.45.0", default-features = false }
-rig-reqwest = { version = "=0.45.0", default-features = false }
+rig-core.workspace = true
+rig-reqwest.workspace = true
 ring = "=0.17.14"
 roxmltree.workspace = true
-rrule = { version = "0.14.0", features = ["exrule"] }
+rrule.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
 scraper.workspace = true

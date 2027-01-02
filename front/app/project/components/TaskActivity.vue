@@ -171,7 +171,7 @@ async function publish() {
 }
 </script>
 
-<style scoped src="../../chat/conversationBackground.css"></style>
+<style scoped src="../../../core/util/conversationBackground.css"></style>
 <style scoped>
 td { overflow-wrap: anywhere; }
 .notes-layout {

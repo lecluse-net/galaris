@@ -381,7 +381,7 @@ fn messenger_binding(
     encryption: Option<&Encryption>,
 ) -> Result<(), Rejection> {
     let service = config["service"].as_str().unwrap_or_default().to_owned();
-    let spec = crate::app::messenger::bridge_definition(&service)
+    let spec = crate::app::services::providers::messenger::bridge_definition(&service)
         .ok_or_else(|| bad(format!("Unknown Messenger bridge: {service}")))?;
     for (field, map) in [("settings", "settings"), ("params", "param_map")] {
         let definitions = spec[field]

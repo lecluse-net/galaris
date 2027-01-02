@@ -2,7 +2,7 @@
 //! Once an effect is committed the input cannot be submitted as a new turn.
 use super::*;
 use crate::app::inference::store::files;
-use crate::app::mcp::native::{self, Binding, Context, ToolReceipt};
+use crate::app::conversation::mcp_port::native::{self, Binding, Context, ToolReceipt};
 
 /// Existing encrypted directories contain the first three fields only.
 #[derive(serde::Deserialize)]
@@ -151,7 +151,7 @@ pub(crate) async fn record(
     }
     let changed = reads.iter().any(|receipt| {
         !receipt.rejected
-            && receipt.call.policy != crate::app::orchestration::checkpoint::effects::EffectPolicy::Read
+            && receipt.call.policy != crate::app::conversation::execution_port::checkpoint::effects::EffectPolicy::Read
     });
     if changed && !matches!(context, Context::Conversation { .. }) {
         return Err(InferenceError::Forbidden);

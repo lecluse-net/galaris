@@ -160,7 +160,7 @@ async fn retire(
         }
         manager_projection::revoke_document(tx, id, target.share_id).await?;
         forget(tx, id, actor.user.id).await?;
-        crate::app::memory::stage_document_structure(tx, &[id], &[]).await?;
+        crate::app::document::memory_port::stage_document_structure(tx, &[id], &[]).await?;
     }
     websocket::notify(tx,crate::app::document::events::DELETED,None,json!({
         "id":id,"node_kind":"document","owner_agent_id":target.owner_agent_id,

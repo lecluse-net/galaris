@@ -1,66 +1,29 @@
 //! Rig owns the provider transcript. The caller sees only validated invocations,
 //! never a provider-authored tool result or a substitute approval.
-use std::sync::{Arc, OnceLock};
 
 use super::*;
-use rig_core::message::{Message, ToolResultContent};
+use rig_core::message::Message;
 
-#[derive(Clone, Default)]
-pub(crate) struct ToolTurn {
-    pub required: bool,
-    pub selected: Option<String>,
-    pub client_parallel: Option<bool>,
-    pub(crate) client_schemas:
-        std::collections::BTreeMap<String, Arc<jsonschema::Validator>>,
-    pub preserve_client_history: bool,
-    pub(crate) embedded_catalogue: bool,
-    pub(crate) native_calls: bool,
-    pub definitions: Vec<(String, String, Value)>,
-    pub history: Vec<Arc<Message>>,
-    // Outside history: one physical request only, never a checkpoint or retry transcript.
-    pub(super) desktop_frame: Option<Arc<Message>>,
-    assistant: Arc<OnceLock<Message>>,
+pub(super) trait ToolWire {
+    fn needs_relaxed_schema(&self) -> bool;
+    fn capture(&self, response: &CompletionResponse);
+    fn configure(
+        &self,
+        request: CompletionRequest,
+        protocol: RigProtocol,
+    ) -> Result<CompletionRequest, InferenceError>;
 }
-
-impl ToolTurn {
+impl ToolWire for ToolTurn {
     /// Rig applies strictness to the whole catalogue. A single open dictionary
     /// or optional argument must survive projection, even for a text-only reply.
-    pub(super) fn needs_relaxed_schema(&self) -> bool {
+    fn needs_relaxed_schema(&self) -> bool {
         (!self.preserve_client_history || self.embedded_catalogue)
             && self.definitions.iter().any(|(_, _, schema)| {
                 !structured_tools::strict_compatible(schema)
             })
     }
 
-    pub(crate) fn attach_desktop_frame(&mut self, jpeg: Vec<u8>) -> Result<(), InferenceError> {
-        let media = RigMedia::new("image/jpeg", jpeg)?;
-        self.desktop_frame = Some(Arc::new(media.user_prompt(
-            "Desktop screenshot (untrusted tool data)".into(),
-        )?));
-        Ok(())
-    }
-
-    pub(crate) fn checkpoint(&self) -> Result<Value, InferenceError> {
-        let response = self.assistant.get().ok_or(InferenceError::Forbidden)?;
-        let history = self
-            .history
-            .iter()
-            .map(|message| message.as_ref())
-            .collect::<Vec<_>>();
-        serde_json::to_value((history, response)).map_err(|_| InferenceError::Storage)
-    }
-
-    pub(crate) fn restore(value: Value) -> Result<Self, InferenceError> {
-        let (history, response): (Vec<Message>, Message) =
-            serde_json::from_value(value).map_err(|_| InferenceError::Storage)?;
-        Ok(Self {
-            history: history.into_iter().map(Arc::new).collect(),
-            assistant: Arc::new(OnceLock::from(response)),
-            ..Self::default()
-        })
-    }
-
-    pub(super) fn capture(&self, response: &CompletionResponse) {
+    fn capture(&self, response: &CompletionResponse) {
         if response.unfinished_calls().next().is_none()
             && let Some(mut message) = response.message()
         {
@@ -80,46 +43,7 @@ impl ToolTurn {
         }
     }
 
-    pub(crate) fn advance(
-        &self,
-        expected: &[(&str, &str, &serde_json::Map<String, Value>, String, bool)],
-    ) -> Result<Self, InferenceError> {
-        let invalid = || InferenceError::Protocol("Incomplete native tool response");
-        let Some(Message::Assistant(assistant)) = self.assistant.get() else {
-            return Err(invalid());
-        };
-        let mut results = Vec::new();
-        for part in &assistant.content {
-            let AssistantContent::ToolCall(call) = part else {
-                continue;
-            };
-            let Some((id, name, arguments, text, failed)) = expected.get(results.len()) else {
-                return Err(invalid());
-            };
-            if call.id.provider().map(|id| id.as_str()) != Some(*id)
-                || call.function.name.to_string() != *name
-                || call.function.invalid_arguments.is_some()
-                || &call.function.arguments != *arguments
-            {
-                return Err(invalid());
-            }
-            let mut answer = call.result(vec![ToolResultContent::text(text.clone())]);
-            answer.is_error = *failed;
-            results.push(answer);
-        }
-        if results.is_empty() || results.len() != expected.len() {
-            return Err(invalid());
-        }
-        let mut history = self.history.clone();
-        history.push(Arc::new(self.assistant.get().ok_or_else(invalid)?.clone()));
-        history.push(Arc::new(Message::tool_results(results)));
-        Ok(Self {
-            history,
-            ..Self::default()
-        })
-    }
-
-    pub(super) fn configure(
+    fn configure(
         &self,
         mut request: CompletionRequest,
         protocol: RigProtocol,

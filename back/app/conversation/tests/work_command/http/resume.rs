@@ -63,8 +63,8 @@ async fn postgres_chat_http_work_resume_survives_restart_without_duplicate_attem
         shutdown: shutdown.clone(),
     };
     crate::signal_integration::test_work_listener(state.clone()).await;
-    let app = message_router::routes()
-        .merge(crate::app::orchestration::work::native_router::routes())
+    let app = crate::chat_fixture::messages()
+        .merge(crate::app::conversation::execution_port::work::native_router::routes())
         .merge(crate::app::inference::embedded_anthropic::routes())
         .with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8000")

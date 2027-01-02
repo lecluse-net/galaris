@@ -5,7 +5,7 @@
 `app.calendar` owns the canonical model for internal and external calendars. Each user and
 each agent has a system **Agenda** (`calendar`) created automatically without an external account.
 It cannot be disabled or deleted. Legacy additional internal agendas remain accessible, but
-new ones cannot be created. `bridge.calendar` adapts CalDAV, Google Calendar, Microsoft 365 /
+new ones cannot be created. `app.calendar` adapts CalDAV, Google Calendar, Microsoft 365 /
 Outlook, iCloud and iCalendar subscriptions. Canonical events remain **iCalendar** (`VEVENT`, recurrence rules, exceptions and `VALARM`). An iCalendar
 file subscription is read-only.
 

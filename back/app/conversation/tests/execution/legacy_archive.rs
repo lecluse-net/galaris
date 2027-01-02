@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     app::{
-        chat::message_router, inference::transport::provider_transport,
+        inference::transport::provider_transport,
         messenger::native_resources::image_fixture::{PNG, publish_image},
     },
     core::{params, storage::configured_image_root},
@@ -130,7 +130,7 @@ async fn rebuild_python_history(with_checkout: bool) {
             fence.clone(),
             pause_at_gateway,
         ))
-        .merge(message_router::routes())
+        .merge(crate::chat_fixture::messages())
         .with_state(AppState {
             pool: pool.clone(),
             secure_cookies: false,

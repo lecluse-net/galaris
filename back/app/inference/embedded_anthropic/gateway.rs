@@ -1,5 +1,8 @@
+use crate::app::inference::rig::ModelDriver;
 use crate::app::inference::work_calls::WorkCalls;
 use crate::modules::Turns;
+use crate::inference_bindings::Bindings;
+use crate::app::inference::tool_adapter::ToolAdapter;
 use std::{convert::Infallible, future::Future, net::SocketAddr, time::Duration};
 
 use axum::{
@@ -267,7 +270,7 @@ async fn messages(
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::ACCEPT, SSE)
         .body(wire);
-    let request = with_sdk_betas(request, &headers)?;
+    let request = with_sdk_betas(request, &headers).map_err(InferenceError::from)?;
     let (call_id, mut pending) =
         admit_generation(state, origin, authority, &model, body, tools, fallback.as_ref()).await?;
     let upstream = pending.await_transport(async { request.send().await.map_err(transport_error) }).await;
@@ -345,7 +348,7 @@ async fn admit_generation(
     // hold the provider's last permit. A refusal by any other guard is final.
     let ticket = Ticket::embedded(authority.requester_user_id, authority.run_id, model.provider_id);
     let mut control = match authority.origin {
-        InferenceOrigin::Work { work_id, .. } => Some(crate::app::work::Control::subscribe(&state.pool, work_id)),
+        InferenceOrigin::Work { work_id, .. } => Some((crate::app::inference::source_requests::sources().work_control)(&state.pool, work_id)),
         _ => None,
     };
     let queue_deadline = Instant::now() + timeout;
@@ -589,7 +592,7 @@ async fn count_tokens(
         .map_err(|_| InferenceError::InvalidRequest("Invalid Claude token count request."))?;
     let request = with_sdk_betas(model.anthropic_request(true)?
         .header(header::CONTENT_TYPE, "application/json")
-        .header(header::ACCEPT, "application/json").body(wire), &headers)?;
+        .header(header::ACCEPT, "application/json").body(wire), &headers).map_err(InferenceError::from)?;
     let count = async move {
         let failed = || InferenceError::Provider("The Claude upstream token count is unavailable.");
         let mut reply = request.send().await.map_err(|_| failed())?;
@@ -611,7 +614,7 @@ async fn count_tokens(
     Ok(Json(json!({"input_tokens": input_tokens})))
 }
 
-use crate::modules::messages::with_sdk_betas;
+use crate::app::inference::provider_wire::messages::with_sdk_betas;
 
 /// Validate the full signed SDK catalogue first. A permanently denied tool
 /// may still occur in history, but must be absent from the provider request
@@ -694,24 +697,24 @@ async fn resolve_model(
         let context = origin.tool_context(authority.requester_user_id, encryption)?;
         // CLI declarations are untrusted, including on the token counting route.
         stage("tool_catalogue");
-        let definitions = Box::pin(grant.recheck(&mut transaction, &context, encryption)).await?;
+        let definitions = Box::pin(Bindings::recheck(grant,&mut transaction, &context, encryption)).await?;
         if matches!(origin.scope, super::Scope::Work(_)) {
             stage("tool_result_format");
             super::wire::normalize_results(body)?;
             stage("receipt_restoration");
-            Box::pin(grant.restore_history(&mut transaction, &context, encryption,
+            Box::pin(Bindings::restore(grant,&mut transaction, &context, encryption,
                 origin.claims.restored_tools, body, &definitions)).await?;
         }
         stage("tool_declarations");
         for entry in body.get_mut("tools").and_then(Value::as_array_mut).into_iter().flatten() {
             let name = entry["name"].as_str().and_then(|s| s.strip_prefix("mcp__galaris__"))
                 .ok_or(InferenceError::Forbidden)?;
-            let Some(tool) = definitions.iter().find(|d| d.name == name) else {
+            let Some(tool) = definitions.iter().map(Bindings::declaration).find(|d| d.0 == name) else {
                 removed.push(name.to_owned());
                 continue;
             };
-            entry["description"] = json!(tool.description);
-            entry["input_schema"] = tool.schema.clone();
+            entry["description"] = json!(tool.1);
+            entry["input_schema"] = tool.2.clone();
         }
     }
     stage("model_lineage");
@@ -923,7 +926,7 @@ impl PendingCall {
                 .and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
             match origin {
                 InferenceOrigin::Work { .. } => {
-                    crate::app::mcp::native::console::work::attest(
+                    Bindings::attest(
                         &pool,
                         &key,
                         call.id(),

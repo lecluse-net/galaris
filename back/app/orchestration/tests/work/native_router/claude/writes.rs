@@ -230,7 +230,7 @@ pub(super) async fn journey(
     *slot.lock().unwrap() = project.to_string();
     let _sources = crate::app::mcp::native::install_test_documentation(
         agent, crate::app::documentation::Snapshots::fixture(
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("app/mcp/tests/fixtures/documentation"),
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/backend/fixtures/documentation"),
             false,
         ),
     );

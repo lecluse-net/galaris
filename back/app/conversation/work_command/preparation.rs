@@ -513,7 +513,7 @@ fn validated_context(candidate: &Value) -> Result<Generated, InferenceError> {
             "Invalid Work label or context.",
         )
     })?;
-    output.objective = crate::app::orchestration::work::chat_admission::normalize_context_html(&output.objective)
+    output.objective = crate::app::conversation::execution_port::work::chat_admission::normalize_context_html(&output.objective)
         .ok_or(InferenceError::InvalidOutput(
             "Invalid textual Work objective.",
         ))?;

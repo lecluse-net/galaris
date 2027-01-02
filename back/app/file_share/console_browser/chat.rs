@@ -11,7 +11,7 @@ use sqlx::{Postgres, Transaction};
 
 use super::{READ, invalid, unavailable, uri};
 use crate::{
-    app::{file_share::access, messenger::file_browser::{self, Attachment, Room}},
+    app::{file_share::access, file_share::providers::messenger::file_browser::{self, Attachment, Room}},
     core::{http::{ApiError, AppState}, user::Actor},
 };
 
@@ -19,13 +19,21 @@ type Tx = Transaction<'static, Postgres>;
 
 const SAFE: &[u8] = b"!$&'()*+,;=@:";
 
-impl Room {
+trait RoomView {
+    fn uri(&self) -> String;
+}
+
+impl RoomView for Room {
     fn uri(&self) -> String {
         format!("chat://{}/", uri::encode(&self.locator, SAFE))
     }
 }
 
-impl Attachment {
+trait AttachmentView {
+    fn descriptor(&self, parent: &str) -> Value;
+}
+
+impl AttachmentView for Attachment {
     fn descriptor(&self, parent: &str) -> Value {
         json!({
             "uri":format!("{parent}{}", self.id), "name":self.name, "entry_name":self.id,

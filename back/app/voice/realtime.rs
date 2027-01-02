@@ -1,6 +1,13 @@
 //! Provider-neutral events. Untrusted provider text is never an authorization.
 use serde_json::Value;
 
+crate::execution_ports::execution_port! {
+    types { type Session; }
+    constants { const DEFAULT_TRANSCRIPTION: &'static str; }
+    sync {}
+    async {}
+}
+
 pub(crate) const SAMPLE_RATE: u32 = 24_000;
 
 pub(crate) struct Tool {

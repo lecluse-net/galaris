@@ -19,6 +19,7 @@ pub(crate) mod image_input;
 pub(crate) mod inference;
 mod models;
 mod monitoring;
+use galaris_app_conversation::delivery;
 mod rounds;
 pub(crate) use rounds::{
     LOCK_TOPIC, apply_live_topic, current_for_display, delete_round_in, interrupt_voice_rounds,
@@ -43,3 +44,7 @@ pub(crate) const MODULE: Module = Module {
     privileges: privileges::DEFINITIONS,
     ..Module::new("app.conversation")
 };
+
+pub(crate) mod execution_port;
+
+pub(crate) mod mcp_port;

@@ -577,7 +577,7 @@ async fn admit_owned_call(
         if let Some(proof) = admission.codex {
             let authorized = match proof.work_source() {
                 Some(WorkSource::Preparation(source)) => {
-                    source.matches_journal(operation.id, &operation.request, &authority, admission)
+                    <crate::inference_bindings::Bindings as crate::app::inference::round_requests::RoundSources>::matches_preparation(source, operation.id, &operation.request, &authority, admission)
                 }
                 Some(WorkSource::Execution(source)) => {
                     operation.request["origin"]["kind"] == "work"

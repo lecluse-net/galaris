@@ -225,7 +225,7 @@ impl Review {
             .map_err(rejected)?;
             let revision:i32=sqlx::query_scalar("UPDATE public.goals SET revision=revision+1,updated_by=$2,updated_at=clock_timestamp()
                 WHERE id=$1 AND revision=$3 RETURNING revision").bind(self.goal).bind(self.user).bind(expected_revision).fetch_one(&mut **tx).await.map_err(storage)?;
-            crate::app::memory::stage_goal_projections(tx, &[self.goal])
+            crate::app::goal::changes::stage(tx, &[self.goal])
                 .await
                 .map_err(storage)?;
             crate::core::websocket::notify(tx, "goal.update", None, json!({"id":self.goal}))

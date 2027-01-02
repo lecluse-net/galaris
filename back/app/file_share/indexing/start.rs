@@ -93,7 +93,7 @@ impl Runs<'_> {
             .fetch_optional(&mut *self.db)
             .await?
             .ok_or_else(excluded)?;
-        let modes = crate::app::services::file_indexing_modes(scheme, &binding.config, false)
+        let modes = crate::app::file_share::providers::services::file_indexing_modes(scheme, &binding.config, false)
             .map_err(|_| excluded())?;
         if binding.indexing_mode != "recursive" || !modes.contains(&"recursive") {
             return Err(excluded());

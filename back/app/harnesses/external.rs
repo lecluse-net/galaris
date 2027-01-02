@@ -117,7 +117,7 @@ pub(crate) async fn resolve(
     ) else {
         return Ok(None);
     };
-    use crate::app::mcp::system::{RuntimeIdentity, identity};
+    use super::execution_port::principal::{RuntimeIdentity, identity};
     let principal = match identity(tx, agent, encryption).await? {
         RuntimeIdentity::Direct => None,
         RuntimeIdentity::Managed(id) => Some(id),

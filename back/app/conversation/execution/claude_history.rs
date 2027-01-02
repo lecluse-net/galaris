@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::app::orchestration::claude::{TextSession, ToolExchange};
+use crate::app::conversation::execution_port::claude::{TextSession, ToolExchange};
 
 use super::super::{deep_text_admission::canonical_history, deep_tools::validate_history_pair};
 

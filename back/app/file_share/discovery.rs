@@ -260,7 +260,7 @@ async fn schemes(
         let mut caps = vec![
             "copy", "info", "list", "read", "search", "create", "delete", "edit", "write",
         ];
-        let management = crate::app::services::native_capabilities::has_management_scope(
+        let management = crate::app::file_share::providers::services::native_capabilities::has_management_scope(
             &mut db, agent, "skills",
         ).await?;
         if management {

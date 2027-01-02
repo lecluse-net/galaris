@@ -242,7 +242,7 @@ async fn insert(
     if input.recurrence.is_some() && input.active {
         calendar::sync_plan(tx, goal, true).await?;
     }
-    crate::app::memory::stage_goal_projections(tx, &[goal]).await?;
+    crate::app::goal::changes::stage(tx, &[goal]).await?;
     Ok(goal)
 }
 
@@ -492,7 +492,7 @@ pub(super) async fn apply_as(
             .execute(&mut **tx)
             .await?;
         calendar::sync_plan(tx, goal, false).await?;
-        crate::app::memory::stage_goal_projections(tx, &[goal]).await?;
+        crate::app::goal::changes::stage(tx, &[goal]).await?;
         return Ok(());
     }
     if !target.is_weekly_retrospective && target.live_requester(tx).await?.is_none() {
@@ -564,7 +564,7 @@ pub(super) async fn apply_as(
     if target.recurrence.is_some() {
         calendar::sync_plan(tx, goal, true).await?;
     }
-    crate::app::memory::stage_goal_projections(tx, &[goal]).await?;
+    crate::app::goal::changes::stage(tx, &[goal]).await?;
     if run_now {
         return manual_run::record(
             tx,
@@ -640,7 +640,7 @@ pub(super) async fn remove(
     sqlx::query("DELETE FROM public.goal_manual_runs WHERE goal_id=$1")
         .bind(id).execute(&mut **tx).await?;
     calendar::sync_plan(tx, id, false).await?;
-    crate::app::memory::stage_goal_projections(tx, &[id]).await?;
+    crate::app::goal::changes::stage(tx, &[id]).await?;
     crate::core::websocket::notify(tx, "goal.delete", None, serde_json::json!({"id":id})).await?;
     Ok(true)
 }

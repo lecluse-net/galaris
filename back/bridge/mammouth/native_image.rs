@@ -2,12 +2,12 @@
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::app::image::{
-    dimensions::Selection,
-    native::{Body, Error, Input, path},
+use galaris_app_image::{
+    geometry::Selection,
+    request::{Body, Error, Input, path},
 };
 
-pub(crate) fn prepare(base: Url, input: Input) -> Result<(Body, Option<Selection>), Error> {
+pub fn prepare(base: Url, input: Input) -> Result<(Body, Option<Selection>), Error> {
     let segments = if base.path().trim_end_matches('/').ends_with("/v1") {
         &["chat", "completions"][..]
     } else {
@@ -32,7 +32,7 @@ pub(crate) fn prepare(base: Url, input: Input) -> Result<(Body, Option<Selection
     Ok((Body::Json(path(base, segments)?, body), None))
 }
 
-pub(crate) fn image_from_reply(reply: &Value) -> Result<(&str, Value), Error> {
+pub fn image_from_reply(reply: &Value) -> Result<(&str, Value), Error> {
     // Never visit a third-party URL supplied in a model response.
     // The common publication path validates decoded bytes and dimensions.
     let encoded = reply["choices"]

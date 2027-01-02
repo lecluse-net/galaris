@@ -106,7 +106,7 @@ async fn postgres_process_http_human_requests_wait_retry_answer_and_cancel() {
     assert!(advance(run).await);
     assert!(!advance(run).await);
     let (gate, gate_room, _) = dispatch(run).await;
-    Box::pin(crate::app::chat::exercise_decision(
+    Box::pin(crate::app::process::journey_ports::chat::exercise_decision(
         &pool, gate_room, gate, owner.id,
     ))
     .await;

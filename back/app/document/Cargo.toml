@@ -1,0 +1,15 @@
+[package]
+name = "galaris-app-document"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+serde_json.workspace = true
+sqlx.workspace = true
+uuid.workspace = true

@@ -13,3 +13,11 @@ pub(crate) static LISTEN: Request<fn(Listen) -> Reply<'static, ()>> =
     Request::new("voice.matrix_listen");
 pub(crate) static DIAL: Request<for<'a> fn(Outgoing<'a>) -> Reply<'a, bool>> =
     Request::new("voice.matrix_dial");
+
+#[cfg(test)]
+pub(crate) struct Fixture;
+
+#[cfg(test)]
+pub(crate) trait LocalPeer {
+    async fn with_local_peer<F: Future>(task: F) -> F::Output;
+}

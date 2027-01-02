@@ -124,7 +124,7 @@ Les anciens reçus Dream d'apprentissage restent disponibles dans l'historique.
 
 `memory.project_process` projette les définitions et résultats Process admissibles. Après chaque opération Dream réussie, le
 scheduler inscrit dans `app.memory.automation` une réconciliation ciblée pour chaque nœud Memory
-touché. La maintenance de `topic_contains`, `contact_contains`, `cycle_of`, `result_of` et des
+touché. La maintenance de `topic_contains`, `contact_contains`, `result_of` et des
 suggestions thématiques n'est donc plus un mécanisme Dream : elle n'a ni reçu, ni jauge Dream, ni
 appel de modèle. `MEMORY_LINK_RECONCILIATION_TRIGGER_MODE` permet de conserver ou désactiver ce
 hook ciblé. Un sweep global peut aussi être inscrit selon l'intervalle

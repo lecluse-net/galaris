@@ -19,7 +19,6 @@ mod work_panel;
 
 use crate::{
     app::{
-        chat::{history_router, message_router},
         conversation::work_notifications,
         inference::{embedded_anthropic::fixture as anthropic, transport::provider_transport},
     },
@@ -144,9 +143,7 @@ async fn explicit_chat(pool: PgPool) {
         listener.local_addr().unwrap(),
         source.room
     );
-    let app = message_router::routes()
-        .merge(crate::app::chat::activity_router::routes())
-        .merge(history_router::routes())
+    let app = crate::chat_fixture::activity_history()
         .merge(crate::app::inference::embedded_anthropic::routes())
         .with_state(state);
     let server = tokio::spawn(async move {
@@ -219,7 +216,7 @@ async fn explicit_chat(pool: PgPool) {
     {
         if hidden {
             // A legacy assignment must not redirect a newly prepared Work.
-            crate::app::mcp::system::ensure_system_token(&pool, source.agent, &encryption)
+            crate::app::conversation::mcp_port::system::ensure_system_token(&pool, source.agent, &encryption)
                 .await
                 .unwrap();
             assign_external_executor(&pool, source.agent, &upstream_url).await;

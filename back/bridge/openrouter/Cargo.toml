@@ -1,0 +1,25 @@
+[package]
+name = "galaris-bridge-openrouter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+reqwest.workspace = true
+axum.workspace = true
+async-trait.workspace = true
+galaris-core-http = { path = "../../core/http" }
+galaris-app-inference = { path = "../../app/inference" }
+galaris-app-llm = { path = "../../app/llm" }
+galaris-app-multimedia = { path = "../../app/multimedia" }
+base64.workspace = true
+serde_json.workspace = true
+galaris-app-image = { path = "../../app/image" }
+rig-core.workspace = true
+chrono.workspace = true
+url.workspace = true

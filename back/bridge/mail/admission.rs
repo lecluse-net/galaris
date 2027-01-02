@@ -72,9 +72,9 @@ impl Receipt {
         if self.locked.dispatched || already_dispatched(tx, "mail", room).await? {
             return Err(ApiError::new(StatusCode::CONFLICT, "Mail dispatch already reserved"));
         }
-        let work = Box::pin(crate::app::orchestration::work::admit_mail(tx, actor, self.agent, &self.selector, paused, key))
+        let work = Box::pin(crate::bridge::mail::execution_port::work::admit_mail(tx, actor, self.agent, &self.selector, paused, key))
             .await
-            .map_err(|error| crate::app::orchestration::work::native_router::map_error(error, headers))?;
+            .map_err(|error| crate::bridge::mail::execution_port::work::native_router::map_error(error, headers))?;
         sqlx::query_scalar::<_, Uuid>(
             "UPDATE public.mail_inbound_receipts SET work_id=$2,dispatch_requested=true,status='admitted',
              admitted_at=clock_timestamp(),updated_at=clock_timestamp(),error=NULL

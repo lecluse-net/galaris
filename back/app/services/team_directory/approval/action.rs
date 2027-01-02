@@ -1,4 +1,5 @@
 //! Scope of a decision. A Work-only command cannot become a Claude directory read.
+use crate::app::services::providers;
 use super::{DirectoryRead, InferenceError};
 use crate::app::services::native_capabilities::{
     AgentReference, Inspection, Reference, ServiceChange,
@@ -11,7 +12,7 @@ pub(crate) enum Action {
     Browser(&'static crate::app::services::native_capabilities::Tool),
     SearchWeb,
     MailProcess,
-    MailChange(crate::app::messenger::mail_tools::Change),
+    MailChange(providers::messenger::mail_tools::Change),
     List,
     Members,
     Agents,
@@ -39,12 +40,12 @@ impl Action {
         Self::Connected(crate::app::services::external_mcp::deep::Operation::Call),
         Self::SearchWeb,
         Self::MailProcess,
-        Self::MailChange(crate::app::messenger::mail_tools::Change::Send),
-        Self::MailChange(crate::app::messenger::mail_tools::Change::Reply),
-        Self::MailChange(crate::app::messenger::mail_tools::Change::Forward),
-        Self::MailChange(crate::app::messenger::mail_tools::Change::Flags),
-        Self::MailChange(crate::app::messenger::mail_tools::Change::Move),
-        Self::MailChange(crate::app::messenger::mail_tools::Change::Trash),
+        Self::MailChange(providers::messenger::mail_tools::Change::Send),
+        Self::MailChange(providers::messenger::mail_tools::Change::Reply),
+        Self::MailChange(providers::messenger::mail_tools::Change::Forward),
+        Self::MailChange(providers::messenger::mail_tools::Change::Flags),
+        Self::MailChange(providers::messenger::mail_tools::Change::Move),
+        Self::MailChange(providers::messenger::mail_tools::Change::Trash),
         Self::Inspect(Inspection::Media),
         Self::Inspect(Inspection::Round),
         Self::Inspect(Inspection::Voice),

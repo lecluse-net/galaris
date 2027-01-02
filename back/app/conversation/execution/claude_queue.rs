@@ -3,7 +3,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use crate::app::orchestration::claude_execution::ClaudeExecution;
+use crate::app::conversation::execution_port::claude_execution::ClaudeExecution;
 
 use super::{
     DeepClaim, DeepDriver, Encryption, InferenceError, InferenceRequest, InferenceStore,

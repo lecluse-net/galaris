@@ -4,10 +4,7 @@
 use crate::core::authorize::ActorGrants as _;
 use super::{attachment_metadata, source};
 use crate::{
-    app::{
-        dream,
-        file_share::{self, thumbnail_cache as cache},
-    },
+    app::file_share::{self, thumbnail_cache as cache},
     core::{
         http::{ApiError, AppState, file_response},
         user::Actor,
@@ -24,13 +21,32 @@ use axum::{
     routing::{get, post},
 };
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use std::path::PathBuf;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 pub(super) mod attachment;
+type Render<'a, T> = crate::core::events::Reply<'a, Result<T, ApiError>>;
+
+pub(crate) struct ThumbnailRenderer {
+    pub document_id: fn(Uuid, &str, &str) -> Uuid,
+    pub document: for<'a> fn(&'a str) -> Render<'a, Vec<u8>>,
+    pub settings: for<'a> fn(&'a sqlx::PgPool) -> Render<'a, Value>,
+    pub capture: for<'a> fn(Value, Value, Option<&'a str>, &'a [u8]) -> Render<'a, Vec<u8>>,
+    pub target: fn(&[u8]) -> Option<String>,
+}
+
+pub(crate) static THUMBNAIL_RENDERER: std::sync::OnceLock<ThumbnailRenderer> =
+    std::sync::OnceLock::new();
+
+pub(super) fn renderer() -> &'static ThumbnailRenderer {
+    #[cfg(test)]
+    crate::bind_dream_consumers();
+    THUMBNAIL_RENDERER.get().expect("Thumbnail renderer bound at startup")
+}
+
 #[cfg(test)]
 #[path = "tests/thumbnail/mod.rs"]
 mod tests;
@@ -316,7 +332,7 @@ async fn document(
         ));
     }
     reader.agent = row.agent_id;
-    let key = dream::document_thumbnail_id(id, &row.content_hash, &snapshot.html);
+    let key = (renderer().document_id)(id, &row.content_hash, &snapshot.html);
     if row.thumbnail_id == Some(key)
         && let Some(data) = cached(id, key).await
     {
@@ -336,7 +352,7 @@ async fn document(
     {
         return Ok(response(data));
     }
-    let Ok(bytes) = dream::render_document_thumbnail(&snapshot.html).await else {
+    let Ok(bytes) = (renderer().document)(&snapshot.html).await else {
         return Ok(empty());
     };
     Ok(reader

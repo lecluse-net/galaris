@@ -43,19 +43,7 @@ pub(super) fn endpoint(url: &str) -> String {
     url.to_owned()
 }
 
-#[derive(Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct DeviceStart {
-    pub on_behalf_of: Option<i32>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct DevicePoll {
-    device_auth_id: String,
-    user_code: String,
-    pub on_behalf_of: Option<i32>,
-}
+use codex_accounts::DevicePoll;
 
 fn digest(id: &str, code: &str) -> String {
     hex::encode(Sha256::digest(format!("{id}\0{code}")))

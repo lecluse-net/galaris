@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::{
     app::calendar::{connection as calendar, access::is_sealed_connection_value},
-    bridge::calendar::transport::parse_https,
+    app::calendar::provider::transport::parse_https,
     core::{http::ApiError, crypto::Encryption},
 };
 

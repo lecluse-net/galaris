@@ -387,7 +387,7 @@ pub(in crate::app::lab) fn prompts(
     };
     let mut prompt = system(key, config).ok_or(INVALID)?;
     if key == "planner" {
-        prompt = crate::app::orchestration::work::planner_evaluation_prompt(
+        prompt = crate::app::lab::execution_port::work::planner_evaluation_prompt(
             &prompt,
             native["max_depth"].as_u64().ok_or(INVALID)?,
             native["max_leaves"].as_u64().ok_or(INVALID)?,

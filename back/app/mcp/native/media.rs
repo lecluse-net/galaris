@@ -2,7 +2,7 @@ use super::*;
 use crate::app::{
     inference::media::WorkSource,
     multimedia::analysis::{Plan, Read},
-    orchestration::work::inference::tool_effects,
+    mcp::execution_port::work::inference::tool_effects,
 };
 const DENY: InferenceError = InferenceError::Forbidden;
 pub(super) async fn bind(

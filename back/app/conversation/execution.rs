@@ -152,7 +152,7 @@ impl OriginClaim {
 }
 
 pub(crate) struct CallScope {
-    pub directory: Option<crate::app::mcp::native::Context>,
+    pub directory: Option<crate::app::conversation::mcp_port::native::Context>,
     pub memory_requester: Option<i32>,
     pub agent_id: i32,
     pub conversation_round_id: Option<Uuid>,
@@ -403,7 +403,7 @@ pub(super) async fn submit_profile(
     deadline_at: Option<DateTime<Utc>>,
 ) -> Result<Uuid, InferenceError> {
     let prompt = payload["prompt"].as_str().ok_or(InferenceError::Forbidden)?;
-    let (profile, command) = crate::app::orchestration::execution::Profile::bind(
+    crate::app::conversation::execution_port::execution::submit(
         store,
         transaction,
         run,
@@ -411,12 +411,7 @@ pub(super) async fn submit_profile(
         authority,
         deadline_at,
         super::routing::human_dispatch(prompt)?,
-    )
-    .map_err(store_error)?;
-    crate::app::orchestration::execution::submit(profile, command)
-        .await
-        .map(|_| run)
-        .map_err(|error| store_error(error.store_error()))
+    ).await.map_err(store_error)
 }
 
 /// Revalidate the exact authorizing origin before claiming a provider permit.
@@ -557,7 +552,7 @@ pub(crate) async fn authorize_bound_call(
     Ok(match claim {
         OriginClaim::Round(claim) => CallScope {
             memory_requester: owner.filter(|_| memory_candidate),
-            directory: owner.filter(|_| directory_candidate).map(|requester| crate::app::mcp::native::Context::Conversation {
+            directory: owner.filter(|_| directory_candidate).map(|requester| crate::app::conversation::mcp_port::native::Context::Conversation {
                 terminal_at: None,
                 claim: claim.clone(),
                 requester,
@@ -570,7 +565,7 @@ pub(crate) async fn authorize_bound_call(
         },
         OriginClaim::Deep(claim) => CallScope {
             memory_requester: None,
-            directory: owner.map(|requester| crate::app::mcp::native::Context::Deep {
+            directory: owner.map(|requester| crate::app::conversation::mcp_port::native::Context::Deep {
                 terminal_at: None,
                 key: None,
                 claim: claim.clone(),

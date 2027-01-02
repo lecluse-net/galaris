@@ -1,0 +1,21 @@
+[package]
+name = "galaris-bridge-ollama"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+reqwest.workspace = true
+rig-core.workspace = true
+rig-reqwest.workspace = true
+serde_json.workspace = true
+galaris-app-inference = { path = "../../app/inference" }
+galaris-app-llm = { path = "../../app/llm" }
+
+[dev-dependencies]
+galaris-core-tls = { path = "../../core/tls" }

@@ -53,10 +53,14 @@ pub(crate) const MODULE: Module = Module::new("bridge.openai");
 
 pub(crate) mod realtime;
 
-pub(crate) mod native_image;
+pub(crate) use galaris_bridge_openai::native_image;
 
 pub(crate) mod llm;
+#[cfg(not(any(test, galaris_coverage)))]
+use galaris_bridge_openai::text;
+#[cfg(any(test, galaris_coverage))]
+mod catalog;
+#[cfg(any(test, galaris_coverage))]
+mod text;
 
-pub(crate) mod catalog;
-
-pub(crate) mod llm_audio;
+pub(crate) use galaris_bridge_openai::llm_audio;

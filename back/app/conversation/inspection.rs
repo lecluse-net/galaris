@@ -1,6 +1,6 @@
 //! Round supervision uses an explicit allowlist. Execution leases, checkpoints,
 //! serialized grants and credentials stay with the worker.
-use crate::app::{inference::contracts::InferenceError as Error, inference, orchestration::work};
+use crate::app::{inference::contracts::InferenceError as Error, inference, conversation::execution_port::work};
 use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;

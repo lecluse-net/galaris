@@ -8,7 +8,7 @@ use super::{calendar, cycles, judgement};
 use crate::{
     app::{
         llm::profile_selection::goal_decision_declared,
-        orchestration::work::{goal_outcome::load_terminal, release_goal_judgement_for_terminal_work},
+        goal::execution_port::work::{goal_outcome::load_terminal, release_goal_judgement_for_terminal_work},
     },
     core::{crypto::Encryption, user::lock_account_sharing},
 };
@@ -177,7 +177,7 @@ async fn reconcile(
             .bind(profile_error)
             .execute(&mut **tx)
             .await?;
-            crate::app::memory::stage_goal_projections(tx, &[candidate.goal]).await?;
+            crate::app::goal::changes::stage(tx, &[candidate.goal]).await?;
         }
         let mut reserved = false;
         if profile_error.is_none()
@@ -262,7 +262,7 @@ async fn reconcile(
     }
     calendar::sync_plan(tx, candidate.goal, goal.status == "ACTIVE").await?;
     cycles::enqueue_children(tx, candidate.goal, candidate.cycle).await?;
-    crate::app::memory::stage_goal_projections(tx, &[candidate.goal]).await?;
+    crate::app::goal::changes::stage(tx, &[candidate.goal]).await?;
     Ok(Transition::Decided)
 }
 

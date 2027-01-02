@@ -5,7 +5,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    app::memory::{ContactForgetError, ContactForgetOutcome, forget_contact_memories},
+    app::contact::memory_port::{ContactForgetError, Endpoint, Forget},
     core::user::Actor,
 };
 
@@ -15,8 +15,8 @@ pub(crate) async fn forget_in(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
     contact: Uuid,
-) -> Result<ContactForgetOutcome<reference::ReferenceCounts>, ContactForgetError> {
-    forget_contact_memories(tx, actor, contact, async |db, owner, id| {
+) -> Result<<Endpoint as Forget>::Outcome<reference::ReferenceCounts>, ContactForgetError> {
+    Endpoint::forget(tx, actor, contact, async |db, owner, id| {
         discovery::cancel_for_forgotten_contact(db, owner, id).await?;
         reference::replace_links(db, id, None).await
     })

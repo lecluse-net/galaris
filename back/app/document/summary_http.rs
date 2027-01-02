@@ -352,7 +352,7 @@ async fn finish_summary_write(
     tx.commit().await?;
     // "index" and "content" refresh Memory without bumping a tracking Goal.
     if changed.is_some()
-        && crate::app::memory::enqueue_document_projections(&state.pool, &[id], &[])
+        && crate::app::document::memory_port::enqueue_document_projections(&state.pool, &[id], &[])
             .await
             .is_err()
     {

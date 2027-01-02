@@ -23,7 +23,7 @@ use crate::{
         },
         inference::store::{InferenceAuthority, InferenceStore},
         messenger::native_input::{self, Target},
-        orchestration::work::{LaunchError, chat_admission::validate_auto_models_in},
+        conversation::execution_port::work::{LaunchError, chat_admission::validate_auto_models_in},
     },
     core::crypto::Encryption,
 };
@@ -83,7 +83,7 @@ pub(crate) async fn admit(
     let route = crate::app::dispatch::requested_route(command.raw);
     let plan = route == Some("PLAN");
     if plan || (route.is_none() && command.effort == Some(Effort::High)) {
-        crate::app::orchestration::work::chat_admission::validate_high_in(
+        crate::app::conversation::execution_port::work::chat_admission::validate_high_in(
             db,
             plan,
             target.agent_id,
@@ -106,7 +106,7 @@ pub(crate) async fn admit(
     )
     .await?;
     const PROMPT: &str = "ai.work-objective-system-prompt";
-    let system_prompt = crate::app::orchestration::prompts::render(db, target.agent_id, "work-objective", &[PROMPT]).await?;
+    let system_prompt = crate::app::inference::preparation::render(db, target.agent_id, "work-objective", &[PROMPT]).await?;
     let history = native_input::history(db, target, command.message_id, crate::app::inference::facade::strip_history_headers).await?;
     let chronology = history
         .into_iter()

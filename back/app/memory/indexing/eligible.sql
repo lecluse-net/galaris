@@ -26,21 +26,14 @@ AND (
                 (m.managed_source_kind='agent' AND m.managed_source_ref='agent:'||m.owner_agent_id::text
                     AND EXISTS (SELECT FROM public.agents a
                         WHERE a.id=m.owner_agent_id AND a.memory_item_id=m.id AND a.deleted_at IS NULL))
-                OR (m.managed_source_kind IN ('goal','goal_cycle') AND EXISTS (
-                    SELECT FROM public.goals g
+                OR (m.managed_source_kind='goal' AND EXISTS (
+                    SELECT FROM /* active goals */ g
                     JOIN public.documents d ON d.id=g.tracking_document_id AND d.owner_agent_id=g.agent_id
                         AND d.deletion_protected AND d.deleted_at IS NULL AND d.content IS NOT NULL AND d.media_type='text/html'
                     WHERE g.id=CASE WHEN pg_input_is_valid(m.metadata->>'goal_id','uuid')
                         THEN (m.metadata->>'goal_id')::uuid END
-                      AND g.agent_id=m.owner_agent_id AND g.deleted_at IS NULL AND (
-                          (m.managed_source_kind='goal' AND m.managed_source_ref='goal:'||g.id::text
-                              AND g.memory_item_id=m.id AND g.revision::text=m.metadata->>'source_revision')
-                          OR (m.managed_source_kind='goal_cycle' AND EXISTS (
-                              SELECT FROM public.goal_cycles c WHERE c.memory_item_id=m.id AND c.goal_id=g.id
-                                AND m.managed_source_ref='goal-cycle:'||c.id::text
-                                AND c.status::text=m.metadata->>'status'
-                          ))
-                      )
+                      AND g.agent_id=m.owner_agent_id AND m.managed_source_ref='goal:'||g.id::text
+                      AND g.item_id=m.id AND g.revision::text=m.metadata->>'source_revision'
                 ))
             )
         )

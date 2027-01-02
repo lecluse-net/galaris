@@ -3,7 +3,7 @@ use std::sync::{Mutex, atomic::AtomicBool};
 use tokio::sync::Semaphore;
 
 use super::*;
-use crate::app::inference::store::approvals::tests as approval_checks;
+use crate::app::orchestration::approval_checks as approval_checks;
 use crate::app::orchestration::work::execution::checkpoint::{self, Kind};
 
 fn compact_checkpoint(value: &Value, field: &str) {

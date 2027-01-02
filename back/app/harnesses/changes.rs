@@ -6,7 +6,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::catalogue::Scope;
-use crate::app::work;
+use super::execution_port::work;
 use crate::core::store::Invalidation;
 
 #[derive(Deserialize)]

@@ -31,7 +31,7 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        document, dream,
+        document,
         file_share::{self, CatalogueEntry, CatalogueProbeError, MediaCheck, MediaObservation},
     },
     core::{
@@ -123,10 +123,20 @@ fn selection_statement(template: &str) -> String {
     selection_with_catalogue(template, file_share::catalogue_entries_sql())
 }
 
+pub(crate) static EVIDENCE_SOURCE: std::sync::OnceLock<fn() -> &'static str> =
+    std::sync::OnceLock::new();
+
+pub(super) fn evidence_source_sql() -> &'static str {
+    #[cfg(test)]
+    crate::bind_dream_consumers();
+    let source = EVIDENCE_SOURCE.get().expect("Evidence source bound at startup");
+    source()
+}
+
 /// Expand only the immutable SQL. Actor, rights, accounts, catalogue
 /// bindings and candidate evidence are still evaluated on every read.
 fn selection(scope: &str) -> String {
-    let evidence = dream::evidence_source_sql();
+    let evidence = evidence_source_sql();
     let memory =
         concat!(include_str!("browse/memory_candidates.sql"), "\n", include_str!("process_visibility.sql"))
             .replace("/* requires evidence */", include_str!("browse/requires_evidence.sql"))

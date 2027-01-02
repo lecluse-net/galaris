@@ -5,13 +5,13 @@ use super::polling::Error;
 const MAX_TEXT: usize = 4096;
 
 #[derive(Clone, Copy)]
-pub(super) struct Target {
-    pub(super) chat_id: i64,
-    pub(super) reply_id: i64,
+pub struct Target {
+    pub chat_id: i64,
+    pub reply_id: i64,
 }
 
 impl Target {
-    pub(super) fn from_anchor(room: &str, message: &str) -> Result<Self, Error> {
+    pub fn from_anchor(room: &str, message: &str) -> Result<Self, Error> {
         let (chat, reply) = message.split_once(':').ok_or(Error::BadResponse)?;
         if chat != room {
             return Err(Error::BadResponse);
@@ -27,7 +27,7 @@ impl Target {
 
 /// Keep the same splitting convention as the Python Telegram bridge. The
 /// bound counts Unicode code points, not bytes, and never splits a code point.
-pub(super) fn chunks(mut text: &str) -> impl Iterator<Item = &str> {
+pub fn chunks(mut text: &str) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || {
         while !text.is_empty() {
             let Some((limit, next)) = text.char_indices().nth(MAX_TEXT) else {

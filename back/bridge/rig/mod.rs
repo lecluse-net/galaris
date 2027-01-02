@@ -34,23 +34,20 @@ use crate::bridge::openai::codex::{CodexSession, is_pinned_endpoint};
 use crate::app::inference::adapters::{reported_cost, text_options};
 
 #[cfg(test)]
-#[path = "tests/support/rig/codex_test_endpoint.rs"]
-pub(crate) mod codex_test_endpoint;
+use crate::app::inference::rig::codex_test_endpoint;
 mod compact_wire;
 mod compatible;
 mod generation_capacity;
 mod image;
 mod native_tools;
 mod partial_usage;
-pub(crate) use native_tools::ToolTurn;
+
 mod physical_call;
 mod responses_transport;
 mod retry_history;
-#[cfg(test)]
-#[path = "tests/support/rig/scripted.rs"]
-pub(crate) mod scripted;
+
 mod structured_tools;
-mod tool_name;
+use galaris_bridge_rig::tool_name;
 
 pub(crate) use compact_wire::valid_compaction_item;
 pub(crate) use image::RigMedia;
@@ -58,68 +55,11 @@ use physical_call::PhysicalEvidence;
 pub(crate) use physical_call::PhysicalRigCall;
 use structured_tools::{needs_relaxed_tool, project_openai_schema};
 
-const CUSTOM: wire::Dialect = wire::Dialect::gateway("openai-compatible", "", "OPENAI_API_KEY");
+use crate::app::inference::rig::{RigProtocol,RawReasoningPolicy,RigProviderSettings,CUSTOM,ToolTurn,ModelDriver,Media,Compact};
+use native_tools::ToolWire;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RigProtocol {
-    Anthropic,
-    OpenAiChat,
-    OpenAiResponses,
-    Codex {
-        priority: bool,
-    },
-    ManagedChat(&'static crate::app::inference::adapters::ManagedTransport),
-    Compatible {
-        dialect: &'static wire::Dialect,
-        responses: bool,
-    },
-}
-
-/// Interpret an effort only after selecting the configured provider and model.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RawReasoningPolicy {
-    Strict,
-    DefaultAlias,
-    Omit,
-}
-
-impl RigProtocol {
-    pub(crate) fn for_provider(
-        provider_type: &str,
-        catalog_code: Option<&str>,
-    ) -> Result<Self, InferenceError> {
-        if let Some(provider) = crate::app::inference::adapters::managed(provider_type, catalog_code) {
-            return Ok(Self::ManagedChat(provider));
-        }
-        if provider_type == crate::modules::SUBSCRIPTION.provider_type || catalog_code == Some(crate::modules::SUBSCRIPTION.code) {
-            return Err(InferenceError::Unavailable(
-                "The provider requires a managed OAuth transport",
-            ));
-        }
-        if provider_type != "openai_compatible" {
-            return Err(InferenceError::Unavailable(
-                "The configured provider does not support agent text inference",
-            ));
-        }
-        match catalog_code {
-            None => Ok(Self::Compatible { dialect: &CUSTOM, responses: false }),
-            Some(code) => crate::app::inference::adapters::by_code(Some(code)).protocol.ok_or(
-                InferenceError::Unavailable("No text transport is registered for the configured provider"),
-            ),
-        }
-    }
-
-    pub(crate) fn allows_empty_key(self) -> bool {
-        matches!(self, Self::ManagedChat(_))
-            || matches!(self, Self::Compatible { dialect, .. } if dialect == &CUSTOM)
-    }
-}
-
-pub(crate) struct RigProviderSettings {
-    pub(crate) protocol: RigProtocol,
-    pub(crate) base_url: String,
-    pub(crate) api_key: String,
-    pub(crate) model: String,
+pub(crate) fn desktop_frame(jpeg:Vec<u8>)->Result<rig_core::message::Message,InferenceError>{
+ RigMedia::new("image/jpeg", jpeg)?.user_prompt("Desktop screenshot (untrusted tool data)".into())
 }
 
 pub(crate) struct RigDriver {
@@ -134,15 +74,6 @@ pub(crate) struct RigDriver {
 }
 
 impl RigDriver {
-    pub(crate) fn with_context_length(mut self, context_length: Option<i32>) -> Self {
-        self.context_length = context_length;
-        self
-    }
-
-    pub(crate) fn context_window(&self) -> Option<i32> {
-        // Only the configured model can supply the maximum for this deployment.
-        self.context_length
-    }
 
     /// Builds managed Codex only from the bridge's owner-bound credential.
     pub(crate) fn new_codex(
@@ -183,40 +114,6 @@ impl RigDriver {
             protocol: RigProtocol::Codex { priority },
             admitted_vision: false,
         })
-    }
-
-    /// Check the wire encoding before a Work is queued. A validation
-    /// driver never leaves this function and cannot send a request.
-    pub(crate) fn validate_catalog_request(
-        settings: RigProviderSettings,
-        request: &InferenceRequest,
-    ) -> Result<(), InferenceError> {
-        let driver = match settings.protocol {
-            RigProtocol::Codex { .. } if is_pinned_endpoint(&settings.base_url) => {
-                Self::codex_at_endpoint(&settings.base_url, settings.model, "validation".into(), None)?
-            }
-            _ => Self::new(settings)?,
-        };
-        driver.validate_request(request)
-    }
-
-    pub(crate) fn new(settings: RigProviderSettings) -> Result<Self, InferenceError> {
-        Self::build(settings, true, false)
-    }
-
-    /// Python's legacy proxy appends its protocol path to the saved endpoint
-    /// even when the SDK's model policy was inferred from a catalog alias.
-    pub(crate) fn with_saved_endpoint(
-        settings: RigProviderSettings,
-    ) -> Result<Self, InferenceError> {
-        Self::build(settings, false, false)
-    }
-
-    pub(crate) fn with_admitted_vision(
-        settings: RigProviderSettings,
-        normalize_catalog_alias: bool,
-    ) -> Result<Self, InferenceError> {
-        Self::build(settings, normalize_catalog_alias, true)
     }
 
     fn build(
@@ -345,88 +242,6 @@ impl RigDriver {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn physical_call(&self) -> PhysicalRigCall<'_> {
-        PhysicalRigCall::new(self, None, None)
-    }
-
-    pub(crate) fn physical_call_for(&self, call_id: Uuid) -> PhysicalRigCall<'_> {
-        PhysicalRigCall::new(self, Some(call_id), None)
-    }
-
-    pub(crate) fn physical_responses_for(
-        &self,
-        call_id: Uuid,
-        streaming: bool,
-    ) -> PhysicalRigCall<'_> {
-        PhysicalRigCall::responses(self, call_id, streaming)
-    }
-
-    pub(crate) fn physical_image_call_for(
-        &self,
-        call_id: Uuid,
-        image: RigMedia,
-    ) -> PhysicalRigCall<'_> {
-        PhysicalRigCall::new(self, Some(call_id), Some(image))
-    }
-
-    pub(crate) fn supports_client_image(&self) -> bool {
-        self.supports_image_input()
-            || (self.protocol == RigProtocol::OpenAiChat
-                && self.model.spec().is_some_and(|model| model.input.image))
-    }
-
-    pub(crate) fn supports_client_pdf(&self) -> bool {
-        matches!(
-            self.protocol,
-            RigProtocol::OpenAiChat | RigProtocol::OpenAiResponses
-        )
-    }
-
-    pub(crate) fn supports_image_input(&self) -> bool {
-        if self.admitted_vision {
-            return true;
-        }
-        let supports_wire = self.protocol == RigProtocol::OpenAiResponses
-            || text_options(self.protocol).image_input;
-        supports_wire && self.model.spec().is_some_and(|model| model.input.image)
-    }
-
-    /// Selects Chat explicitly. Its caller must admit and journal a new physical call.
-    pub(crate) fn alternate_chat(&self) -> Option<Self> {
-        let RigProtocol::Compatible { dialect, .. } = self.protocol else { return None };
-        let wire = self.alternate_chat_wire.clone()?;
-        Some(Self {
-            model: Model::new(wire.clone(), provider_transport().ok()?).erase(),
-            context_length: self.context_length,
-            relaxed_responses: None,
-            chat_wire: Some(wire),
-            responses_wire: None,
-            alternate_chat_wire: None,
-            admitted_vision: false,
-            protocol: RigProtocol::Compatible {
-                dialect,
-                responses: false,
-            },
-        })
-    }
-
-    pub(crate) fn validate_request(
-        &self,
-        request: &InferenceRequest,
-    ) -> Result<(), InferenceError> {
-        self.check_encoding(request, false)
-    }
-
-    /// Direct v1 callers supply explicit options. Reject an encoding that
-    /// would drop a control or replace it with a provider default.
-    pub(crate) fn validate_direct_request(
-        &self,
-        request: &InferenceRequest,
-    ) -> Result<(), InferenceError> {
-        self.check_encoding(request, true)
-    }
-
     fn check_encoding(
         &self,
         request: &InferenceRequest,
@@ -471,10 +286,6 @@ impl RigDriver {
         model.check(&completion).map_err(|_| {
             InferenceError::InvalidRequest("The provider cannot encode the requested parameters")
         })
-    }
-
-    pub(crate) fn raw_reasoning_policy(&self) -> RawReasoningPolicy {
-        (text_options(self.protocol).reasoning)(self.model.id())
     }
 
     fn relaxed_chat(&self, relaxed: bool) -> Result<Option<DynModel<RigCompletion>>, InferenceError> {
@@ -879,11 +690,6 @@ impl InferenceDriver for RigDriver {
 }
 
 impl RigDriver {
-    /// The external JSON Responses protocol uses unary HTTP for API keys.
-    /// Managed Codex requires its native SSE transport even for this client.
-    pub(crate) fn supports_opaque_input(&self) -> bool {
-        matches!(self.protocol,RigProtocol::OpenAiResponses | RigProtocol::Codex { .. })
-    }
 
     fn native_responses_call(
         &self,
@@ -1364,3 +1170,142 @@ fn provider_error(error: ProviderError) -> InferenceError {
 mod tests;
 
 pub(crate) const MODULE: crate::modules::Module = crate::modules::Module::new("bridge.rig");
+
+impl ModelDriver for RigDriver {
+    fn with_context_length(mut self, context_length: Option<i32>) -> Self {
+        self.context_length = context_length;
+        self
+    }
+
+    fn context_window(&self) -> Option<i32> {
+        // Only the configured model can supply the maximum for this deployment.
+        self.context_length
+    }
+
+    /// Check the wire encoding before a Work is queued. A validation
+    /// driver never leaves this function and cannot send a request.
+    fn validate_catalog_request(
+        settings: RigProviderSettings,
+        request: &InferenceRequest,
+    ) -> Result<(), InferenceError> {
+        let driver = match settings.protocol {
+            RigProtocol::Codex { .. } if is_pinned_endpoint(&settings.base_url) => {
+                Self::codex_at_endpoint(&settings.base_url, settings.model, "validation".into(), None)?
+            }
+            _ => Self::new(settings)?,
+        };
+        driver.validate_request(request)
+    }
+
+    fn new(settings: RigProviderSettings) -> Result<Self, InferenceError> {
+        Self::build(settings, true, false)
+    }
+
+    /// Python's legacy proxy appends its protocol path to the saved endpoint
+    /// even when the SDK's model policy was inferred from a catalog alias.
+    fn with_saved_endpoint(
+        settings: RigProviderSettings,
+    ) -> Result<Self, InferenceError> {
+        Self::build(settings, false, false)
+    }
+
+    fn with_admitted_vision(
+        settings: RigProviderSettings,
+        normalize_catalog_alias: bool,
+    ) -> Result<Self, InferenceError> {
+        Self::build(settings, normalize_catalog_alias, true)
+    }
+
+    #[cfg(test)]
+    fn physical_call(&self) -> PhysicalRigCall<'_> {
+        PhysicalRigCall::new(self, None, None)
+    }
+
+    fn physical_call_for(&self, call_id: Uuid) -> PhysicalRigCall<'_> {
+        PhysicalRigCall::new(self, Some(call_id), None)
+    }
+
+    fn physical_responses_for(
+        &self,
+        call_id: Uuid,
+        streaming: bool,
+    ) -> PhysicalRigCall<'_> {
+        PhysicalRigCall::responses(self, call_id, streaming)
+    }
+
+    fn physical_image_call_for(
+        &self,
+        call_id: Uuid,
+        image: RigMedia,
+    ) -> PhysicalRigCall<'_> {
+        PhysicalRigCall::new(self, Some(call_id), Some(image))
+    }
+
+    fn supports_client_image(&self) -> bool {
+        self.supports_image_input()
+            || (self.protocol == RigProtocol::OpenAiChat
+                && self.model.spec().is_some_and(|model| model.input.image))
+    }
+
+    fn supports_client_pdf(&self) -> bool {
+        matches!(
+            self.protocol,
+            RigProtocol::OpenAiChat | RigProtocol::OpenAiResponses
+        )
+    }
+
+    fn supports_image_input(&self) -> bool {
+        if self.admitted_vision {
+            return true;
+        }
+        let supports_wire = self.protocol == RigProtocol::OpenAiResponses
+            || text_options(self.protocol).image_input;
+        supports_wire && self.model.spec().is_some_and(|model| model.input.image)
+    }
+
+    /// Selects Chat explicitly. Its caller must admit and journal a new physical call.
+    fn alternate_chat(&self) -> Option<Self> {
+        let RigProtocol::Compatible { dialect, .. } = self.protocol else { return None };
+        let wire = self.alternate_chat_wire.clone()?;
+        Some(Self {
+            model: Model::new(wire.clone(), provider_transport().ok()?).erase(),
+            context_length: self.context_length,
+            relaxed_responses: None,
+            chat_wire: Some(wire),
+            responses_wire: None,
+            alternate_chat_wire: None,
+            admitted_vision: false,
+            protocol: RigProtocol::Compatible {
+                dialect,
+                responses: false,
+            },
+        })
+    }
+
+    fn validate_request(
+        &self,
+        request: &InferenceRequest,
+    ) -> Result<(), InferenceError> {
+        self.check_encoding(request, false)
+    }
+
+    /// Direct v1 callers supply explicit options. Reject an encoding that
+    /// would drop a control or replace it with a provider default.
+    fn validate_direct_request(
+        &self,
+        request: &InferenceRequest,
+    ) -> Result<(), InferenceError> {
+        self.check_encoding(request, true)
+    }
+
+    fn raw_reasoning_policy(&self) -> RawReasoningPolicy {
+        (text_options(self.protocol).reasoning)(self.model.id())
+    }
+
+    /// The external JSON Responses protocol uses unary HTTP for API keys.
+    /// Managed Codex requires its native SSE transport even for this client.
+    fn supports_opaque_input(&self) -> bool {
+        matches!(self.protocol,RigProtocol::OpenAiResponses | RigProtocol::Codex { .. })
+    }
+
+}

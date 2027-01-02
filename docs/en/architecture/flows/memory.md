@@ -484,7 +484,7 @@ breathing interval; the same duration is used as the polling interval when no su
 `app.memory.link_reconciliation` makes no inferences. It rereads every provenance from a classified
 Work, round, or Voice turn, then attaches the memory to the canonical Topic. A conversational
 source additionally uses the exact contact and the authoritative Topic/contact scope. The same
-service projects the direct `topic_involves_contact` edge and reconstructs `cycle_of` and
+service projects the direct `topic_involves_contact` edge and reconstructs
 `result_of`. It compares a desired state only with links carrying its `projection_key`, so reruns
 create, update, or remove obsolete projections without touching explicit links or memory ACLs.
 
@@ -502,7 +502,7 @@ sweep. The command
 
 Messenger conversations and Goal work items can thus be examined without automatically promoting their
 complete summary: only an element satisfying the durability contract becomes a memory.
-Deterministic Goal projections remain the structured authority for their cycles.
+Goal retains the full history of its cycles.
 Explicit calls to `memory_remember` or `memory_summarize` remain immediate.
 
 `memory.extract_conversation_round` applies the same contract to classified text and Voice rounds.
@@ -556,22 +556,17 @@ derived projection and its edges, preserves linked memories, and resets all refe
 ```text
 Agent ───────────────► profile record ──────────────┐
 Goal ────────────────► description and progress ────┼─► private, source-managed MemoryItem
-GoalCycle + Work ────► report ──────────────────────┤          │
-Messenger sender ────► contact record ──────────────┤          ├─ UUID retained on Agent/Goal/Cycle
+Messenger sender ────► contact record ──────────────┤          ├─ UUID retained on Agent/Goal
 assigned/successful Process ► procedure/result ─────┘          │
                                                               └─ hashed source identity for contact
 ```
 
-`Agent`, `Goal`, and `GoalCycle` remain the sources of truth for their structured data. Memory
-builds Markdown pages from them to make their information useful to drivers' common recall, without
-moving or duplicating business data entry. Keywords are entirely deterministic: source type,
-identifiers, owner agent, status, cycle number, and verdict. The Agent record contains identity,
-personality, and job description, but never keys, tokens, passwords, Hermes configuration, or other
-technical secrets. The Goal contains its description and canonical tracking data. Each cycle
-contains its report, evidence, verdict, and Work result, including when that work item is subsequently
-archived. To ensure that a Goal with thousands of cycles never causes an unbounded load, only the
-100 most recent cycle projections are retained. The window is calculated by `sequence`; when it
-advances, the outgoing projection is forgotten and its `goal_cycles.memory_item_id` becomes null.
+Memory keeps a private record for each agent and Goal. The agent record includes identity,
+personality and job description, excluding keys, tokens, passwords and technical settings.
+The Goal record includes its description, status and current tracking document. Cycle reports,
+evidence and verdicts remain available in Goal. At startup and during a source rebuild, Memory
+retires legacy cycle records and their links through its private projection cleanup path.
+This leaves the original cycles and work items intact.
 
 A second, deliberately smaller projection represents each human sender observed by Messenger as a
 contact record. Its address is exactly `(messaging_id, user_id)`: the canonical bridge code and
@@ -593,11 +588,10 @@ A projection carries `source_managed=true`, remains private, read-only, and with
 an agent, an administrator, nor the UI can modify it, share it, link it manually, or forget it. A
 source modification registers a durable job that recalculates the page and creates a revision only
 if its content or metadata changed. Deleting the source calls the internal forgetting path.
-Rebuilding also reconciles orphaned projections if the event could not be processed. Cycles are
-linked to their Goal by `cycle_of`.
+Rebuilding also reconciles orphaned projections if the event could not be processed.
 
-Logical UUIDs are stored in `agents.memory_item_id`, `goals.memory_item_id`, and
-`goal_cycles.memory_item_id`. The deterministic identity `(managed_source_kind, managed_source_ref)`
+Logical UUIDs are stored in `agents.memory_item_id` and `goals.memory_item_id`.
+The deterministic identity `(managed_source_kind, managed_source_ref)`
 allows an existing item to be reattached if this pointer is missing, without creating a duplicate.
 Dataset synchronization fills missing links, and the worker reconciles them at startup. Contacts
 add no source column: their deterministic source identity attaches them directly, and the
@@ -616,9 +610,9 @@ make rebuild-memory-links                           # deterministic links from t
 
 `rebuild-memory-links` refuses to create an edge while a work item or Voice session that already has
 memory provenance lacks a thematic folder. It requeues exhausted classifications, then must be run
-again after Dream completes this phase. After this global barrier, it reconstructs the `cycle_of`,
+again after Dream completes this phase. After this global barrier, it reconstructs the
 `result_of`, `topic_contains`, `contact_contains`, and `topic_involves_contact` edges from canonical
-Goals, Processes, work items, Voice sessions, Topics, and Topic/contact scopes. Manually entered links
+Processes, work items, Voice sessions, Topics, and Topic/contact scopes. Manually entered links
 and relationships resulting from a consolidation decision cannot be deduced from these sources and
 cannot be recreated after a full SQL deletion.
 
@@ -686,8 +680,8 @@ type and oldest date. This preview activates no deletion and never modifies `act
 delivered policy value therefore remains `0` until an operator chooses a duration based on the
 observed data.
 
-A memory originating from a source does not follow these public commands. For Agent, Goal, and
-GoalCycle, its deletion is triggered exclusively by deletion of the canonical data. A contact
+A memory originating from a source does not follow these public commands. For Agent and Goal,
+its deletion is triggered exclusively by deletion of the canonical data. A contact
 record persists even if its connection is deleted, since that route does not participate in human
 identity. When changing providers, the `--recreate` procedure forgets the old resources, releases
 their source identity, creates new items, and then puts their UUIDs back into the canonical tables.

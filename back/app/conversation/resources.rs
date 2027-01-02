@@ -2,7 +2,7 @@
 //! Recheck it even when a caller already has a URI or a prior receipt.
 use crate::app::{
     inference::contracts::InferenceError, services::native_capabilities::resource_owners,
-    orchestration::work::resources::sanitize,
+    conversation::execution_port::work::resources::sanitize,
 };
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};

@@ -70,7 +70,7 @@ async fn connections(pool: &PgPool, room: &Room, address: SocketAddr) -> Result<
 #[ignore = "requires disposable PostgreSQL"]
 async fn postgres_claude_deep_native_connected_scope() -> Result<(), Box<dyn std::error::Error>> {
     use crate::app::{
-        mcp::native::{Context, console::work::Grant},
+        conversation::mcp_port::native::{Context, console::work::Grant},
         services::external_mcp::deep::{Operation, Plan},
     };
     let pool = test_pool().await;

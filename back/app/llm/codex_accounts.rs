@@ -3,6 +3,44 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool};
+use crate::core::{events::Reply, crypto::Encryption, http::{ApiError, AppState}, user::Actor};
+use axum::http::HeaderMap;
+use serde::Deserialize;
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeviceStart {
+    pub on_behalf_of: Option<i32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DevicePoll {
+    pub device_auth_id: String,
+    pub user_code: String,
+    pub on_behalf_of: Option<i32>,
+}
+
+
+type DeviceCall<T> = for<'a> fn(&'a AppState, i32, &'a Actor, &'a HeaderMap, T) -> Reply<'a, Result<Value, ApiError>>;
+
+pub(crate) struct DeviceAdapter {
+    pub same_account: fn(&Encryption, &str, &str) -> bool,
+    pub start: DeviceCall<Option<i32>>,
+    pub poll: DeviceCall<DevicePoll>,
+    #[cfg(test)]
+    pub local_issuer: fn(std::net::SocketAddr, axum::extract::Request, axum::middleware::Next) -> Reply<'static, axum::response::Response>,
+}
+
+pub(crate) static DEVICE: std::sync::OnceLock<DeviceAdapter> = std::sync::OnceLock::new();
+pub(super) fn device() -> &'static DeviceAdapter {
+    #[cfg(test)]
+    crate::bind_domain_adapters();
+    DEVICE.get().expect("device adapter bound at startup")
+}
+
+#[cfg(test)]
+pub(crate) static FIXTURE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(sqlx::FromRow, PartialEq)]
 pub(crate) struct Account {

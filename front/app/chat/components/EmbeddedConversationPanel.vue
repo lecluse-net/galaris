@@ -358,7 +358,7 @@ onBeforeUnmount(() => {
 })
 </script>
 
-<style scoped src="../conversationBackground.css"></style>
+<style scoped src="../../../core/util/conversationBackground.css"></style>
 
 <style scoped>
 .document-conversation {

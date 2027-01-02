@@ -1,15 +1,15 @@
-use crate::app::inference::contracts::InferenceError;
-use crate::app::inference::speech_transport::{SpeechWire, Synthesis, path};
-pub(crate) struct Playback;
+use galaris_app_inference::error::WireError;
+use galaris_app_inference::synthesis::{SpeechWire, Synthesis, path};
+pub struct Playback;
 #[async_trait::async_trait]
 impl SpeechWire for Playback {
-    fn validate(&self, _: &str, _: Option<&str>) -> Result<(), InferenceError> {
+    fn validate(&self, _: &str, _: Option<&str>) -> Result<(), WireError> {
         Ok(())
     }
     async fn encode(
         &self,
         request: Synthesis<'_>,
-    ) -> Result<(reqwest::RequestBuilder, String), InferenceError> {
+    ) -> Result<(reqwest::RequestBuilder, String), WireError> {
         let Synthesis {
             client,
             credential,
@@ -43,10 +43,10 @@ impl SpeechWire for Playback {
         Ok((request.header("Accept", "audio/mpeg"), model))
     }
 }
-use crate::app::inference::audio_transport::{
+use galaris_app_inference::transcription::{
     Dictation, TranscriptionWire, authorized, extend, multipart,
 };
-pub(crate) struct Transcribe;
+pub struct Transcribe;
 #[async_trait::async_trait]
 impl TranscriptionWire for Transcribe {
     async fn encode(
@@ -56,7 +56,7 @@ impl TranscriptionWire for Transcribe {
         credential: &str,
         model: String,
         input: Dictation,
-    ) -> Result<(reqwest::RequestBuilder, String), InferenceError> {
+    ) -> Result<(reqwest::RequestBuilder, String), WireError> {
         extend(&mut endpoint, &["audio", "transcriptions"])?;
         let request = authorized(client, endpoint, credential);
         Ok((

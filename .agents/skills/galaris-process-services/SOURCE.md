@@ -22,3 +22,6 @@ les spécificités des connexions de leur administration générique.
 Le même jour, les consignes reprennent le moteur natif v2 de R199, les
 déclenchements et l’autonomie après admission de R188 et R189, ainsi que
 les catalogues de R191. Les exemples `data://` suivent la décision 0252.
+
+Le 2 janvier 2027, intégration des transports dans Calendar et séparation
+de Goal et Memory selon R210 et la décision 0368.

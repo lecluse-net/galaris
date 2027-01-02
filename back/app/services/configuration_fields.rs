@@ -13,7 +13,7 @@ pub fn external_file_code(code: &str) -> bool {
 }
 
 /// A Service that doesn't expose resources still cannot reuse a reserved name.
-pub(super) fn reserved_external_code(normalized: &str) -> bool {
+pub fn reserved_external_code(normalized: &str) -> bool {
     matches!(
         normalized,
         "about"
@@ -87,7 +87,7 @@ pub(super) fn reserved_external_code(normalized: &str) -> bool {
     )
 }
 
-pub(super) fn merge_defaults(defaults: Value, value: &Value) -> Value {
+pub fn merge_defaults(defaults: Value, value: &Value) -> Value {
     let Value::Object(mut result) = defaults else {
         unreachable!()
     };
@@ -126,7 +126,7 @@ fn flag(value: &Value, default: bool) -> bool {
     }
 }
 
-pub(super) fn integrated(code: &str) -> bool {
+pub fn integrated(code: &str) -> bool {
     const HISTORICAL: &[&str] = &[
         "task",
         "app",
@@ -168,12 +168,12 @@ fn integrated_codes() -> &'static HashSet<String> {
 }
 
 /// Borrow the bundled identifiers directly in SQL array bindings.
-pub(super) fn integrated_list() -> &'static [&'static str] {
+pub fn integrated_list() -> &'static [&'static str] {
     static LIST: OnceLock<Vec<&'static str>> = OnceLock::new();
     LIST.get_or_init(|| integrated_codes().iter().map(String::as_str).collect())
 }
 
-pub(super) fn connection_schema(value: &Value) -> Result<Value, &'static str> {
+pub fn connection_schema(value: &Value) -> Result<Value, &'static str> {
     let mut params = Map::new();
     if let Some(source) = value["params"].as_object() {
         for (name, value) in source {
@@ -200,7 +200,7 @@ pub(super) fn connection_schema(value: &Value) -> Result<Value, &'static str> {
     Ok(json!({ "params": params }))
 }
 
-pub(super) fn metadata(value: &Value) -> Result<Value, &'static str> {
+pub fn metadata(value: &Value) -> Result<Value, &'static str> {
     if value.is_null() {
         return Ok(Value::Null);
     }
@@ -216,7 +216,7 @@ pub(super) fn metadata(value: &Value) -> Result<Value, &'static str> {
     Ok(result)
 }
 
-pub(super) fn rest(value: &Value) -> Result<Value, &'static str> {
+pub fn rest(value: &Value) -> Result<Value, &'static str> {
     let mut result = merge_defaults(
         json!({
             "base_url": "", "auth": {}, "header_params": {}, "timeout": 60,
@@ -236,7 +236,7 @@ pub(super) fn rest(value: &Value) -> Result<Value, &'static str> {
     Ok(result)
 }
 
-pub(super) fn mcp(value: &Value) -> Result<Value, &'static str> {
+pub fn mcp(value: &Value) -> Result<Value, &'static str> {
     let mut result = merge_defaults(
         json!({
             "type": "", "url": null, "command": null, "args": [], "env": {}, "headers": {},

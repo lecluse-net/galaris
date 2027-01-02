@@ -1,4 +1,6 @@
 //! Resolve a configured text model and enforce the physical-call limits.
+use crate::app::inference::rig::ProviderProtocol as _;
+use crate::app::inference::rig::ModelDriver;
 
 use chrono::{DateTime, Utc};
 use reqwest::RequestBuilder;
@@ -9,15 +11,15 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        conversation::inference::NativeRoundSource,
-        conversation::work_command::worker::ObjectiveSource,
+        inference::round_requests::{NativeRoundSource, ObjectiveSource, RoundSources},
         inference::work_calls::WorkModelSource,
         inference::contracts::{InferenceError, InferenceOrigin, InferenceRequest, Usage, UsageQuality},
     },
-    bridge::openai::codex::{self, CodexCredentialBinding, CodexSession},
+    app::inference::subscription::{self as codex, CodexCredentialBinding, CodexSession},
     core::crypto::Encryption,
 };
 
+use crate::inference_bindings::Bindings;
 use super::rig::{RigDriver, RigProtocol, RigProviderSettings};
 
 pub(super) mod budget;
@@ -101,7 +103,7 @@ impl CodexAdmission {
             (CodexOrigin::Standalone, ModelAccess::AuthenticatedDirect { .. }) => true,
             (CodexOrigin::Work(previous), ModelAccess::Work(current)) => previous == current,
             (CodexOrigin::NativeRound(previous), ModelAccess::NativeRound(current)) => {
-                previous.same_source(current)
+                Bindings::same_source(previous,current)
             }
             _ => false,
         };
@@ -112,7 +114,7 @@ impl CodexAdmission {
         {
             return Err(InferenceError::Forbidden);
         }
-        let binding = self.rejected_binding.ok_or(InferenceError::Forbidden)?;
+        let binding = self.rejected_binding.clone().ok_or(InferenceError::Forbidden)?;
         if self.provider_id != model.provider_id
             || self.llm_id != model.llm_id
             || !self.matches_model_name(&model.model_name)
@@ -147,7 +149,7 @@ pub(crate) enum WorkSource {
 impl WorkSource {
     fn requester(&self) -> i32 {
         match self {
-            Self::Preparation(source) => source.requester(),
+            Self::Preparation(source) => Bindings::preparation_identity(source).0,
             Self::Execution(source) => source.requester(),
             Self::Gateway(source) => source.requester(),
         }
@@ -155,7 +157,7 @@ impl WorkSource {
 
     fn round_id(&self) -> Option<Uuid> {
         match self {
-            Self::Preparation(source) => Some(source.round_id()),
+            Self::Preparation(source) => Some(Bindings::preparation_identity(source).1),
             Self::Execution(_) | Self::Gateway(_) => None,
         }
     }
@@ -174,7 +176,7 @@ struct CodexAccess {
     dispatch: bool,
 }
 
-use crate::modules::messages::Messages as AnthropicTransport;
+use crate::app::inference::provider_wire::messages::Messages as AnthropicTransport;
 
 impl AdmittedModel {
     pub(super) fn native_messages(&self) -> bool { self.anthropic.is_some() }
@@ -270,7 +272,7 @@ impl AdmittedModel {
         let transport = self.anthropic.as_ref().ok_or(InferenceError::Unavailable(
             "The admitted model does not use native Anthropic transport",
         ))?;
-        transport.request(provider_client()?, count_tokens)
+        transport.request(provider_client()?, count_tokens).map_err(Into::into)
     }
 }
 
@@ -514,7 +516,7 @@ async fn resolve_native_codex(
     witness: &NativeRoundSource,
     operation: ModelOperation<'_>,
 ) -> Result<AdmittedModel, InferenceError> {
-    if !witness.permits(request) {
+    if !Bindings::permits(witness,request) {
         return Err(InferenceError::Forbidden);
     }
     resolve_model(
@@ -587,7 +589,7 @@ impl ModelAccess<'_> {
         match self {
             Self::Scoped(requester) => requester,
             Self::AuthenticatedDirect { user_id, .. } => Some(user_id),
-            Self::NativeRound(witness) => Some(witness.requester()),
+            Self::NativeRound(witness) => Some(Bindings::identity(witness).0),
             Self::Work(source) => Some(source.requester()),
         }
     }
@@ -719,8 +721,8 @@ async fn resolve_model_for_wire(
             ModelAccess::Scoped(_) => return Err(InferenceError::Forbidden),
         };
         let client = provider_client()?;
-        let session = if let Some(rejected) = rejected_binding {
-            codex::refresh_after_rejection(pool, &client, encryption, rejected).await?
+        let session = if let Some(rejected) = &rejected_binding {
+            rejected(pool, &client, encryption).await?
         } else {
             codex::load_session(
                 pool,
@@ -859,7 +861,7 @@ impl ConfiguredModel {
                     user_id,
                     refresh_oauth,
                 } => (user_id, refresh_oauth),
-                ModelAccess::NativeRound(witness) => (witness.requester(), true),
+                ModelAccess::NativeRound(witness) => (Bindings::identity(witness).0, true),
                 ModelAccess::Work(source) => (source.requester(), true),
                 ModelAccess::Scoped(_) => return Err(InferenceError::Forbidden),
             };
@@ -915,11 +917,11 @@ impl ConfiguredModel {
                 provider_id: self.provider_id,
                 llm_id: self.llm_id,
                 model_name_digest: Sha256::digest(self.model_name.as_bytes()).into(),
-                credential_revision: session.credential_revision(),
-                rejected_binding: session.rejected_credential_binding(),
+                credential_revision: session.revision,
+                rejected_binding: session.rejected,
                 is_rejected_call_retry,
             };
-            let driver = RigDriver::new_codex(&self.base_url, self.model_name.clone(), session)?;
+            let driver = (session.driver)(&self.base_url, self.model_name.clone())?;
             (driver, None, Some(admission))
         } else {
             let (driver, anthropic) = self.build_api_key_transport(encryption, wire)?;
@@ -1281,25 +1283,26 @@ pub(crate) async fn lock_native_codex_physical_admission(
 ) -> Result<DateTime<Utc>, AdmissionError> {
     let original = proof
         .native_round_source()
-        .filter(|witness| witness.permits(request))
+        .filter(|witness| Bindings::permits(witness,request))
         .ok_or(AdmissionError::Inference(InferenceError::Forbidden))?;
     let live = recheck_native_round(original, transaction)
         .await
         .map_err(AdmissionError::Inference)?;
+    let (requester, round, lease_until) = Bindings::identity(&live);
     let started_at = lock_model_physical_admission(
         transaction,
         provider_id,
         request.llm_id,
         priority,
-        Some(live.requester()),
-        Some(live.round_id()),
+        Some(requester),
+        Some(round),
         Some(proof),
     )
     .await?;
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&mut **transaction)
         .await?;
-    if now >= live.lease_until() {
+    if now >= lease_until {
         return Err(AdmissionError::Inference(InferenceError::Forbidden));
     }
     Ok(started_at)
@@ -1309,8 +1312,7 @@ async fn recheck_native_round(
     witness: &NativeRoundSource,
     transaction: &mut Transaction<'_, Postgres>,
 ) -> Result<NativeRoundSource, InferenceError> {
-    witness
-        .recheck(transaction)
+    Bindings::recheck(witness,transaction)
         .await
         .map_err(|error| match error {
             InferenceError::ConnectionDenied => InferenceError::Forbidden,
@@ -1367,7 +1369,7 @@ async fn physical_model(
 /// A scheduling hint after a real capacity refusal. Neither query locks
 /// the provider or reserves a permit. An ineligible or missing model goes
 /// through full admission to obtain the authoritative refusal.
-pub(super) async fn anthropic_still_saturated(
+pub(crate) async fn anthropic_still_saturated(
     connection: &mut PgConnection,
     provider_id: i32,
     llm_id: i32,
@@ -1543,7 +1545,7 @@ fn storage_error(error: sqlx::Error) -> InferenceError {
 }
 
 #[cfg(test)]
-pub(super) async fn running_background_call(
+pub(crate) async fn running_background_call(
     transaction: &mut PgConnection,
     user: i32,
     model: i32,

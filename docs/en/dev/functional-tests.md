@@ -1850,7 +1850,7 @@ and repeating members belonging to several teams. Human membership HTTP tests in
 `back/app/document/tests/team_tests.rs` restrict metadata to the authorized directory or self,
 exclude deleted teams and retain team order.
 The common selector also checks actual user and agent images and avatar reuse across
-openings. `front/app/share/ownerCache.test.mjs` exercises the Documents, Dataset and Process
+openings. `front/composition/tests/ownerCache.test.mjs` exercises the Documents, Dataset and Process
 services: coalesced concurrent requests, five-minute expiry, independent copies, resource
 and version isolation, session invalidation and retries after failure. The Process scenario
 checks refresh on reopening after expiry without losing the draft.
@@ -2819,7 +2819,7 @@ outside-scope rejection, team catalogue access and denied uploads/deletions. The
 journeys exercise page-owned Document invalidation subscriptions and create Memory and
 Document resources through their owning APIs before delaying authentication on the first direct load.
 `front/core/user/authStore.test.mjs` also protects an explicit login from delayed storage
-events belonging to the previous account. `front/app/console/storeConcurrency.test.mjs`
+events belonging to the previous account. `front/composition/tests/consoleStoreConcurrency.test.mjs`
 checks that guest navigation never starts Console availability reads, preventing a loop
 of unauthorized requests and session refreshes.
 Document scenarios in `front/browser-tests/galaris-links.spec.mjs` also run in WebKit:

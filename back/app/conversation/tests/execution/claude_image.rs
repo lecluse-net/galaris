@@ -16,7 +16,6 @@ use super::{
 };
 use crate::{
     app::{
-        chat::{deep_router, message_router},
         inference::{
             transport::provider_transport,
             store::{hydrate_result, hydrate_trace},
@@ -134,8 +133,7 @@ async fn exercise_image(with_checkout: bool, revoke_checkout: bool) {
             gate.clone(),
             pause_generation,
         ))
-        .merge(message_router::routes())
-        .merge(deep_router::routes())
+        .merge(crate::chat_fixture::deep())
         .with_state(AppState {
             pool: pool.clone(),
             secure_cookies: false,

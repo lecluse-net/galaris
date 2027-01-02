@@ -5,7 +5,7 @@ use sqlx::Acquire;
 
 use super::*;
 use crate::app::{
-    multimedia::{self, RunError},
+    services::providers::multimedia::{self, RunError},
     services::native_capabilities::ServiceChange,
 };
 

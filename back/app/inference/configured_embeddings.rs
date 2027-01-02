@@ -164,7 +164,7 @@ impl ConfiguredEmbedding {
     ) -> Result<Vec<Vec<f32>>, InferenceError> {
         let base = self.endpoint();
         let key = provider_credential(self.api_key.as_deref(), encryption)?;
-        let driver = if let Some(factory) = crate::app::inference::adapters::by_code(Some(self.service_code())).embeddings.or_else(|| super::embedding::factory(self.catalog_code.as_deref(), &base)) {
+        let driver = if let Some(factory) = crate::app::inference::adapters::registration(Some(self.service_code())).and_then(|entry| entry.embeddings).or_else(|| super::embedding::factory(self.catalog_code.as_deref(), &base)) {
             factory(self.model_name.clone(), &key, None)?
         } else {
             EmbeddingDriver::new(&base, self.model_name.clone(), key, None)?

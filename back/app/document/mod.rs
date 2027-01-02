@@ -1,13 +1,15 @@
 use crate::{core::http::AppState, modules::Module};
 use axum::Router;
 
+pub(crate) mod memory_port;
+pub(crate) mod pdf_reader;
 mod agent_library;
 mod attachment_metadata;
 #[cfg(target_os = "linux")]
 pub(crate) use attachment_metadata::upload::media as validate_attachment_media;
 #[cfg(target_os="linux")]
 pub(crate) use attachment_metadata::changes::detach_for_agent;
-mod browse_references;
+use galaris_app_document::browse_references;
 mod chat;
 mod classification;
 mod create;
@@ -57,7 +59,7 @@ mod owner_options;
 mod ownership;
 mod privilege_migration;
 mod privileges;
-pub(crate) mod projection;
+pub(crate) use galaris_app_document::projection;
 pub(crate) mod realtime;
 mod references;
 mod safety;
@@ -78,6 +80,8 @@ mod text_attachments_test;
 mod text_edit;
 #[cfg(target_os = "linux")]
 mod thumbnail;
+#[cfg(target_os = "linux")]
+pub(crate) use thumbnail::{THUMBNAIL_RENDERER, ThumbnailRenderer};
 pub(crate) use text_edit::{rename_goal_tracking_system, update_goal_tracking_as};
 mod topic_assignment;
 mod topic_catalogue;
@@ -241,3 +245,7 @@ pub(crate) fn subscribe_to_agents() {
 pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");
 
 pub(crate) mod access;
+
+#[cfg(test)]
+#[path = "tests/summary_inference.rs"]
+mod summary_inference;

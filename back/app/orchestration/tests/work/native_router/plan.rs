@@ -487,7 +487,7 @@ async fn exercise(pool: PgPool, scenario: Scenario) {
             agent,
             crate::app::documentation::Snapshots::fixture(
                 std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("app/mcp/tests/fixtures/documentation"),
+                    .join("tests/backend/fixtures/documentation"),
                 false,
             ),
         );

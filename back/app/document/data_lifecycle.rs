@@ -671,7 +671,7 @@ pub(super) async fn retire_data(
     .await?;
     sqlx::query("UPDATE public.document_revisions SET document_source_revision_id=NULL WHERE document_id=$1")
         .bind(id).execute(&mut *db).await?;
-    crate::app::memory::forget_resource_memories(db, &[format!("data://{id}")], true, user).await?;
+    crate::app::document::memory_port::forget_resource_memories(db, &[format!("data://{id}")], true, user).await?;
     Ok(())
 }
 

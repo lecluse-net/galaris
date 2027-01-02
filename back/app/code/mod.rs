@@ -1,7 +1,7 @@
 use crate::modules::Module;
 
 pub(crate) mod checkout;
-mod displays;
+use galaris_app_code::displays;
 mod editor_configuration;
 mod editor;
 pub(crate) use editor::launch_routes;

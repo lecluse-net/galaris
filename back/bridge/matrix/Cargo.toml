@@ -1,0 +1,15 @@
+[package]
+name = "galaris-bridge-matrix"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+hex.workspace = true
+serde_json.workspace = true
+sha2.workspace = true

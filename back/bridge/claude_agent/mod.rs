@@ -1,5 +1,6 @@
 //! Native transport for the pinned Claude Agent SDK command-line executable.
 
+use galaris_bridge_claude_agent::frames;
 pub(crate) mod execution;
 mod session;
 mod steering;
@@ -41,8 +42,8 @@ use crate::app::{
 };
 
 pub(crate) use self::session::{
-    PendingToolSession, SessionReceipt, TextSession, ToolContinuation, ToolDecision, ToolExchange,
-    ToolHistoryEntry, tool_history_commitment, tool_history_commitment_for,
+    PendingToolSession, SessionReceipt, TextSession, ToolContinuation, ToolDecision,
+    tool_history_commitment_for,
 };
 use self::wire::{ClaudeTrace, FrameReader, send_frame, user_prompt};
 
@@ -458,7 +459,7 @@ async fn refuse_callback(input: &mut ChildStdin, frame: &Value) -> Result<(), In
             }
         }),
     )
-    .await
+    .await.map_err(Into::into)
 }
 
 struct Workspace(PathBuf);

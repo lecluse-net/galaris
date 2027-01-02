@@ -2,7 +2,7 @@ use crate::app::llm::provider_resources::resource;
 use crate::app::llm::provider_specialized::*;
 use serde_json::Value;
 
-pub(crate) struct Resources;
+pub struct Resources;
 
 #[async_trait::async_trait]
 impl Catalog for Resources {

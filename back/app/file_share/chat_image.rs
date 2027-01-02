@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::app::{document, inference::contracts::InferenceError, messenger::native_resources};
+use crate::app::{file_share::providers::document, inference::contracts::InferenceError, file_share::providers::messenger::native_resources};
 
 /// Keep the input order and a denial slot for every unresolved reference.
 /// Each owner checks the whole batch under the caller's transaction.

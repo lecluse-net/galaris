@@ -20,7 +20,7 @@ use crate::core::crypto::Encryption;
 mod persisted;
 pub(super) mod receipts;
 
-use crate::app::mcp::native::trace::INLINE_SECRET;
+use crate::app::conversation::mcp_port::native::trace::INLINE_SECRET;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 

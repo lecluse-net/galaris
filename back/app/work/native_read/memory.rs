@@ -3,7 +3,7 @@
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-pub(crate) async fn memory_scope(
+pub async fn memory_scope(
     db: &mut PgConnection,
     agent: i32,
     work: Uuid,
@@ -20,7 +20,7 @@ pub(crate) async fn memory_scope(
 
 /// File search and read exclude delegation. Existing contact resolution
 /// checks only the human requester and does not grant file access.
-pub(crate) async fn file_memory_scope(
+pub async fn file_memory_scope(
     db: &mut PgConnection,
     agent: i32,
     work: Uuid,
@@ -43,7 +43,7 @@ pub(crate) async fn file_memory_scope(
 }
 
 /// Independent requester check for consumers that need no contact details.
-pub(crate) async fn file_memory_allowed(
+pub async fn file_memory_allowed(
     db: &mut PgConnection,
     agent: i32,
     work: Uuid,

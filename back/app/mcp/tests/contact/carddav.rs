@@ -6,7 +6,7 @@ use crate::{
         connection::runtime::carddav_stamp,
         contact::mcp::{ReadError, Tool, authorize},
     },
-    bridge::calendar::transport::fixture,
+    app::calendar::provider::transport::fixture,
     core::crypto::Encryption,
 };
 

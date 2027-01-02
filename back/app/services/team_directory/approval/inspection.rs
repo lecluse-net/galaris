@@ -38,7 +38,7 @@ impl Grant {
     pub(crate) async fn authorize_observation(
         self, db: &mut Tx<'_>, op: Inspection, args: Value, result: &Value,
     ) -> Result<(), InferenceError> {
-        use crate::app::{services::round_requests, inference, multimedia};
+        use crate::app::{services::round_requests, inference, services::providers::multimedia};
         let denied = InferenceError::Forbidden;
         let id = |field: &str| serde_json::from_value::<Uuid>(args[field].clone()).map_err(|_| denied);
         match op {
@@ -110,7 +110,7 @@ impl Grant {
             };
             let run = serde_json::from_value(args["run_id"].clone())
                 .map_err(|_| InferenceError::InvalidRequest("Invalid generation UUID."))?;
-            return crate::app::multimedia::inspect_generation(db, *agent, run).await;
+            return crate::app::services::providers::multimedia::inspect_generation(db, *agent, run).await;
         }
         if matches!(inspection, Inspection::Round | Inspection::Voice) {
             #[cfg(test)]

@@ -1,3 +1,4 @@
+use crate::app::inference::rig::{ModelDriver, Media, PhysicalCall};
 use crate::app::inference::work_calls::WorkCalls;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
@@ -14,7 +15,6 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        conversation::{self, work_command::worker as work_preparation},
         inference::round_requests,
         inference::{
             contracts::{
@@ -22,7 +22,7 @@ use crate::{
             },
             facade::{InferenceFacade, OutputValidator, PhysicalAgentEvent},
         },
-        signals, work,
+        signals,
     },
     core::{
         crypto::Encryption, params,
@@ -60,7 +60,7 @@ type Turn = <Turns as TurnDriver>::Turn;
 pub(super) mod arbitration;
 pub(crate) use arbitration::capacity_wakeup;
 
-use crate::app::memory::acquisition::extraction as memory_capture;
+use super::source_requests::{self, sources};
 #[cfg(test)]
 #[path = "tests/worker/mod.rs"]
 pub(crate) mod tests;
@@ -282,9 +282,9 @@ pub(crate) async fn execute(
         return end_without_call(store, pool, encryption, &claim, &request, error, false).await;
     }
     let work_objective = matches!(request.origin, InferenceOrigin::Conversation { .. })
-        && work_preparation::is_preparation_purpose(&request.purpose);
+        && (sources().preparation_purpose)(&request.purpose);
     if work_objective
-        && let Err(error) = work_preparation::check_in_flight(
+        && let Err(error) = round_requests::check_preparation(
             pool,
             claim.lease.inference_id,
             &claim.request,
@@ -680,9 +680,9 @@ async fn work_connection_source(
             .map(WorkSource::Execution)
         }
         InferenceOrigin::Conversation { .. }
-            if work_preparation::is_preparation_purpose(&request.purpose) =>
+            if (sources().preparation_purpose)(&request.purpose) =>
         {
-            work_preparation::check_in_flight(
+            round_requests::check_preparation(
                 pool,
                 claim.lease.inference_id,
                 &claim.request,
@@ -712,7 +712,7 @@ async fn select_model(
         }
         if rejected.is_native_round() {
             let original = original_source_request(claim, request)?;
-            let witness = conversation::execution::native_round_source(
+            let witness = round_requests::native_round_source(
                 pool,
                 claim.lease.inference_id,
                 original.as_ref().unwrap_or(request),
@@ -766,17 +766,17 @@ async fn select_model(
         Err(InferenceError::Forbidden)
             if matches!(request.origin, InferenceOrigin::Work { .. })
                 || (matches!(request.origin, InferenceOrigin::Conversation { .. })
-                    && work_preparation::is_preparation_purpose(&request.purpose)) =>
+                    && (sources().preparation_purpose)(&request.purpose)) =>
         {
             let source = work_connection_source(pool, claim, request).await?;
             admit_work_model(pool, encryption, request.llm_id, &source, None).await
         }
         Err(InferenceError::Forbidden)
             if matches!(request.origin, InferenceOrigin::Conversation { .. })
-                && !work_preparation::is_preparation_purpose(&request.purpose) =>
+                && !(sources().preparation_purpose)(&request.purpose) =>
         {
             let original = original_source_request(claim, request)?;
-            let witness = conversation::execution::native_round_source(
+            let witness = round_requests::native_round_source(
                 pool,
                 claim.lease.inference_id,
                 original.as_ref().unwrap_or(request),
@@ -958,7 +958,6 @@ async fn authorize_lab(
     claim: &Claim,
     request: &InferenceRequest,
 ) -> Result<(), InferenceError> {
-    use crate::app::lab::worker::inference;
     let id = claim.lease.inference_id;
     let correlation = claim
         .authority
@@ -971,8 +970,8 @@ async fn authorize_lab(
         || claim.authority.work_gateway.is_some()
         || claim.request["correlation_ref"].as_str() != Some(correlation)
         || claim.request.get("api_request").is_some()
-        || !inference::owns_inference(id, request, &claim.authority)
-        || !inference::authorize_inference(db, id, request, &claim.authority)
+        || !(sources().owns_lab)(id, request, &claim.authority)
+        || !source_requests::authorize_lab(db, id, request, &claim.authority)
             .await
             .map_err(|_| InferenceError::Storage)?
     {
@@ -1062,7 +1061,7 @@ async fn admit_call(
             {
                 return Err(denied());
             }
-            use crate::app::services::runtime_grants::GatewaySource;
+            use crate::app::inference::gateway::GatewaySource;
             let (origin, purpose, scope) = match gateway.source {
                 GatewaySource::Work { work, attempt } => (
                     InferenceOrigin::Work {
@@ -1125,10 +1124,9 @@ async fn admit_call(
             .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?
         }
         InferenceOrigin::Standalone
-            if claim.authority.source_kind.as_deref() == Some(memory_capture::SOURCE) =>
+            if claim.authority.source_kind.as_deref() == Some(sources().capture_kind) =>
         {
-            let (agent, work) = Box::pin(memory_capture::authorize(&mut transaction, claim))
-                .await
+            let (agent, work) = source_requests::CAPTURE.emit((&mut transaction, claim)).await.expect("capture bound at startup")
                 .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
             CallScope {
                 agent_id: Some(agent),
@@ -1277,7 +1275,7 @@ async fn admit_call(
             }
         }
         InferenceOrigin::Conversation { .. }
-            if work_preparation::is_preparation_purpose(&request.purpose) =>
+            if (sources().preparation_purpose)(&request.purpose) =>
         {
             if !matches!(
                 next_call,
@@ -1643,7 +1641,7 @@ async fn drive(
     let mut control_changes = super::store::Changes::new(claim.lease.inference_id);
     // Both native Work and a Work gateway can be stopped before their
     // projected inference changes. Notices only advance the authority check.
-    let mut work_control = scope.work_id.map(|id| work::Control::subscribe(pool, id));
+    let mut work_control = scope.work_id.map(|id| (sources().work_control)(pool, id));
     let mut clock = tokio::time::interval(WORKER_INTERVAL);
     clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut failure = None;
@@ -1658,9 +1656,10 @@ async fn drive(
     // not start a paid send while its initial grant check is outstanding.
     let mut awaiting_grant = claim.authority.work_gateway.is_some()
         || claim.authority.source_kind.as_deref() == Some("lab_run")
+        || claim.authority.source_kind.as_deref() == Some(sources().capture_kind)
         || matches!(
             claim.authority.source_kind.as_deref(),
-            Some(Turns::PROCESS | memory_capture::SOURCE | Turns::SUMMARY)
+            Some(Turns::PROCESS | Turns::SUMMARY)
         );
     let original = original_source_request(claim, request)
         .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
@@ -2103,7 +2102,7 @@ fn original_source_request(
 
 async fn authorize_gateway_result(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    gateway: &crate::app::services::runtime_grants::RuntimeGateway,
+    gateway: &crate::app::inference::gateway::RuntimeGateway,
     encryption: Option<&Encryption>,
     result: &mut AIResult,
 ) -> Result<(), StoreError> {
@@ -2172,10 +2171,10 @@ pub(crate) async fn check_origin(
             tx.commit().await.map_err(|_| InferenceError::Storage)
         }
         InferenceOrigin::Standalone
-            if claim.authority.source_kind.as_deref() == Some(memory_capture::SOURCE) =>
+            if claim.authority.source_kind.as_deref() == Some(sources().capture_kind) =>
         {
             let mut tx = pool.begin().await.map_err(|_| InferenceError::Storage)?;
-            Box::pin(memory_capture::authorize(&mut tx, claim)).await?;
+            source_requests::CAPTURE.emit((&mut tx, claim)).await.expect("capture bound at startup")?;
             tx.commit().await.map_err(|_| InferenceError::Storage)
         }
         InferenceOrigin::Standalone
@@ -2202,9 +2201,9 @@ pub(crate) async fn check_origin(
             .await
         }
         InferenceOrigin::Conversation { .. }
-            if work_preparation::is_preparation_purpose(&request.purpose) =>
+            if (sources().preparation_purpose)(&request.purpose) =>
         {
-            work_preparation::check_in_flight(
+            round_requests::check_preparation(
                 pool,
                 claim.lease.inference_id,
                 &claim.request,

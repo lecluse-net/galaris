@@ -178,7 +178,7 @@ enum Scenario {
 
 async fn exercise(scenario: Scenario) {
     crate::subscribe_process_events();
-    let _settings = crate::bridge::n8n::TEST_SETTINGS.lock().await;
+    let _settings = crate::external_provider_fixture::EXTERNAL_SETTINGS.lock().await;
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

@@ -231,7 +231,7 @@ async fn cancel(
     match authorization_read::cancel(&mut db, state.encryption.as_deref(), scope, &actor, id).await
     {
         Ok(Some(true)) => {
-            crate::app::messenger::choices::sync_authorizations(&mut db, Some(id)).await?;
+            crate::app::services::providers::messenger::choices::sync_authorizations(&mut db, Some(id)).await?;
             db.commit().await?;
             Ok(Json(Cancelled { cancelled: true }))
         }
@@ -286,7 +286,7 @@ async fn answer(
     .await
     {
         Ok(Some(true)) => {
-            crate::app::messenger::choices::sync_authorizations(&mut db, Some(id)).await?;
+            crate::app::services::providers::messenger::choices::sync_authorizations(&mut db, Some(id)).await?;
             db.commit().await?;
             Ok(Json(Accepted { accepted: true }))
         }

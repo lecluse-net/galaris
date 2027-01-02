@@ -29,6 +29,39 @@ use crate::app::{
 // representation within the wire budget and preserve whole 16-bit samples.
 const PCM_PER_APPEND: usize = 15 * 1024 * 1024 / 4 * 3;
 
+use crate::app::inference::media::{Realtime, RealtimeWire};
+
+fn audio_settings(profile: &Realtime) -> Settings<'_> {
+    Settings {
+        model: &profile.model,
+        voice: Some(&profile.voice),
+        instructions: &profile.instructions,
+        tools: &[],
+        output_audio: true,
+        input_transcription: profile.input_transcription.as_deref(),
+    }
+}
+
+impl RealtimeWire for Session {
+    type Error = Error;
+
+    fn available_for(profile: &Realtime) -> bool {
+        Self::available(&profile.base, &profile.credential, audio_settings(profile))
+    }
+
+    async fn start(profile: &Realtime) -> Result<Self, Error> {
+        Self::open(&profile.base, &profile.credential, audio_settings(profile)).await
+    }
+
+    async fn greet(&mut self, text: &str) -> Result<(), Error> {
+        self.request_response(Some(text)).await.map(|_| ())
+    }
+
+    async fn disconnect(self) {
+        let _ = self.close().await;
+    }
+}
+
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 pub(crate) struct Session {

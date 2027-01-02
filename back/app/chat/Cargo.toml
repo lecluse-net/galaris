@@ -1,0 +1,19 @@
+[package]
+name = "galaris-app-chat"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+async-trait.workspace = true
+opus-rs.workspace = true
+rtc.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+uuid.workspace = true
+webrtc.workspace = true

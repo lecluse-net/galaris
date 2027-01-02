@@ -1,9 +1,9 @@
-use crate::app::inference::contracts::InferenceError;
-use crate::app::inference::speech_transport::{SpeechWire, Synthesis, failed, path};
+use galaris_app_inference::error::WireError;
+use galaris_app_inference::synthesis::{SpeechWire, Synthesis, failed, path};
 pub(crate) struct Playback;
 #[async_trait::async_trait]
 impl SpeechWire for Playback {
-    async fn decode(&self, response: reqwest::Response) -> Result<Vec<u8>, InferenceError> {
+    async fn decode(&self, response: reqwest::Response) -> Result<Vec<u8>, WireError> {
         let data = crate::app::llm::provider_resources::read_json(response)
             .await
             .map_err(|_| failed())?;
@@ -14,7 +14,7 @@ impl SpeechWire for Playback {
     async fn encode(
         &self,
         request: Synthesis<'_>,
-    ) -> Result<(reqwest::RequestBuilder, String), InferenceError> {
+    ) -> Result<(reqwest::RequestBuilder, String), WireError> {
         let Synthesis {
             client,
             credential,

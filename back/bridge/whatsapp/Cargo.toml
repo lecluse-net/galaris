@@ -1,0 +1,13 @@
+[package]
+name = "galaris-bridge-whatsapp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+serde_json.workspace = true

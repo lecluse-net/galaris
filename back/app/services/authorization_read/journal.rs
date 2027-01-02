@@ -3,7 +3,7 @@
 use super::{Tx, notifications};
 #[cfg(test)]
 use super::Scope;
-use crate::app::messenger::choices;
+use crate::app::services::providers::messenger::choices;
 use uuid::Uuid;
 
 #[cfg(test)]

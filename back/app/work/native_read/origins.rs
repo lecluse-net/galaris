@@ -6,7 +6,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 /// Bind a media request to a non-deleted Work of the calling agent.
-pub(crate) async fn lock_agent_source(
+pub async fn lock_agent_source(
     db: &mut PgConnection,
     work: Uuid,
     agent: i32,
@@ -23,7 +23,7 @@ pub(crate) async fn lock_agent_source(
 
 /// Delegated media inherits the agent manager's language when the Work has
 /// no explicit language. This can differ from the requester's language.
-pub(crate) async fn agent_result_language(
+pub async fn agent_result_language(
     db: &mut PgConnection,
     agent: i32,
     work: Option<Uuid>,
@@ -41,7 +41,7 @@ pub(crate) async fn agent_result_language(
 
 /// A global reviewer may still import a historical Work with no live
 /// assignee. A restricted reviewer must keep the original manager link.
-pub(crate) async fn lock_managed_revision(
+pub async fn lock_managed_revision(
     db: &mut PgConnection,
     id: Uuid,
     manager: Option<i32>,
@@ -62,7 +62,7 @@ pub(crate) async fn lock_managed_revision(
 
 /// Lab has already established the visible Work graph under the caller's
 /// locks. Preserve chronological order across its related attempts.
-pub(crate) async fn analysis_attempts(
+pub async fn analysis_attempts(
     db: &mut PgConnection,
     ids: &[Uuid],
 ) -> Result<Vec<Value>, sqlx::Error> {
@@ -79,7 +79,7 @@ pub(crate) async fn analysis_attempts(
     .await
 }
 
-pub(crate) async fn lock_plan(
+pub async fn lock_plan(
     db: &mut PgConnection,
     id: Uuid,
 ) -> Result<Option<Value>, sqlx::Error> {
@@ -93,7 +93,7 @@ pub(crate) async fn lock_plan(
 
 /// The review window is half-open and cannot include the review's own
 /// objective. Include every eligible source in the selected window.
-pub(crate) async fn review_sources(
+pub async fn review_sources(
     db: &mut PgConnection,
     agent: i32,
     goal: Uuid,
@@ -119,7 +119,7 @@ pub(crate) async fn review_sources(
 }
 
 /// Absent source and present source with no individual requester differ.
-pub(crate) async fn source_requester(
+pub async fn source_requester(
     db: &mut PgConnection,
     work: Uuid,
     agent: i32,
@@ -131,7 +131,7 @@ pub(crate) async fn source_requester(
         .await
 }
 
-pub(crate) async fn lineage_parents(
+pub async fn lineage_parents(
     db: &mut PgConnection,
     ids: &[Uuid],
 ) -> Result<Vec<(Uuid, Option<Uuid>, Option<Uuid>)>, sqlx::Error> {
@@ -147,7 +147,7 @@ pub(crate) async fn lineage_parents(
     .await
 }
 
-pub(crate) async fn requested_mail_operations(
+pub async fn requested_mail_operations(
     db: &mut PgConnection, roots: &[Uuid], user: i32, global: bool,
 ) -> Result<Vec<(Uuid,Value)>, sqlx::Error> {
     sqlx::query_as(
@@ -161,7 +161,7 @@ pub(crate) async fn requested_mail_operations(
 
 /// A Mail receipt and its attachments are confined to the agent's own
 /// requester. Hold both records until the caller has finished the operation.
-pub(crate) async fn lock_mail_work_owner(
+pub async fn lock_mail_work_owner(
     db: &mut PgConnection,
     work: Uuid,
     agent: i32,
@@ -180,7 +180,7 @@ pub(crate) async fn lock_mail_work_owner(
 
 /// Mail has proved the exact receipt or room. A delegation to an agent
 /// outside the viewer's scope ends that branch of the visible lineage.
-pub(crate) async fn mail_operations(
+pub async fn mail_operations(
     db: &mut PgConnection,
     roots: &[Uuid],
     agent: i32,
@@ -213,7 +213,7 @@ pub(crate) async fn mail_operations(
 /// active lease but retains the browser until its successor takes over.
 type BrowserOwner = (Uuid, Uuid, i32, i32);
 
-pub(crate) async fn active_browser_owners(
+pub async fn active_browser_owners(
     pool: &PgPool,
     owners: &[BrowserOwner],
 ) -> Result<Vec<BrowserOwner>, sqlx::Error> {
@@ -257,7 +257,7 @@ pub(crate) async fn active_browser_owners(
 }
 
 /// Web searches inherit the requester's language when the Work has no override.
-pub(crate) async fn browser_search_language(
+pub async fn browser_search_language(
     db: &mut PgConnection,
     work: Uuid,
 ) -> Result<String, sqlx::Error> {

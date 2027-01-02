@@ -16,4 +16,7 @@ for manifest in {app,core,bridge,plugins}/*/Cargo.toml; do
     fi
     # Reuse the same mtime on retries, even after an interrupted build.
     touch -r "$stamp" "$module/mod.rs"
+    if [[ -f "$module/lib.rs" ]]; then
+        touch -r "$stamp" "$module/lib.rs"
+    fi
 done

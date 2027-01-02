@@ -13,7 +13,6 @@ use crate::{
     app::{
         document,
         goal::{calendar, commands},
-        memory,
     },
     core::{http::ApiError, user, websocket},
 };
@@ -146,7 +145,7 @@ pub(super) async fn refresh(pool: &PgPool, goal: Uuid) -> Result<bool, ApiError>
     .execute(&mut *tx)
     .await?;
     calendar::sync_plan(&mut tx, goal, row.active).await?;
-    memory::stage_goal_projections(&mut tx, &[goal]).await?;
+    crate::app::goal::changes::stage(&mut tx, &[goal]).await?;
     websocket::notify(&mut tx, "goal.update", None, json!({"id":goal})).await?;
     tx.commit().await?;
     Ok(true)

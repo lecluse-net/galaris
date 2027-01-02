@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::app::{
     inference::contracts::{AIMessage, MessageType, StreamMode},
     inference::store::{files, stream},
-    mcp::native::console::work::WorkTool,
+    conversation::mcp_port::native::console::work::WorkTool,
 };
 
 use super::{

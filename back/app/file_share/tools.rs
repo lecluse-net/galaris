@@ -3,7 +3,7 @@ use super::{
     archive_read, connected, discovery, documentation_navigation as nav, documentation_read,
 };
 use crate::{
-    app::{inference::contracts::InferenceError, services::native_capabilities as caps},
+    app::{inference::contracts::InferenceError, file_share::providers::services::native_capabilities as caps},
     core::{authorize, crypto::Encryption},
 };
 use serde_json::{Map, Value, json};

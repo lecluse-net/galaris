@@ -38,15 +38,7 @@ pub(crate) async fn record(
     record_locked_media(db, scope, message, media, None).await
 }
 
-#[derive(Debug, PartialEq, serde::Serialize)]
-pub(crate) struct ReceivedFile {
-    pub id: String,
-    pub name: String,
-    pub mime: String,
-    pub url: Option<String>,
-    pub size: Option<i64>,
-    pub kind: &'static str,
-}
+pub(crate) use galaris_app_messenger::attachment::ReceivedFile;
 
 #[derive(serde::Serialize)]
 struct Attachment<'a> {

@@ -41,7 +41,7 @@ pub(crate) async fn text_source(
     }
     if let Some((parent, attachment)) = super::super::attachment_ids(uri) {
         let (entry, sha256) =
-            crate::app::document::readable_attachment(tx, parent, attachment, agent, user).await?;
+            crate::app::file_share::providers::document::readable_attachment(tx, parent, attachment, agent, user).await?;
         return Ok(Manifest {
             name: entry.name,
             media_type: entry.media_type,

@@ -1,9 +1,10 @@
 //! Native approval declarations shared by configuration and scheduled execution.
 
+use crate::app::services::providers;
 use sqlx::{PgConnection, Postgres, Transaction};
 
 use super::builtin_documentation::{FILE_SHARING, GALARIS};
-use crate::app::{image::tools as image_tools, multimedia::{contracts::Operation as MediaOperation, tools as multimedia_tools}};
+use providers::{image::tools as image_tools, multimedia::{contracts::Operation as MediaOperation, tools as multimedia_tools}};
 use crate::app::{
     agent::directory::DirectoryError,
     connection::capabilities::{self, Capability, Kind, State},
@@ -12,7 +13,7 @@ use crate::app::{
     harnesses::configuration::{ReadError, load_for_execution},
 };
 
-pub(crate) use crate::app::calendar::tools as calendar;
+pub(crate) use providers::calendar::tools as calendar;
 pub(crate) mod console;
 pub(crate) mod search;
 pub(crate) mod browser;
@@ -31,7 +32,7 @@ pub(crate) use references::Reference;
 
 pub(crate) use crate::app::tools::Tool;
 
-pub(crate) use crate::app::skill::tools::{SKILLS_LIST, SKILL_READ};
+pub(crate) use providers::skill::tools::{SKILLS_LIST, SKILL_READ};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Inspection {
@@ -102,8 +103,8 @@ impl Inspection {
     }
 }
 
-pub(crate) use crate::app::document::tools::{ANALYSIS_GET, DOCUMENT_SHOW, DocumentRead};
-pub(crate) use crate::app::file_share::tools::{FILE_CREATE, FILE_INFO, FILE_LIST, FILE_READ, FileChange};
+pub(crate) use providers::document::tools::{ANALYSIS_GET, DOCUMENT_SHOW, DocumentRead};
+pub(crate) use providers::file_share::tools::{FILE_CREATE, FILE_INFO, FILE_LIST, FILE_READ, FileChange};
 
 pub(crate) const VOICE_START: Tool = read("voice_call_start", "When the Chat participant asks you to call them, ring the current Galaris Chat with service_code='chat' and room_id='current'. Wait for acceptance. For direct calls on eligible channels (including unencrypted Matrix) use the exact provider room_id and service_code. Use account_email to distinguish external accounts.");
 pub(crate) const VOICE_STOP: Tool = read("voice_call_stop", "End the current audio call when the caller asks to hang up. Chat always targets the current room. For Work use the exact call_id from voice_call_list or the provider room_id.");
@@ -430,7 +431,7 @@ pub(crate) async fn choice_access(tx:&mut Transaction<'_,Postgres>,agent:i32)->R
 
 pub(crate) const PROCESS_RESPOND:Tool=read("process_respond","Submit the human’s answer to a pending process activity using its exact reference and declared JSON values. For file outputs use only the exact URI of an upload from this human answer or an earlier incomplete answer to this activity. Use this tool alone. Never invent answers or choose between ambiguous requests. If completed is false, keep the activity open and ask for the missing information. Explicit button decisions require the human’s own selection.");
 pub(crate) const PROCESS_QUESTION:Tool=Tool{name:"process_activity_question",description:"Ask the requester one question during your current native Process activity. Select a nonempty subset of its declared inputs or outputs in variables. Use this tool alone. When waiting_for_human is true, stop until the answer arrives.",default:State::Enabled,conversation:false};
-pub(crate) use crate::app::goal::{access::ASK_REFERRER, mcp::review::ReviewOperation};
+pub(crate) use providers::goal::{access::ASK_REFERRER, mcp::review::ReviewOperation};
 pub(crate) const PROCESS_COMPLETE:Tool=Tool{name:"process_activity_complete",description:"For your current native Process activity Work only: submit changes to its process variables as ordinary JSON (for example output={\"age\": 42}). Optionally provide a concise user-facing message. The engine validates and stores typed data; your final prose is not parsed as JSON. Stop after acceptance.",default:State::Enabled,conversation:false};
 pub(crate) const PROCESS_PREPARE:Tool=read("process_prepare","Collect the selected Start inputs of an internal process in this direct human conversation. Supply workflow_id and optional input. Reuse earlier answers. Find missing files with file_search or file_list and check file_info before asking the human. Provide exact accessible URIs from those results or human attachments. Ask only for unresolved fields or ambiguous choices. A nullable field still needs an answer. Call this tool alone, then prepare again after finding missing pieces. Preparing never launches an activity.");
 pub(crate) const PROCESS_CHAT_START:Tool=action("process_start_conversation","Release the exact ready dossier assessed by process_prepare for a single explicitly requested launch. Use the same workflow_id, omit input and occurrence. An activity response does not authorize launch.",true);
@@ -811,9 +812,9 @@ impl ServiceRead {
         }
     }
 }
-pub(crate) use crate::app::skill::change::SkillChange;
-pub(crate) use crate::app::goal::mcp::GoalChange;
-pub(crate) use crate::app::topic::change::TopicChange;
+pub(crate) use providers::skill::change::SkillChange;
+pub(crate) use providers::goal::mcp::GoalChange;
+pub(crate) use providers::topic::change::TopicChange;
 // The domain owns the operation. Only the registered actions acquire a
 // Work-only approval policy here.
 fn approved_action(name: &str) -> &'static Tool {
@@ -1247,7 +1248,7 @@ pub(crate) const MULTIMEDIA_GET_RUN: Tool = action(
     false,
 );
 
-pub(crate) use crate::app::multimedia::tools::multimedia_get_run_schema;
+pub(crate) use providers::multimedia::tools::multimedia_get_run_schema;
 
 pub(crate) const MEMORY_SUMMARIZE: Tool = Tool {
     name: "memory_summarize",
@@ -1268,7 +1269,7 @@ pub(crate) const MEMORY_FORGET: Tool = Tool {
     conversation: true,
 };
 pub(crate) const MEMORY_UPCOMING:Tool=read("memory_upcoming","List upcoming memories within the configured time window, in chronological order.");
-use crate::app::calendar::tools::CALENDAR;
+use providers::calendar::tools::CALENDAR;
 use crate::app::tools::{action, read};
 
 pub(crate) const PROJECT: &[Tool] = &[

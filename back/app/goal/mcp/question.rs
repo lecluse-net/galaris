@@ -7,7 +7,7 @@ use crate::app::{
         process_choices::{Participant, Recipient},
     },
     goal::access::access,
-    orchestration::work::scheduled_admission::referrer,
+    goal::execution_port::work::scheduled_admission::referrer,
 };
 use serde_json::Map;
 use crate::app::messenger::referrer as external;

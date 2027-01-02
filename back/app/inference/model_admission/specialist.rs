@@ -85,7 +85,7 @@ impl Specialty {
             Self::SoundGenerate => "sound",
             Self::ImageGenerate => "image",
         };
-        crate::modules::compatible_specialist(provider)
+        crate::app::inference::provider_wire::specialist(provider)
             .map(|(_, groups)| groups)
             .unwrap_or_else(|| crate::app::inference::adapters::by_code(Some(provider)).specialties)
             .contains(&group)
@@ -361,7 +361,7 @@ impl Model {
         let code = self.binding.provider_code.as_str();
         let kind = crate::app::llm::provider_catalog::by_code(code)
             .map(|p| p.provider_type)
-            .or_else(|| crate::modules::compatible_specialist(code).map(|(kind, _)| kind))
+            .or_else(|| crate::app::inference::provider_wire::specialist(code).map(|(kind, _)| kind))
             .unwrap_or(code);
         let driver = TranscriptionDriver::new(
             &self.binding.provider_base_url,

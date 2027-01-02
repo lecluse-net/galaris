@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::{RigDriver, RigMedia, RigProtocol, image, partial_usage};
 use crate::app::{
-    inference::contracts::{DriverStream, InferenceDriver, InferenceError, InferenceRequest, Usage},
+    inference::contracts::{DriverStream, InferenceDriver, InferenceError, InferenceRequest},
     inference::{context_warning::{self, ContextWarning}, store::ProfileFallbackReason},
 };
 
@@ -35,34 +35,9 @@ struct ResponsesChannel {
     receiver: Mutex<Option<mpsc::Receiver<Value>>>,
 }
 
-/// Evidence for an unsuccessful physical response after the transport read
-/// provider frames. It contains neither raw envelopes nor replayable output.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct PartialRigFailure {
-    pub usage: Option<Usage>,
-    pub profile_reason: Option<ProfileFallbackReason>,
-    pub only_text: bool,
-}
+use crate::app::inference::rig::{PartialRigFailure,PhysicalCall,Media,ModelDriver};
 
 impl<'a> PhysicalRigCall<'a> {
-    pub(crate) fn context_warning(&self) -> Option<ContextWarning> {
-        self.evidence.context_warning.get().copied()
-    }
-
-    pub(crate) fn with_client_image(mut self, image: RigMedia) -> Self {
-        self.image = Mutex::new(Some(image.from_authenticated_client()));
-        self
-    }
-
-    pub(crate) fn with_tools(self, tools: super::ToolTurn) -> Self {
-        let _ = self.evidence.tools.set(tools);
-        self
-    }
-
-    pub(crate) fn with_opaque_input(self, items: Vec<Value>) -> Self {
-        let _ = self.evidence.opaque_input.set(items);
-        self
-    }
 
     pub(super) fn new(
         driver: &'a RigDriver,
@@ -93,78 +68,6 @@ impl<'a> PhysicalRigCall<'a> {
                 }
             }),
             ..Self::new(driver, Some(call_id), None)
-        }
-    }
-
-    pub(crate) fn take_native_responses_frames(
-        &self,
-    ) -> Option<mpsc::Receiver<Value>> {
-        self.native_stream.as_ref()?.receiver.lock().ok()?.take()
-    }
-
-    pub(crate) fn require_terminal_authorization(mut self) -> Self {
-        self.require_terminal_authorization = true;
-        self
-    }
-
-    pub(crate) fn take_native_responses_terminal(&self) -> Option<Value> {
-        self.evidence.native_responses_terminal.lock().ok()?.take()
-    }
-
-    pub(crate) fn take_native_responses_document(&self) -> Option<Value> {
-        self.evidence.native_responses_document.lock().ok()?.take()
-    }
-
-    pub(crate) fn take_validated_frames(&self) -> Vec<Value> {
-        self.evidence
-            .pending_frames
-            .lock()
-            .ok()
-            .and_then(|mut frames| frames.take())
-            .unwrap_or_default()
-    }
-
-    pub(crate) fn chat_fallback_status(&self) -> Option<u16> {
-        self.driver.alternate_chat_wire.as_ref()?;
-        self.evidence.rejection.lock().ok()?.chat
-    }
-
-    pub(crate) fn chat_response_id(&self) -> Option<String> {
-        self.evidence.chat_response_id.get().cloned()
-    }
-
-    pub(crate) fn eligible_profile_failure(&self) -> Option<ProfileFallbackReason> {
-        let failure = self.evidence.rejection.lock().ok()?.profile?;
-        (!self.is_codex_unauthorized(failure)).then_some(failure)
-    }
-
-    pub(crate) fn codex_auth_rejected(&self) -> bool {
-        self.evidence
-            .rejection
-            .lock()
-            .ok()
-            .and_then(|rejection| rejection.profile)
-            .is_some_and(|failure| self.is_codex_unauthorized(failure))
-    }
-
-    pub(crate) fn partial_failure(&self) -> Option<PartialRigFailure> {
-        *self.evidence.partial.lock().ok()?
-    }
-
-    pub(crate) fn upstream_error_status(&self) -> Option<u16> {
-        self.evidence.upstream_error_status()
-    }
-
-    pub(crate) fn upstream_error_code(&self) -> Option<String> {
-        self.evidence.rejection.lock().ok()?.code.clone()
-    }
-
-    pub(crate) fn record_rejection(&self, metadata: &mut serde_json::Map<String, Value>) {
-        if let Some(status) = self.upstream_error_status() {
-            metadata.insert("provider_http_status".into(), status.into());
-        }
-        if let Some(code) = self.upstream_error_code() {
-            metadata.insert("provider_error_code".into(), Value::String(code));
         }
     }
 
@@ -392,4 +295,98 @@ impl PhysicalEvidence {
 fn reports_overload(error: &ProviderError) -> bool {
     matches!(error, ProviderError::ProviderResponse(response) if !response.refusal
         && matches!(response.machine_code().as_deref(), Some("overloaded_error" | "overloaded" | "server_overloaded")))
+}
+
+impl<'a> PhysicalCall for PhysicalRigCall<'a> {
+    fn context_warning(&self) -> Option<ContextWarning> {
+        self.evidence.context_warning.get().copied()
+    }
+
+    fn with_client_image(mut self, image: RigMedia) -> Self {
+        self.image = Mutex::new(Some(image.from_authenticated_client()));
+        self
+    }
+
+    fn with_tools(self, tools: super::ToolTurn) -> Self {
+        let _ = self.evidence.tools.set(tools);
+        self
+    }
+
+    fn with_opaque_input(self, items: Vec<Value>) -> Self {
+        let _ = self.evidence.opaque_input.set(items);
+        self
+    }
+
+    fn take_native_responses_frames(
+        &self,
+    ) -> Option<mpsc::Receiver<Value>> {
+        self.native_stream.as_ref()?.receiver.lock().ok()?.take()
+    }
+
+    fn require_terminal_authorization(mut self) -> Self {
+        self.require_terminal_authorization = true;
+        self
+    }
+
+    fn take_native_responses_terminal(&self) -> Option<Value> {
+        self.evidence.native_responses_terminal.lock().ok()?.take()
+    }
+
+    fn take_native_responses_document(&self) -> Option<Value> {
+        self.evidence.native_responses_document.lock().ok()?.take()
+    }
+
+    fn take_validated_frames(&self) -> Vec<Value> {
+        self.evidence
+            .pending_frames
+            .lock()
+            .ok()
+            .and_then(|mut frames| frames.take())
+            .unwrap_or_default()
+    }
+
+    fn chat_fallback_status(&self) -> Option<u16> {
+        self.driver.alternate_chat_wire.as_ref()?;
+        self.evidence.rejection.lock().ok()?.chat
+    }
+
+    fn chat_response_id(&self) -> Option<String> {
+        self.evidence.chat_response_id.get().cloned()
+    }
+
+    fn eligible_profile_failure(&self) -> Option<ProfileFallbackReason> {
+        let failure = self.evidence.rejection.lock().ok()?.profile?;
+        (!self.is_codex_unauthorized(failure)).then_some(failure)
+    }
+
+    fn codex_auth_rejected(&self) -> bool {
+        self.evidence
+            .rejection
+            .lock()
+            .ok()
+            .and_then(|rejection| rejection.profile)
+            .is_some_and(|failure| self.is_codex_unauthorized(failure))
+    }
+
+    fn partial_failure(&self) -> Option<PartialRigFailure> {
+        *self.evidence.partial.lock().ok()?
+    }
+
+    fn upstream_error_status(&self) -> Option<u16> {
+        self.evidence.upstream_error_status()
+    }
+
+    fn upstream_error_code(&self) -> Option<String> {
+        self.evidence.rejection.lock().ok()?.code.clone()
+    }
+
+    fn record_rejection(&self, metadata: &mut serde_json::Map<String, Value>) {
+        if let Some(status) = self.upstream_error_status() {
+            metadata.insert("provider_http_status".into(), status.into());
+        }
+        if let Some(code) = self.upstream_error_code() {
+            metadata.insert("provider_error_code".into(), Value::String(code));
+        }
+    }
+
 }

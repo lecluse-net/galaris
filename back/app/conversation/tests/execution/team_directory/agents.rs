@@ -13,7 +13,6 @@ use super::{
     *,
 };
 use crate::app::{
-    chat::{deep_router, message_router},
     inference::transport::provider_transport,
 };
 
@@ -147,8 +146,7 @@ async fn postgres_agent_official_claude_deep_reads_the_scoped_agent_directory() 
             provider.clone(),
             retire_membership_before_the_next_generation,
         ))
-        .merge(message_router::routes())
-        .merge(deep_router::routes())
+        .merge(crate::chat_fixture::deep())
         .with_state(AppState {
             pool: pool.clone(),
             secure_cookies: false,

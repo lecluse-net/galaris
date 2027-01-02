@@ -4,7 +4,7 @@
 use super::{
     agent_directory, goal_directory, process_directory, resource_directory, skill_directory,
 };
-use crate::app::{inference::contracts::InferenceError, project};
+use crate::app::{inference::contracts::InferenceError, file_share::providers::project};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};
@@ -28,7 +28,7 @@ impl References {
             Self::Task(scope) => scope.authorize(tx, agent, "get", None).await,
             Self::Round(scope) => Box::pin(super::round_requests::authorize_file(scope, tx, agent)).await,
             Self::ParentGoal(id) => {
-                crate::app::goal::resources::authorize_parent(tx, agent, *id).await
+                crate::app::file_share::providers::goal::resources::authorize_parent(tx, agent, *id).await
             }
             Self::ProcessSources(run, references) => {
                 Box::pin(

@@ -84,7 +84,7 @@ async fn postgres_process_run_detail_applies_live_scope_and_never_exposes_execut
     let stop = shutdown.clone();
     let server = tokio::spawn(async move {
         let routes = crate::app::process::routes()
-            .merge(crate::app::chat::history_router::panel_routes());
+            .merge(crate::app::process::journey_ports::panels::panel_routes());
         axum::serve(listener, routes.with_state(state))
             .with_graceful_shutdown(stop.cancelled_owned())
             .await
@@ -402,7 +402,7 @@ pub(in crate::app::process) async fn operation_fixture(pool: &PgPool) -> (i32, i
     let marker = Uuid::new_v4().simple().to_string();
     let owner = user(pool, format!("broker-{marker}"), Some("PROCESS_LAUNCH")).await;
     let (agent, definition, _) = realtime::seed_definition(pool, owner.id, &marker).await;
-    crate::app::skill::disable_shared_for_test(pool, agent)
+    crate::app::process::journey_ports::skill::disable_shared_for_test(pool, agent)
         .await
         .unwrap();
     sqlx::query(

@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -18,12 +18,11 @@ use super::{
 };
 use crate::{
     app::{
-        contact::acquisition::{self, Failure, Job, Owner, Provider},
         inference::{
             contracts::{
                 InferenceError, InferenceOrigin, InferenceRequest, ModelParameters, Output,
             },
-            decision::{DecisionQuestions, DecisionResult},
+            decision::{DecisionQuestions},
             facade::InferenceFacade,
             structured_output::{StructuredMode, StructuredOutputSpec},
         },
@@ -103,7 +102,9 @@ pub(super) async fn authorize(
         _ => return Err(denied()),
     };
     let prompt = serde_json::from_str(&request.prompt).map_err(|_| denied())?;
-    acquisition::source::authorize(
+    #[cfg(test)]
+    crate::bind_domain_adapters();
+    AUTHORIZE.emit((
         db,
         proof.job,
         proof.token,
@@ -111,8 +112,8 @@ pub(super) async fn authorize(
         requester,
         &prompt,
         decision,
-    )
-    .await
+    ))
+    .await.expect("contact authorization bound at startup")
     .map_err(|_| denied())?;
     proof
         .binding
@@ -126,12 +127,54 @@ pub(super) fn is_source(authority: &InferenceAuthority) -> bool {
     authority.source_kind.as_deref() == Some(SOURCE)
 }
 
-struct Runtime {
-    pool: PgPool,
-    encryption: Option<Arc<Encryption>>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Failure {
+    Provider,
+    Invalid,
+    Storage,
+    Budget,
+    LostLease,
+    Interrupted,
 }
 
-fn failure(error: InferenceError) -> Failure {
+impl From<sqlx::Error> for Failure {
+    fn from(_: sqlx::Error) -> Self {
+        Self::Storage
+    }
+}
+impl From<serde_json::Error> for Failure {
+    fn from(_: serde_json::Error) -> Self {
+        Self::Invalid
+    }
+}
+impl From<crate::core::http::ApiError> for Failure {
+    fn from(error: crate::core::http::ApiError) -> Self {
+        if error.status().is_client_error() {
+            Self::Invalid
+        } else {
+            Self::Storage
+        }
+    }
+}
+
+pub(crate) struct Job<'a> {
+    pub id: Uuid,
+    pub token: Uuid,
+    pub agent_id: i32,
+    pub source_kind: &'a str,
+    pub source_ref: &'a str,
+}
+
+use crate::core::events::{Request, Reply};
+pub(crate) static REQUESTER: Request<for<'a> fn((&'a mut PgConnection, &'a str, &'a str, i32)) -> Reply<'a, Result<Option<i32>, Failure>>> = Request::new("inference.contact_requester");
+pub(crate) static AUTHORIZE: Request<for<'a> fn((&'a mut PgConnection, Uuid, Uuid, i32, i32, &'a Value, bool)) -> Reply<'a, Result<(), Failure>>> = Request::new("inference.contact_authorize");
+
+pub(crate) struct Runtime {
+    pub pool: PgPool,
+    pub encryption: Option<Arc<Encryption>>,
+}
+
+pub(crate) fn failure(error: InferenceError) -> Failure {
     match error {
         InferenceError::BudgetExhausted => Failure::Budget,
         InferenceError::Storage => Failure::Storage,
@@ -140,15 +183,19 @@ fn failure(error: InferenceError) -> Failure {
 }
 
 impl Runtime {
-    async fn submit(
+    pub(crate) async fn submit(
         &self,
-        job: &Job,
+        job: Job<'_>,
         instructions: &str,
         prompt: &Value,
         questions: Option<DecisionQuestions>,
     ) -> Result<(Value, f64), Failure> {
         let mut tx = self.pool.begin().await?;
-        let requester = job.requester(&mut tx).await?.ok_or(Failure::Invalid)?;
+        let requester = {
+            #[cfg(test)]
+            crate::bind_domain_adapters();
+            REQUESTER.emit((&mut *tx, job.source_kind, job.source_ref, job.agent_id)).await.expect("contact requester bound at startup")?
+        }.ok_or(Failure::Invalid)?;
         let (binding, text_model) =
             resolve_contact_in(&mut tx, self.encryption.as_deref(), job.agent_id, requester)
                 .await
@@ -251,80 +298,5 @@ impl Runtime {
         })
         .await
         .map_err(|_| Failure::Storage)?
-    }
-}
-
-impl Provider for Runtime {
-    async fn budget_blocked(&self, db: &mut PgConnection, job: &Job) -> Result<bool, Failure> {
-        match job.requester(db).await {
-            Ok(Some(user)) => super::model_admission::contact_budget_blocked(db, user)
-                .await
-                .map_err(failure),
-            Ok(None) | Err(Failure::Invalid) => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
-
-    async fn owner(
-        &self,
-        job: &Job,
-        instructions: &str,
-        prompt: Value,
-    ) -> Result<(Owner, f64), Failure> {
-        let (result, cost) = self.submit(job, instructions, &prompt, None).await?;
-        Ok((serde_json::from_value(result)?, cost))
-    }
-
-    async fn decision(
-        &self,
-        job: &Job,
-        instructions: &str,
-        prompt: &Value,
-        choices: &[String],
-    ) -> Result<(String, Value, f64), Failure> {
-        use super::preparation::PromptBuilder;
-        let questions = crate::modules::Prompts::contact_questions(instructions,prompt,choices)?;
-        let (trace, cost) = self
-            .submit(job, instructions, prompt, Some(questions.clone()))
-            .await?;
-        let result: DecisionResult = serde_json::from_value(trace.clone())?;
-        result.validate(&questions).map_err(|_| Failure::Invalid)?;
-        let choice = result
-            .answers
-            .get("owner")
-            .ok_or(Failure::Invalid)?
-            .choice
-            .clone();
-        Ok((choice, trace, cost))
-    }
-}
-
-pub(crate) async fn serve(
-    pool: PgPool,
-    encryption: Option<Arc<Encryption>>,
-    stop: CancellationToken,
-) {
-    let runtime = Runtime { pool, encryption };
-    let mut timer = crate::app::signals::CONTACT.clock(Duration::from_secs(2));
-    loop {
-        tokio::select! {
-            biased;
-            _ = stop.cancelled() => break,
-            _ = timer.tick() => {}
-        }
-        let _permit = tokio::select! {
-            biased;
-            _ = stop.cancelled() => break,
-            permit = crate::core::health::rollout::admitted() => permit,
-        };
-        match acquisition::process(&runtime.pool, &runtime, &stop).await {
-            Ok(0) => timer.deadline(acquisition::next_due(&runtime.pool).await),
-            Ok(_) => timer.retry(),
-            Err(Failure::Interrupted) => break,
-            Err(error) => {
-                timer.retry();
-                tracing::warn!(?error, "Contact acquisition turn failed");
-            }
-        }
     }
 }

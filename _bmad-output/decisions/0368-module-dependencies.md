@@ -99,6 +99,35 @@ Le regroupement historique dans `galaris-backend` est une étape de migration.
 Résoudre les cycles permet d’extraire les modules et de les compiler et tester
 séparément. Le serveur conserve un exécutable unique.
 
+### App et Bridge au 2 janvier 2027
+
+Les 44 modules de `back/app` et les 35 modules de `back/bridge` ont chacun
+une bibliothèque dans le workspace Cargo. Le serveur lie les bibliothèques
+et conserve la composition des modules. L’extraction reste progressive.
+Pour les modules encore partagés, `lib.rs` expose les parties autonomes,
+et `mod.rs` assemble dans le serveur les parties qui utilisent encore ses
+types, notamment les implémentations des contrats d’exécution.
+
+Les adaptateurs d’images Google, OpenAI et Mammouth utilisent les types de
+requête et de dimensions publiés par Image. Les messages Anthropic et les
+trames Claude Agent utilisent les erreurs publiées par Inference. Les tests
+des protocoles autonomes peuvent aussi s’exécuter depuis leur bibliothèque.
+
+LLM publie les profils, les contrats de gestion et les fonctions de catalogue.
+Inference publie les contrats des adaptateurs de texte, de synthèse vocale,
+de transcription et le protocole des embeddings. Les bibliothèques des
+fournisseurs implémentent ces contrats. Le serveur associe les profils aux
+adaptateurs et raccorde OpenRouter à System One et Hugging Face au moteur
+d’embeddings. Hugging Face garde la sélection de la route et du protocole.
+OpenAI conserve encore côté serveur la gestion des abonnements et le temps réel.
+
+Onboarding assemble son état dans sa bibliothèque. Le serveur lui fournit
+les lectures de configuration du chat et de la messagerie. Skill et Services
+exposent leurs propres lectures. Messenger publie le type des fichiers reçus
+et partage la conversion des fichiers Nextcloud entre historique et polling.
+Telegram expose dans sa bibliothèque le décodage entrant, le découpage des
+envois et le polling. Le raccordement aux comptes reste côté serveur.
+
 ### Process et premiers bridges au 1er janvier 2027
 
 `app.process` utilise Core, Agent, Share et Signals. Les adaptateurs
@@ -625,3 +654,172 @@ Pour la projection des objectifs, le serveur raccorde le contrat de Memory aux
 lectures et aux écritures de Goal. Goal conserve les requêtes SQL et les
 verrous. Memory conserve le rendu et la réconciliation des projections dans
 la transaction appelante, avec la même taille de lot pour les rapports.
+
+### Fusion de Calendar et indépendance de Goal et Memory — 2 janvier 2027
+
+À la demande de l’utilisateur, cette décision remplace le raccordement du
+codec décrit ci-dessus. Le sous-module `app.calendar::provider` regroupe le
+transport et les protocoles de calendrier. Il utilise directement le codec
+iCalendar. Contact réutilise le transport pour CardDAV. Pour vérifier le
+contact d’un événement, Calendar émet `calendar.validate_contact`. Le serveur
+raccorde Contact sur la connexion de l’appelant.
+
+Goal émet `goal.stage_changes` dans la transaction qui modifie un objectif ou
+un cycle. Le serveur raccorde un seul répondant pour inscrire les projections.
+En cas de rollback, la mise en file et la notification disparaissent ensemble.
+Après validation d’une modification de Document, le serveur transmet les
+identifiants concernés à Goal puis réunit les références à projeter.
+
+Goal fournit les lectures des objectifs actifs et des cycles. Memory utilise
+les relations fournies par le serveur pour la reconstruction, les liens et
+l’indexation dans le même instantané PostgreSQL. Aucun des deux modules
+n’importe l’autre.
+
+### Retrait des comptes rendus de cycles de Memory — 2 janvier 2027
+
+Memory conserve une fiche par objectif avec sa description et son suivi.
+Les rapports individuels, leurs preuves et leurs verdicts restent dans Goal.
+Le contrat de projection ne lit plus les cycles ni les résultats de Work.
+Les URI de cycles et les références servant aux rétrospectives restent valides.
+
+Au démarrage de Memory et lors de la reconstruction des sources, les anciennes
+projections privées de type `goal_cycle` suivent le chemin d’oubli interne,
+une transaction par fiche. Le retrait des liens associés ne modifie ni les
+cycles d’origine ni les connaissances acquises séparément.
+
+DbAdmin retire `goal_cycles.memory_item_id`, sa clé étrangère et son index
+unique. La fiche de l’objectif reste liée par `goals.memory_item_id`.
+
+### Dépendances d’Inference — 2 janvier 2027
+
+Les contrats des appels physiques restent dans `app.inference`. Le serveur
+raccorde les adaptateurs de transport, les preuves des tours et les outils
+à ces contrats. Rig conserve le dialogue avec les fournisseurs. Les demandes
+métier typées ont chacune un seul répondant. Les domaines propriétaires
+vérifient toujours les droits et les baux dans la transaction de l’appelant.
+Les notifications restent des événements.
+
+Le serveur raccorde aussi le catalogue LLM à l’authentification des services
+et à la gestion des identifiants du fournisseur. Ce raccordement supprime
+les chemins indirects qui revenaient à Inference par le catalogue.
+Les scénarios qui assemblent plusieurs domaines résident chez les consommateurs.
+La recherche de cycles couvre les imports de production et ceux des tests.
+
+### Accès de Memory et Document aux fonctions de Dream — 2 janvier 2027
+
+Pour supprimer les dépendances réciproques avec Dream, le serveur raccorde
+deux contrats définis par les consommateurs. Memory reçoit la fonction qui
+fournit le fragment SQL de Dream et réévalue les droits à chaque lecture.
+Document reçoit les fonctions de rendu des miniatures pour les instantanés,
+les pièces jointes et les liens. Il conserve les contrôles d’accès et de
+révision avant publication. Les tests utilisent les mêmes raccordements.
+
+### Dépendances d’Orchestration — 2 janvier 2027
+
+Chaque domaine qui sollicite Orchestration déclare dans `execution_port.rs`
+les seules signatures et données nécessaires à son parcours. Le serveur
+raccorde chaque interface à un fournisseur unique dans `orchestration_bindings.rs`.
+Le compilateur vérifie les signatures, les types associés et les durées de vie.
+Les appels conservent la transaction de l’appelant et les erreurs du fournisseur.
+Les opérations réservées aux tests sont raccordées uniquement dans ce contexte.
+
+La préparation commune des prompts reste dans Orchestration. Les demandeurs
+utilisent le contrat `PromptBuilder` déjà employé par Inference. Pour un tour
+de conversation, la liaison du profil et la soumission utilisent la même
+transaction. Les preuves d’exécution restent interprétées par leur propriétaire.
+Le contrôle du graphe couvre les imports directs et groupés, avec et sans tests.
+
+### Dépendances de MCP — 2 janvier 2027
+
+Conversation déclare les opérations MCP qu’elle utilise pour les outils natifs,
+les reçus et la présentation des traces. Multimedia demande à MCP de verrouiller
+l’identité du titulaire du jeton dans la transaction en cours. Le serveur
+raccorde ces contrats dans `mcp_bindings.rs`. MCP conserve la vérification des
+droits et des preuves. Les services utilisent leur propre contrat de fournisseur.
+
+Calendar, Chat, Messenger, Project et Skill utilisent des contrats réservés aux
+tests pour exercer les implémentations réelles de MCP. Le corpus de documentation
+commun aux scénarios réside dans les fixtures partagées du serveur.
+
+### Dépendances de File Share — 2 janvier 2027
+
+File Share déclare dans `providers.rs` les opérations de lecture, de transfert
+et d’autorisation dont il a besoin. Le serveur raccorde chaque contrat à son
+propriétaire dans `file_bindings.rs`. Les domaines conservent leurs requêtes,
+leurs contrôles d’accès et la transaction fournie par l’appelant. File Share
+conserve le traitement des URI et la présentation des ressources.
+
+Les tests intégrés de Process accèdent aux fichiers et aux décisions des
+autres domaines via `tests/journey_ports.rs`. Le serveur raccorde ces contrats
+aux implémentations réelles uniquement pour les tests. Les tests de Skill
+dans File Share utilisent le même mécanisme pour leur bibliothèque synthétique.
+
+### Dépendances de Services — 2 janvier 2027
+
+Services déclare dans `providers.rs` les opérations nécessaires au catalogue,
+aux délégations et au traitement des approbations. Le serveur les raccorde
+aux domaines propriétaires dans `service_bindings.rs`. Les appels conservent
+la transaction en cours. Les domaines fournissent leurs schémas et vérifient
+les droits sur leurs ressources. Pour la conversion PDF, Image demande à
+Services de revérifier l’autorisation et d’enregistrer le reçu dans la
+transaction de publication.
+
+Les scénarios intégrés de Services utilisent les implémentations de Calendar, Code,
+Conversation, MCP et Messenger par des contrats réservés aux tests.
+
+### Dépendances de Memory, Document, Chat et Inference — 2 janvier 2027
+
+Contact, Calendar et Document déclarent les opérations qu’ils demandent à
+Memory. Le serveur raccorde ces contrats dans `file_bindings.rs`. Contact
+conserve la suppression des références dans la transaction d’oubli de Memory.
+Document demande aussi à Image l’extraction du texte des PDF en transmettant
+le signal d’annulation.
+
+Voice demande à Chat la négociation du transport et le traitement audio.
+Le serveur adapte le transport aux appels des salons. Voice conserve la
+session et son bail. Les tests de Conversation et Messenger assemblent leurs
+routes HTTP via la fixture commune du serveur.
+
+Inference déclare les opérations de transport des messages Anthropic et
+de reconnaissance des spécialités compatibles. Le serveur raccorde ces
+contrats aux bridges dans `inference_bindings.rs`.
+
+### Dépendances de Work, Voice et des tests intégrés — 2 janvier 2027
+
+Pour vérifier une conversation avant un remplacement, Work demande à Messenger
+de relire la cible et l’état du canal. Pour réparer un lien, Work demande à
+Document de retrouver la création existante. Le serveur raccorde ces contrats
+dans `work_bindings.rs`. Work conserve la décision et la transaction.
+
+Voice définit les événements et les paramètres des appels en temps réel.
+Le serveur sélectionne le transport OpenAI dans `voice_bindings.rs`.
+Les tests de messagerie utilisent les adaptateurs de Messenger et les mêmes
+pairs HTTP locaux que les tests des bridges.
+
+Les scénarios de réponse du référent sont hébergés dans les tests de Goal,
+qui les compilait déjà. Les exemples de dialogue utilisés par Inference et
+Orchestration sont partagés dans `back/tests/backend/fixtures/execution_wire.json`.
+Le test de nettoyage de Document accède à la déclaration de Memory par le
+contrat de test de Document.
+
+### Dépendances frontend — 2 janvier 2027
+
+Chat et Project utilisent la même feuille de style dans
+`front/core/util/conversationBackground.css`. Le test des paramètres de prompts
+qui charge les réglages de Harnesses réside dans ce module. Les tests qui
+assemblent des domaines et leur composition résident dans `front/composition/tests`.
+Cette séparation couvre aussi les chargements par URL relative et les styles
+externes des composants Vue.
+
+La composition découvre les types de fournisseurs LLM, le diagnostic des Work
+et les choix de paramètres des Services, puis les enregistre auprès des trois
+modules. Ces derniers exposent chacun leur contrat et ne chargent plus leur
+propre fournisseur par `import.meta.glob`. Le chargement des choix de paramètres
+reste différé jusqu’à leur consultation.
+
+## Catalogue initial de LLM — 2 janvier 2027
+
+LLM définit le contrat `InitialCatalog`. Le serveur y associe le profil
+OpenRouter, ses huit modèles et les treize sélections du profil initial.
+L’action DbAdmin de LLM utilise ce contrat à la création des tables.
+Le bridge conserve les données du fournisseur et dépend des types de LLM.

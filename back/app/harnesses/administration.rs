@@ -5,7 +5,8 @@ use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 
 use super::catalogue::{self, SelectionError};
-use crate::app::{agent::directory::DirectoryError, work};
+use crate::app::agent::directory::DirectoryError;
+use super::execution_port::work;
 
 pub(crate) async fn get_admin_harness(
     tx: &mut Transaction<'_, Postgres>,

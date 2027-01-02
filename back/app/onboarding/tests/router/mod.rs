@@ -196,7 +196,7 @@ async fn postgres_onboarding_overview_http_uses_current_privileges_and_managemen
     };
     let stop = shutdown.clone();
     let server = tokio::spawn(async move {
-        axum::serve(listener, routes().with_state(state))
+        axum::serve(listener, crate::app::onboarding::routes().with_state(state))
             .with_graceful_shutdown(stop.cancelled_owned())
             .await
     });

@@ -208,7 +208,7 @@ impl Request<'_> {
         // Never initiate external archive verification from a graph read.
         if self.entry.is_none()
             && location.journal
-            && !crate::app::messenger::check_archive(
+            && !crate::app::file_share::providers::messenger::check_archive(
                 &mut db,
                 self.agent,
                 location.connection_id,
@@ -578,7 +578,7 @@ impl CatalogueMedia {
             .file_sha256
             .as_deref()
             .filter(|_| location.mail_stamp.is_none());
-        crate::app::memory::catalogue_projection::describe(
+        crate::app::file_share::providers::memory::catalogue_projection::describe(
             db,
             self.entry,
             self.item,

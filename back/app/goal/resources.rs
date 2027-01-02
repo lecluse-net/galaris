@@ -317,7 +317,7 @@ async fn cycles(
     let parent = lock_parent(tx, scope, goal, cycle).await?;
     sqlx::query_scalar(
         "SELECT jsonb_build_object(
-            'id',c.id,'memory_item_id',c.memory_item_id,'goal_id',c.goal_id,'sequence',c.sequence,
+            'id',c.id,'goal_id',c.goal_id,'sequence',c.sequence,
             'trigger_kind',c.trigger_kind,'source_cycle_id',c.source_cycle_id,'work_id',c.work_id,
             'process_run_reference',c.process_run_reference,'process_run_engine',c.process_run_engine,
             'process_finished_at',c.process_finished_at,'work_label',w.label,'work_status',w.status,

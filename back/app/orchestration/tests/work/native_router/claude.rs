@@ -509,7 +509,7 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
         actor: &operator,
         key: None,
     };
-    use crate::app::inference::store::approvals::tests::snapshot;
+    use crate::app::orchestration::approval_checks::snapshot;
     let before = Box::pin(snapshot(&ctx, run)).await;
     assert_eq!(before["usage"]["model_calls"], requests);
     assert_eq!(before["latest"]["result"]["parts"][0]["text"], ANSWER);

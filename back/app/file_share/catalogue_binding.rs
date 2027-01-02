@@ -29,7 +29,7 @@ fn bindings(requested_nodes: &str) -> String {
     .replace("/* requested nodes */", requested_nodes)
     .replace(
         "/* journal descriptor */",
-        &crate::app::messenger::catalogue_attachment_sql(),
+        &crate::app::file_share::providers::messenger::catalogue_attachment_sql(),
     )
 }
 

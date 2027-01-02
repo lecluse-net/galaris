@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-pub(crate) async fn inference_summary(pool: &sqlx::PgPool, id: Uuid) -> Result<Value, sqlx::Error> {
+pub async fn inference_summary(pool: &sqlx::PgPool, id: Uuid) -> Result<Value, sqlx::Error> {
     let rows = sqlx::query_as::<_, CostRow>(
         "SELECT c.id AS call_id,c.purpose,c.status,c.cost,c.inference_cost,
          c.cost_estimated,c.is_subscription,c.usage->'_galaris_cost' AS evidence
@@ -19,34 +19,34 @@ pub(crate) async fn inference_summary(pool: &sqlx::PgPool, id: Uuid) -> Result<V
 }
 
 #[derive(sqlx::FromRow)]
-pub(crate) struct CostRow {
-    pub(crate) call_id: Option<Uuid>,
-    pub(crate) purpose: Option<String>,
-    pub(crate) status: Option<String>,
-    pub(crate) cost: Option<f64>,
-    pub(crate) inference_cost: Option<f64>,
-    pub(crate) cost_estimated: Option<bool>,
-    pub(crate) is_subscription: Option<bool>,
-    pub(crate) evidence: Option<Value>,
+pub struct CostRow {
+    pub call_id: Option<Uuid>,
+    pub purpose: Option<String>,
+    pub status: Option<String>,
+    pub cost: Option<f64>,
+    pub inference_cost: Option<f64>,
+    pub cost_estimated: Option<bool>,
+    pub is_subscription: Option<bool>,
+    pub evidence: Option<Value>,
 }
 
 #[derive(Serialize, Deserialize)]
-pub(crate) struct Call {
-    pub(crate) call_id: Uuid,
-    pub(crate) purpose: Option<String>,
-    pub(crate) status: String,
-    pub(crate) cost: Option<f64>,
-    pub(crate) inference_cost: Option<f64>,
-    pub(crate) quality: String,
-    pub(crate) inference_quality: String,
-    pub(crate) source: String,
+pub struct Call {
+    pub call_id: Uuid,
+    pub purpose: Option<String>,
+    pub status: String,
+    pub cost: Option<f64>,
+    pub inference_cost: Option<f64>,
+    pub quality: String,
+    pub inference_quality: String,
+    pub source: String,
 }
 
 fn valid_cost(value: Option<f64>) -> Option<f64> {
     value.filter(|value| value.is_finite() && *value >= 0.0)
 }
 
-pub(crate) fn call(row: CostRow) -> Option<Call> {
+pub fn call(row: CostRow) -> Option<Call> {
     let call_id = row.call_id?;
     let billed = valid_cost(row.cost);
     let mut inference = valid_cost(row.inference_cost);
@@ -106,7 +106,7 @@ pub(crate) fn call(row: CostRow) -> Option<Call> {
     })
 }
 
-pub(crate) fn summary(entries: &[&Call]) -> Value {
+pub fn summary(entries: &[&Call]) -> Value {
     let exact = entries.iter().filter(|row| row.quality == "exact").count();
     let estimated = entries
         .iter()
@@ -193,7 +193,7 @@ fn captured(snapshots: Vec<Snapshot>) -> std::collections::BTreeMap<Uuid, Call> 
 /// Replace captured amounts by any newer authoritative charge, including an
 /// attempt that lost its publishing lease after contacting the provider.
 /// A prefix may repeat or overlap another group. Keep each output independent.
-pub(crate) async fn correlated_batch(
+pub async fn correlated_batch(
     db: &mut sqlx::PgConnection,
     groups: Vec<(String, Vec<Snapshot>)>,
 ) -> Result<Vec<Value>, sqlx::Error> {

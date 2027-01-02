@@ -7,23 +7,21 @@ use rig_reqwest::ReqwestClient;
 use serde::Serialize;
 use url::Url;
 
-pub(crate) mod wire;
+pub mod wire;
 use wire::{
     DecisionQuestions, DecisionRequest, DecisionUsage, DecisionValidationError,
     ProviderDecisionResponse,
 };
-use crate::modules::Module;
 
-pub(crate) const MODULE: Module = Module::new("bridge.systemone");
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Protocol {
+pub enum Protocol {
     OpenRouter,
     SystemOne,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum DecisionError {
+pub enum DecisionError {
     InvalidRequest(DecisionValidationError),
     Configuration(&'static str),
     AccessDenied(StatusCode),
@@ -31,7 +29,7 @@ pub(crate) enum DecisionError {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum DecisionFailure {
+pub enum DecisionFailure {
     HttpStatus(StatusCode),
     Transport,
     InvalidResponse,
@@ -43,7 +41,7 @@ pub(crate) enum DecisionFailure {
 
 /// Accounting fields from a parsed response whose decision was rejected.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct DecisionEvidence {
+pub struct DecisionEvidence {
     pub usage: DecisionUsage,
     pub effective_model: Option<String>,
     pub upstream_request_id: Option<String>,
@@ -90,7 +88,7 @@ struct WireRequest<'a> {
 
 /// One physical decision using the application’s shared Rig transport and
 /// the endpoint and credential already selected and authorized by the caller.
-pub(crate) async fn decide(
+pub async fn decide(
     protocol: Protocol,
     transport: &ReqwestClient,
     base_url: &str,
@@ -212,7 +210,7 @@ fn valid_identifier(value: &str) -> bool {
     !value.trim().is_empty() && value.chars().count() <= 300 && !value.chars().any(char::is_control)
 }
 
-pub(crate) fn decision_endpoint(protocol: Protocol, base_url: &str) -> Result<Url, DecisionError> {
+pub fn decision_endpoint(protocol: Protocol, base_url: &str) -> Result<Url, DecisionError> {
     let mut url = Url::parse(base_url)
         .ok()
         .filter(|url| {
@@ -247,4 +245,4 @@ pub(crate) fn decision_endpoint(protocol: Protocol, base_url: &str) -> Result<Ur
 #[path = "tests/decision_tests.rs"]
 mod decision_tests;
 
-pub(crate) mod llm;
+pub mod llm;

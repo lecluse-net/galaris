@@ -195,7 +195,7 @@ async fn postgres_provider_pricing_does_not_overwrite_a_newer_model_edit() {
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_provider_pricing_cannot_persist_catalog_aliases_or_failed_refreshes() {
-    let _fixture = crate::bridge::openai::codex::FIXTURE_LOCK.lock().await;
+    let _fixture = crate::app::llm::codex_accounts::FIXTURE_LOCK.lock().await;
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

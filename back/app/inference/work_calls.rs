@@ -5,7 +5,7 @@ use crate::app::{
         store::{InferenceAuthority, InferenceStore},
         turns::Tx,
     },
-    mcp::native::ToolReceipt,
+    inference::tool_adapter::ToolReceipt,
 };
 use crate::core::crypto::Encryption;
 use chrono::{DateTime, Utc};
@@ -17,7 +17,7 @@ use uuid::Uuid;
 pub(crate) struct WorkCallScope {
     pub work_id: Uuid,
     pub work_attempt_id: Uuid,
-    pub native_tools: Option<crate::app::mcp::native::Context>,
+    pub native_tools: Option<crate::app::inference::tool_adapter::Context>,
     pub agent_id: i32,
     pub lease_token: Uuid,
     pub output_validator: Option<crate::app::inference::facade::OutputValidator>,

@@ -1,9 +1,10 @@
+use crate::app::inference::rig::ModelDriver;
 use super::*;
 use crate::app::inference::rig::{RigDriver, RigProtocol, RigProviderSettings};
 
 fn standalone() -> Value {
     let examples: Value = serde_json::from_str(include_str!(
-        "../../../orchestration/tests/execution/wire/examples.json"
+        "../../../../tests/backend/fixtures/execution_wire.json"
     ))
     .unwrap();
     examples["standalone"][0].clone()
@@ -110,12 +111,9 @@ fn deadline_is_the_first_of_all_applicable_limits() {
         "duration_ms": 12000, "idle_ms": 2000, "output_bytes": 1000
     });
     let policy = ExecutionPolicy {
-        max_stream_bytes: 4096,
-        max_message_bytes: 2048,
-        stream_close_timeout_seconds: 0.5,
+        max_result_bytes: 4096,
         execution_timeout_seconds: Some(5.0),
         idle_timeout_seconds: Some(3.0),
-        ..Default::default()
     };
     constrain_limits(&mut limits, &policy).unwrap();
     assert_eq!(limits["idle_ms"], 2000);

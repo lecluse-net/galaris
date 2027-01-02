@@ -39,7 +39,7 @@ pub(crate) async fn propose(
             continue;
         };
         let name = message.tool_name.as_deref().ok_or(denied)?;
-        let arguments = crate::app::mcp::native::console::work::proposal_arguments(
+        let arguments = crate::app::conversation::mcp_port::native::console::work::proposal_arguments(
             message,
             declarations,
         )?;

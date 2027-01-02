@@ -10,7 +10,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::{
-    app::memory::{CleanupRoots, ContactForgetError},
+    app::contact::memory_port::{CleanupRoots, ContactForgetError},
     core::{
         http::{ApiError, AppState},
         user::Actor,

@@ -7,10 +7,10 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
-pub(super) type Object = Map<String, Value>;
+pub type Object = Map<String, Value>;
 
 #[derive(Deserialize)]
-pub(super) struct Parameter {
+pub struct Parameter {
     pub name: String,
     #[serde(rename = "type")]
     pub kind: String,
@@ -29,7 +29,7 @@ impl Parameter {
         )
     }
 
-    pub(super) fn definition(&self, protocol: &str, order: usize) -> Value {
+    pub fn definition(&self, protocol: &str, order: usize) -> Value {
         let name = &self.name;
         let mut definition = json!({
             "type": self.kind, "required": self.required, "default": self.default,
@@ -47,7 +47,7 @@ impl Parameter {
 }
 
 #[derive(Deserialize)]
-pub(super) struct Binding {
+pub struct Binding {
     pub role: String,
     pub legacy_parameter: String,
     #[serde(default)]
@@ -57,19 +57,19 @@ pub(super) struct Binding {
 }
 
 #[derive(Deserialize)]
-pub(super) struct Protocol {
+pub struct Protocol {
     pub parameters: Vec<Parameter>,
     pub bindings: Vec<Binding>,
 }
 
 #[derive(Deserialize)]
-pub(super) struct Catalogue {
+pub struct Catalogue {
     pub mail: Protocol,
     pub calendar: Protocol,
     pub contact: Protocol,
 }
 
-pub(super) fn catalogue() -> Result<&'static Catalogue, String> {
+pub fn catalogue() -> Result<&'static Catalogue, String> {
     static SOURCE: OnceLock<Result<Catalogue, String>> = OnceLock::new();
     SOURCE
         .get_or_init(|| {
@@ -89,7 +89,7 @@ struct ProtocolConfig {
     param_map: BTreeMap<String, String>,
 }
 
-pub(super) fn truthy(value: &Value) -> bool {
+pub fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(v) => *v,
@@ -100,7 +100,7 @@ pub(super) fn truthy(value: &Value) -> bool {
     }
 }
 
-pub(super) fn object_or_empty(value: &Value) -> Result<Object, &'static str> {
+pub fn object_or_empty(value: &Value) -> Result<Object, &'static str> {
     value
         .as_object()
         .cloned()
@@ -140,7 +140,7 @@ fn retired_calendar_role(name: &str) -> bool {
     )
 }
 
-pub(super) fn reconcile_protocol_params(
+pub fn reconcile_protocol_params(
     source: &Catalogue,
     schema: &Value,
     mail: &Value,

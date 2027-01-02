@@ -24,9 +24,8 @@ use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-pub(crate) struct Turns;
 
-impl TurnDriver for Turns {
+impl TurnDriver for crate::modules::Turns {
     type History = tools::Chain;
     type Turn = tools::Turn;
     type Pending = tools::Continuation;

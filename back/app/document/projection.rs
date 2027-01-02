@@ -6,7 +6,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 #[derive(sqlx::FromRow)]
-pub(crate) struct Source {
+pub struct Source {
     pub owner_user_id: Option<i32>,
     pub owner_agent_id: Option<i32>,
     pub document_format: String,
@@ -14,7 +14,7 @@ pub(crate) struct Source {
     pub content: Option<String>,
 }
 
-pub(crate) async fn lock_source(
+pub async fn lock_source(
     db: &mut PgConnection,
     id: Uuid,
     agent: i32,
@@ -33,7 +33,7 @@ pub(crate) async fn lock_source(
     .await
 }
 
-pub(crate) async fn lock_projected_source(
+pub async fn lock_projected_source(
     db: &mut PgConnection,
     id: Uuid,
 ) -> Result<Option<Source>, sqlx::Error> {
@@ -49,7 +49,7 @@ pub(crate) async fn lock_projected_source(
     .await
 }
 
-pub(crate) async fn folder_owner(
+pub async fn folder_owner(
     db: &mut PgConnection,
     tag: Uuid,
 ) -> Result<Option<i32>, sqlx::Error> {
@@ -61,7 +61,7 @@ pub(crate) async fn folder_owner(
     .await
 }
 
-pub(crate) async fn owns_folder(
+pub async fn owns_folder(
     db: &mut PgConnection,
     node: Uuid,
     user: i32,
@@ -76,7 +76,7 @@ pub(crate) async fn owns_folder(
     .await
 }
 
-pub(crate) async fn document_folders(
+pub async fn document_folders(
     db: &mut PgConnection,
     id: Uuid,
 ) -> Result<Vec<Uuid>, sqlx::Error> {
@@ -90,7 +90,7 @@ pub(crate) async fn document_folders(
     .await
 }
 
-pub(crate) async fn lock_folders(
+pub async fn lock_folders(
     db: &mut PgConnection,
     user: i32,
 ) -> Result<Vec<(Uuid, Option<Uuid>, String, Option<Uuid>, bool)>, sqlx::Error> {
@@ -107,7 +107,7 @@ pub(crate) async fn lock_folders(
     .await
 }
 
-pub(crate) async fn bind_folders(
+pub async fn bind_folders(
     db: &mut PgConnection,
     user: i32,
     pairs: &[(Uuid, Uuid)],
@@ -130,7 +130,7 @@ pub(crate) async fn bind_folders(
     Ok(())
 }
 
-pub(crate) async fn lock_attachments(
+pub async fn lock_attachments(
     db: &mut PgConnection,
     ids: &[Uuid],
 ) -> Result<Vec<(Uuid, Uuid, Option<Uuid>, bool)>, sqlx::Error> {
@@ -149,7 +149,7 @@ pub(crate) async fn lock_attachments(
 /// Reconcile a complete, deduplicated manifest under the document lock.
 /// A conflicting insertion must abort the caller's transaction. Retained
 /// attachments keep their historical identity even after leaving the manifest.
-pub(crate) async fn save_attachments(
+pub async fn save_attachments(
     db: &mut PgConnection,
     document: Uuid,
     bindings: &[(Uuid, Uuid, bool)],
@@ -189,7 +189,7 @@ pub(crate) async fn save_attachments(
     .await
 }
 
-pub(crate) async fn thumbnail_source(
+pub async fn thumbnail_source(
     db: &mut PgConnection,
     id: Uuid,
     revision: Option<i64>,
@@ -213,7 +213,7 @@ pub(crate) async fn thumbnail_source(
     .await
 }
 
-pub(crate) async fn set_thumbnail(
+pub async fn set_thumbnail(
     db: &mut PgConnection,
     id: Uuid,
     key: Uuid,
@@ -229,7 +229,7 @@ pub(crate) async fn set_thumbnail(
     Ok(())
 }
 
-pub(crate) async fn lock_thumbnail(
+pub async fn lock_thumbnail(
     db: &mut PgConnection,
     id: Uuid,
 ) -> Result<Option<Uuid>, sqlx::Error> {
@@ -242,7 +242,7 @@ pub(crate) async fn lock_thumbnail(
     )
 }
 
-pub(crate) async fn lock_thumbnail_attachment(
+pub async fn lock_thumbnail_attachment(
     db: &mut PgConnection,
     id: Uuid,
     parent: Uuid,

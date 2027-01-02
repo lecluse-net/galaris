@@ -12,7 +12,7 @@ use super::inbound::{self, BotIdentity, Incoming, Policy, Update};
 const MAX_UPDATES: usize = 100;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Error {
+pub enum Error {
     Configuration,
     Transport,
     RateLimited(Duration),
@@ -26,7 +26,7 @@ pub(crate) enum Error {
     DeliveryUnknown,
 }
 
-pub(crate) struct BotApi {
+pub struct BotApi {
     root: Url,
     http: Client,
     expected_bot: i64,
@@ -65,17 +65,17 @@ struct RemoteSender {
     is_bot: bool,
 }
 
-pub(super) struct Delivered {
-    pub(super) message_id: i64,
-    pub(super) timestamp: i64,
+pub struct Delivered {
+    pub message_id: i64,
+    pub timestamp: i64,
 }
 
 impl BotApi {
-    pub(crate) fn new(token: &str) -> Result<Self, Error> {
+    pub fn new(token: &str) -> Result<Self, Error> {
         Self::at("https://api.telegram.org/", token)
     }
 
-    pub(super) fn at(origin: &str, token: &str) -> Result<Self, Error> {
+    pub fn at(origin: &str, token: &str) -> Result<Self, Error> {
         let Some((id, secret)) = token.split_once(':') else {
             return Err(Error::Configuration);
         };
@@ -97,9 +97,7 @@ impl BotApi {
             .map_err(|_| Error::Configuration)?
             .pop_if_empty()
             .push(&format!("bot{token}"));
-        if rustls::crypto::CryptoProvider::get_default().is_none() {
-            crate::core::tls::install_default();
-        }
+        crate::core::tls::install_default();
         let http = Client::builder()
             .https_only(root.scheme() == "https")
             .no_proxy()
@@ -115,7 +113,7 @@ impl BotApi {
         })
     }
 
-    pub(crate) async fn get_me<J: Authority>(&self, journal: &J) -> Result<BotIdentity, Error> {
+    pub async fn get_me<J: Authority>(&self, journal: &J) -> Result<BotIdentity, Error> {
         let bot: BotIdentity = self.retry(journal, "getMe", json!({})).await?;
         journal.check().await?;
         if !bot.verified_bot() || bot.id() != self.expected_bot {
@@ -124,7 +122,7 @@ impl BotApi {
         Ok(bot)
     }
 
-    pub(crate) async fn prepare_polling<J: Authority>(&self, journal: &J) -> Result<(), Error> {
+    pub async fn prepare_polling<J: Authority>(&self, journal: &J) -> Result<(), Error> {
         let cleared: bool = self
             .retry(
                 journal,
@@ -138,7 +136,7 @@ impl BotApi {
         journal.check().await
     }
 
-    pub(super) async fn send_text<J: Authority>(
+    pub async fn send_text<J: Authority>(
         &self,
         journal: &J,
         chat_id: i64,
@@ -277,14 +275,14 @@ impl BotApi {
 }
 
 /// Authority required before a provider operation, including each safe retry.
-pub(crate) trait Authority: Sync {
+pub trait Authority: Sync {
     fn check(&self) -> impl Future<Output = Result<(), Error>> + Send;
 }
 
 /// A provider cursor is committed together with the canonical journal. An
 /// implementation must fence stale cursors and recheck the same configuration
 /// and authority inside the transaction that persists the observation.
-pub(crate) trait Journal: Authority {
+pub trait Journal: Authority {
     /// An empty poll still needs a post-network authority check. The live
     /// journal can record recovery in that same transaction.
     fn idle(&self) -> impl Future<Output = Result<(), Error>> + Send {
@@ -301,7 +299,7 @@ pub(crate) trait Journal: Authority {
 
 /// One polling step, with an explicit caller-supplied clock and already
 /// committed cursor. On error the caller reloads the durable cursor.
-pub(crate) async fn poll_once<J: Journal>(
+pub async fn poll_once<J: Journal>(
     api: &BotApi,
     journal: &J,
     bot: &BotIdentity,
@@ -361,7 +359,7 @@ mod tests;
 impl BotApi {
     /// Resolve file_id through the same authenticated and fenced Bot API as
     /// getMe. Never accept a host, token or URL from a journal attachment.
-    pub(super) async fn download<J: Authority>(
+    pub async fn download<J: Authority>(
         &self,
         journal: &J,
         file_id: &str,

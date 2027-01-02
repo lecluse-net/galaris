@@ -7,7 +7,7 @@ use crate::{app::inference::rig::codex_test_endpoint::Fixture, core::crypto::Enc
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL rust_test and local HTTP"]
 async fn postgres_responses_sse_codex_uses_only_the_pinned_owned_oauth_account() {
-    let _slot = crate::bridge::openai::codex::FIXTURE_LOCK.lock().await;
+    let _slot = crate::app::inference::subscription::FIXTURE_LOCK.lock().await;
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();
@@ -37,7 +37,7 @@ async fn postgres_responses_sse_codex_uses_only_the_pinned_owned_oauth_account()
     let provider: i32 = sqlx::query_scalar(
         "INSERT INTO public.llm_providers(name,catalog_code,provider_type,base_url,api_key,user_id,subscription_acknowledged,oauth_credentials)
          VALUES($1,'openai-chatgpt','openai_chatgpt',$2,'synthetic-unused-key',$3,true,$4) RETURNING id",
-    ).bind(format!("Synthetic OAuth SSE {suffix}")).bind(crate::bridge::openai::CHATGPT_PROFILE.base_url)
+    ).bind(format!("Synthetic OAuth SSE {suffix}")).bind(crate::modules::SUBSCRIPTION.base_url)
         .bind(owner_id).bind(credentials).fetch_one(&pool).await.unwrap();
     let result = AssertUnwindSafe(check_codex(
         &pool, provider, owner_id, &owner, &outsider, &code, &fast, &model, &access, encryption,
@@ -278,7 +278,7 @@ async fn check_codex(
          VALUES($1,'openai-chatgpt','openai_chatgpt',$2,false) RETURNING id",
     )
     .bind(format!("Synthetic retired template {code}"))
-    .bind(crate::bridge::openai::CHATGPT_PROFILE.base_url)
+    .bind(crate::modules::SUBSCRIPTION.base_url)
     .fetch_one(pool)
     .await
     .unwrap();

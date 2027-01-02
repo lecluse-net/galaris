@@ -3523,7 +3523,7 @@ permissions. It schedules no Work and reserves no availability. **Goals** and **
 layers retain their original resources. Events can reference an agent's private Contact;
 this local link sends no provider invitation.
 
-`app.calendar` owns storage, events, receipts and follow-up. `bridge.calendar` provides bounded
+`app.calendar` owns storage, events, receipts and follow-up. It provides bounded
 HTTPS transport with private-network protection. Native content is encrypted and mutations use
 row locks. Historical iCal identities and receipts remain intact. Reads and edits use the local
 replica; an outbox synchronizes writes without overwriting conflicts. `pending` does not mean
@@ -4906,8 +4906,7 @@ Each declared module maps to one or more sections. Runtime activation and config
 | `bridge.n8n` | [External workflows](#processus) |
 | `bridge.vscode` | [VS Code OSS protocol, runtime, profiles and deployment](#console) |
 | `bridge.mail` | [IMAP/SMTP, human approval/history](#mail) |
-| `app.calendar` | [Personal agendas, sources and reminder follow-up](#calendrier) |
-| `bridge.calendar` | [CalDAV, Google Calendar, Microsoft 365, Apple iCloud and HTTPS iCalendar subscriptions](#calendrier) |
+| `app.calendar` | [Personal agendas, sources and reminder follow-up, CalDAV, Google Calendar, Microsoft 365, Apple iCloud and HTTPS iCalendar subscriptions](#calendrier) |
 | `bridge.one_bot` | [OneBot v11 adapter](#messageries) |
 | `bridge.matrix` | [Matrix messages](#messageries), [calls](#voix) |
 | `bridge.nextcloud` | [Talk](#messageries), [files](#fichiers), [calls](#voix) |

@@ -1,6 +1,6 @@
 //! Only the terminal answer and
 //! public tool fields may leave this module, never the prompt or raw narration.
-use crate::app::mcp::native::trace::{projected, text};
+use crate::app::conversation::mcp_port::native::trace::{projected, text};
 
 use super::*;
 

@@ -93,7 +93,7 @@ pub(super) async fn exercise(
         SELECT $2,agent_id,input,'cancelling',checkpoint-'pending_inference',now(),now(),gen_random_uuid(),now()+interval '1 hour'
         FROM llm_document_analyses WHERE id=$1")
         .bind(run).bind(other).execute(pool).await?;
-    use crate::app::orchestration::analysis_read::drain_cancellations;
+    use crate::app::mcp::execution_port::analysis_read::drain_cancellations;
     assert_eq!(drain_cancellations(pool).await?, 0);
     sqlx::query(
         "UPDATE llm_document_analyses SET lease_expires_at=now()-interval '1 hour',

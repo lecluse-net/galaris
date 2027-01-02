@@ -1,5 +1,5 @@
 use super::*;
-use crate::bridge::calendar::caldav::Change;
+use crate::app::calendar::provider::caldav::Change;
 
 fn remote(uid: &str, summary: &str) -> Change {
     let content = format!(
@@ -103,7 +103,7 @@ async fn postgres_calendar_sync_preserves_pending_revisions_and_rejects_stale_le
     assert!(claim(&db, feed).await.unwrap().is_none());
     let mut progress = Progress::default();
     let url = Url::parse("https://calendar.example.invalid/collection/incoming.ics").unwrap();
-    let dav = Provider::new("caldav", Authorization::Bearer("synthetic-token"), &crate::CALENDAR_TEST_CODEC).unwrap();
+    let dav = Provider::new("caldav", Authorization::Bearer("synthetic-token")).unwrap();
     progress.stage(&db, &job, "read").await.unwrap();
     transport::fixture::exercise(
         |request| {

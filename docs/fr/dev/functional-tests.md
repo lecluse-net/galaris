@@ -2021,7 +2021,7 @@ Les tests HTTP de `back/app/document/tests/team_tests.rs` limitent les appartena
 La recherche d’agent sans distinction de casse ni d’accents conserve le choix courant et les
 sections d’équipe dans `agent-selection.spec.mjs`.
 La sélection commune vérifie aussi les images réelles des utilisateurs et agents et la
-réutilisation des avatars entre ouvertures. `front/app/share/ownerCache.test.mjs` exerce les
+réutilisation des avatars entre ouvertures. `front/composition/tests/ownerCache.test.mjs` exerce les
 services Documents, Dataset et Process : requêtes simultanées mutualisées, expiration à cinq
 minutes, copies indépendantes, séparation des ressources et versions, invalidation de session
 et réessai après erreur. Le scénario Process vérifie le rechargement à la réouverture après
@@ -3037,7 +3037,7 @@ et de suppression. Les parcours de courses de session vérifient les abonnements
 propres aux pages et créent les ressources Memory et Document via leur API propriétaire avant de retarder
 l’authentification au premier chargement direct.
 `front/core/user/authStore.test.mjs` protège aussi une connexion explicite contre les
-événements de stockage retardés du compte précédent. `front/app/console/storeConcurrency.test.mjs`
+événements de stockage retardés du compte précédent. `front/composition/tests/consoleStoreConcurrency.test.mjs`
 vérifie que la navigation déconnectée ne déclenche aucune lecture de disponibilité Console,
 afin d’éviter une boucle de requêtes non autorisées et de renouvellement de session.
 Les scénarios documentaires de `front/browser-tests/galaris-links.spec.mjs` tournent aussi

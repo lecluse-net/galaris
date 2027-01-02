@@ -3,7 +3,7 @@
 use super::*;
 use crate::app::conversation::inference::lock_directory_room;
 use crate::app::inference::contracts::{InferenceOrigin, InferenceRequest};
-use crate::app::mcp::native::{
+use crate::app::conversation::mcp_port::native::{
     self as native, Context, Definition, Outcome, ToolReceipt, console,
     console::work::{Grant, text},
     invoke_with_approval,
@@ -139,7 +139,7 @@ impl DeepTools {
             arguments,
             policy: definition.policy,
         };
-        crate::app::mcp::arguments::normalize(&definition.schema, &mut call.arguments);
+        crate::app::conversation::mcp_port::arguments::normalize(&definition.schema, &mut call.arguments);
         let proposed = accounting::Proposal::new(&self.key, &call)?;
         proposed.require_pending(&mut tx).await?;
         let mut resolved = definition.for_call(&call.arguments);
@@ -175,7 +175,7 @@ impl DeepTools {
         let mut attachment = None;
         let mut observed_references = None;
         let mut remote = None;
-        use crate::app::mcp::native::{READ_UNAVAILABLE, file_read_plan};
+        use crate::app::conversation::mcp_port::native::{READ_UNAVAILABLE, file_read_plan};
         if let Some(plan) = Box::pin(file_read_plan(
             &mut tx,
             &self.context,
@@ -540,7 +540,7 @@ pub(crate) async fn receipts(
         } else if call.tool_name == DirectoryRead::List.name() && !item.rejected {
             // Validate the sealed page just as in the directory-only SDK. A
             // subsequent member lookup may have established that a team vanished.
-            Box::pin(crate::app::mcp::native::verify(
+            Box::pin(crate::app::conversation::mcp_port::native::verify(
                 tx,
                 context,
                 &item.binding,
@@ -581,7 +581,7 @@ pub(crate) async fn receipts(
     Ok(verified)
 }
 
-use crate::app::mcp::native::{Binding, deep_service_proposal};
+use crate::app::conversation::mcp_port::native::{Binding, deep_service_proposal};
 use team_directory::approval::{self, ApprovalOutcome, ApprovalStatus, DirectoryApprovalProposal};
 use tokio_util::sync::CancellationToken;
 
@@ -684,7 +684,7 @@ impl DeepTools {
         let (requester, room) = owner(&mut tx, key, &self.claim).await?;
         let reservation =
             match deep_service_proposal(&self.claim, requester, room, &entry.binding, call) {
-                Ok(proposal) if !crate::app::mcp::native::is_service_change(&call.tool_name) => {
+                Ok(proposal) if !crate::app::conversation::mcp_port::native::is_service_change(&call.tool_name) => {
                     match Box::pin(approval::reserve(&mut tx, key, &proposal)).await {
                         Ok(value) => Some(value),
                         Err(InferenceError::InvalidRequest(_)) => None,

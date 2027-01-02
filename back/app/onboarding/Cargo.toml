@@ -1,0 +1,27 @@
+[package]
+name = "galaris-app-onboarding"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+serde.workspace = true
+axum.workspace = true
+futures-util.workspace = true
+galaris-app-agent = { path = "../agent" }
+galaris-app-process = { path = "../process" }
+galaris-app-services = { path = "../services" }
+galaris-app-skill = { path = "../skill" }
+galaris-core-authorize = { path = "../../core/authorize" }
+galaris-core-http = { path = "../../core/http" }
+galaris-core-params = { path = "../../core/params" }
+galaris-core-user = { path = "../../core/user" }
+sqlx.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(galaris_server)'] }

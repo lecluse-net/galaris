@@ -1,0 +1,15 @@
+[package]
+name = "galaris-bridge-claude-agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+galaris-app-inference = { path = "../../app/inference" }
+serde_json.workspace = true
+tokio.workspace = true

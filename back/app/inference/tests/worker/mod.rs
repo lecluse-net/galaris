@@ -1,4 +1,3 @@
-pub(crate) mod recall;
 use std::sync::{
     Mutex,
     atomic::{AtomicUsize, Ordering},

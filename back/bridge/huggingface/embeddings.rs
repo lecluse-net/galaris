@@ -14,7 +14,7 @@ const HUB: &str = "https://huggingface.co/api/models/";
 const ROUTER: &str = "https://router.huggingface.co/";
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
-pub(crate) enum EmbeddingProtocol {
+pub enum EmbeddingProtocol {
     #[serde(rename = "hf-inference")]
     Native,
     #[serde(rename = "deepinfra")]
@@ -23,7 +23,7 @@ pub(crate) enum EmbeddingProtocol {
     Unsupported,
 }
 
-pub(crate) struct HuggingFaceEmbeddings {
+pub struct HuggingFaceEmbeddings {
     hub: Url,
     router: Url,
     model: String,
@@ -31,7 +31,7 @@ pub(crate) struct HuggingFaceEmbeddings {
     client: reqwest::Client,
 }
 
-pub(crate) struct EmbeddingRoute {
+pub struct EmbeddingRoute {
     pub endpoint: Url,
     pub model: String,
     pub protocol: EmbeddingProtocol,
@@ -40,7 +40,7 @@ pub(crate) struct EmbeddingRoute {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum EmbeddingError {
+pub enum EmbeddingError {
     Credentials,
     Model,
     Dimensions,
@@ -94,7 +94,7 @@ impl HuggingFaceEmbeddings {
     }
 
     #[cfg(test)]
-    pub(crate) fn fixture(
+    pub fn fixture(
         model: String,
         token: &str,
         transport: ReqwestClient,
@@ -183,7 +183,7 @@ fn split_model(model: &str) -> Result<(&str, &str, Option<EmbeddingProtocol>), E
         Some(_) => return Err(EmbeddingError::Model),
         None => (model, None),
     };
-    let (org, model) = super::hub_model(name).ok_or(EmbeddingError::Model)?;
+    let (org, model) = super::model::hub_model(name).ok_or(EmbeddingError::Model)?;
     Ok((org, model, selected))
 }
 
@@ -267,7 +267,7 @@ impl Catalog {
 /// A separate buffered Rig transport for HF's JSON embedding response.
 /// Reuse Galaris's configured reqwest client, including its redirect policy.
 #[derive(Clone)]
-pub(crate) struct EmbeddingTransport(reqwest::Client);
+pub struct EmbeddingTransport(reqwest::Client);
 
 impl HttpClientExt for EmbeddingTransport {
     fn send<T, U>(

@@ -13,19 +13,19 @@ use uuid::Uuid;
 // default 64 KiB readline limit (bytes preceding the newline).
 const MAX_REQUEST: usize = 64 * 1024;
 
-pub(crate) fn embedded_enabled() -> bool {
+pub fn embedded_enabled() -> bool {
     std::env::var("SSH_EXECUTOR_ENABLED").as_deref() != Ok("false")
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum ManagerError {
+pub enum ManagerError {
     Unavailable,
     InvalidMessage,
     Rejected,
 }
 
 impl ManagerError {
-    pub(super) fn detail(&self) -> &'static str {
+    pub fn detail(&self) -> &'static str {
         match self {
             Self::Unavailable => "Embedded executor manager unavailable",
             Self::InvalidMessage => "Embedded executor manager returned an invalid response",
@@ -41,7 +41,7 @@ struct Response {
     result: Option<Map<String, Value>>,
 }
 
-pub(super) async fn request(
+pub async fn request(
     operation: &str,
     payload: &Map<String, Value>,
 ) -> Result<Map<String, Value>, ManagerError> {

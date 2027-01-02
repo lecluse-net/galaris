@@ -1,0 +1,25 @@
+[package]
+name = "galaris-bridge-google"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+reqwest.workspace = true
+axum.workspace = true
+async-trait.workspace = true
+galaris-core-http = { path = "../../core/http" }
+galaris-app-llm = { path = "../../app/llm" }
+galaris-app-inference = { path = "../../app/inference" }
+galaris-app-image = { path = "../../app/image" }
+regex.workspace = true
+serde_json.workspace = true
+unicode-normalization.workspace = true
+url.workspace = true
+rig-core.workspace = true
+base64.workspace = true

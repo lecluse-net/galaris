@@ -2,7 +2,7 @@
 //! connection roles with settings owned by the Service itself.
 use super::protocol_catalogue::{self, Protocol};
 use crate::{
-    app::{file_share, messenger, plugin},
+    app::{services::providers::{file_share, messenger}, plugin},
     core::{
         authorize,
         http::{ApiError, AppState},

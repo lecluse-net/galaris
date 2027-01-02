@@ -1,4 +1,5 @@
 //! Execute a named profile decision under the common inference lease and journal.
+use crate::app::inference::rig::{ModelDriver, PhysicalCall};
 
 use crate::app::inference::work_calls::WorkCalls;
 use crate::{app::inference::turns::TurnDriver,modules::Turns};
@@ -29,7 +30,6 @@ use crate::{
     core::crypto::Encryption,
 };
 
-use crate::app::goal;
 
 use super::{
     context_warning::{ContextWarning, json_tokens, tokens},
@@ -78,7 +78,7 @@ pub(super) fn owns_lab_decision(
         && !authority.messenger_origin
         && stored["agent_id"].is_null()
         && stored["correlation_ref"] == correlation
-        && crate::app::lab::worker::inference::owns_inference(id, request, authority)
+        && (crate::app::inference::source_requests::sources().owns_lab)(id, request, authority)
 }
 
 pub(super) async fn execute(
@@ -166,7 +166,7 @@ pub(super) async fn execute(
             None
         }
         InferenceOrigin::Standalone if binding.memory_scope().is_some() => {
-            if !crate::app::memory::deduplication::owns(
+            if !(crate::app::inference::source_requests::sources().owns_duplicate)(
                 claim.lease.inference_id,
                 request,
                 &claim.authority,
@@ -177,7 +177,7 @@ pub(super) async fn execute(
         }
         InferenceOrigin::Standalone if binding.goal_agent_id().is_some() => {
             let Ok(scope) =
-                goal::tracking_scope(claim.lease.inference_id, request, &claim.authority)
+                (crate::app::inference::source_requests::sources().tracking_scope)(claim.lease.inference_id, request, &claim.authority)
             else {
                 return finish_error(store, claim, request, InferenceError::Forbidden, false).await;
             };
@@ -640,7 +640,7 @@ impl DecisionExecution<'_> {
             let Ok(mut tx) = self.pool.begin().await else {
                 return Some(InferenceError::Storage);
             };
-            let authorized = crate::app::lab::worker::inference::authorize_inference(
+            let authorized = crate::app::inference::source_requests::authorize_lab(
                 &mut tx,
                 self.claim.lease.inference_id,
                 self.original,
@@ -654,13 +654,12 @@ impl DecisionExecution<'_> {
             };
         }
         if self.binding.goal_agent_id().is_some() {
-            return goal::authorize_tracking_call(
+            return crate::app::inference::source_requests::TRACKING_IN_FLIGHT.emit((
                 self.pool,
                 self.claim.lease.inference_id,
                 self.original,
                 &self.claim.authority,
-            )
-            .await
+            )).await.expect("tracking check bound at startup")
             .err();
         }
         self.subject?;

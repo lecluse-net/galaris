@@ -31,9 +31,9 @@ use crate::app::{
             CallAccounting, CallAdmission, InferenceAuthority, InferenceState, InferenceStore,
         },
     },
-    orchestration::scheduler as worker,
+    conversation::execution_port::scheduler as worker,
     messenger::native_input::{self as journal, TextInput},
-    orchestration::work::native_text,
+    conversation::execution_port::work::native_text,
 };
 
 mod http;

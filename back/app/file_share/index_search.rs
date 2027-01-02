@@ -1,6 +1,6 @@
 //! Candidate selection and provider verification for federated Memory recall.
 use crate::{
-    app::{document, inference::configured_embeddings},
+    app::{file_share::providers::document, inference::configured_embeddings},
     core::{
         http::{ApiError, AppState},
         user::Actor,
@@ -43,7 +43,7 @@ fn sources() -> String {
         include_str!(concat!(env!("OUT_DIR"), "/live_bindings.sql")),
         include_str!("index_search/sources.sql")
     )
-    .replace("/* chat attachment */", crate::app::messenger::agent_chat_attachment_sql())
+    .replace("/* chat attachment */", crate::app::file_share::providers::messenger::agent_chat_attachment_sql())
     .replace(
         "/* document rights */",
         &document::agent_graph_references_sql(),

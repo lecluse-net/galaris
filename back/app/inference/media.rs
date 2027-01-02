@@ -10,9 +10,7 @@ use crate::{
                 specialist::{self, MediaLineage, avatar},
             },
         },
-        voice::realtime::{Error, Settings},
     },
-    bridge::openai::realtime::Session,
 };
 use serde_json::json;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -300,28 +298,25 @@ pub(crate) struct Realtime {
     pub input_transcription: Option<String>,
 }
 
+pub(crate) trait RealtimeWire: Sized {
+    type Error;
+    fn available_for(profile: &Realtime) -> bool;
+    async fn start(profile: &Realtime) -> Result<Self, Self::Error>;
+    async fn greet(&mut self, text: &str) -> Result<(), Self::Error>;
+    async fn disconnect(self);
+}
+
 impl Realtime {
-    fn settings(&self) -> Settings<'_> {
-        Settings {
-            model: &self.model,
-            voice: Some(&self.voice),
-            instructions: &self.instructions,
-            tools: &[],
-            output_audio: true,
-            input_transcription: self.input_transcription.as_deref(),
-        }
+    pub(crate) fn available<S: RealtimeWire>(&self) -> bool {
+        S::available_for(self)
     }
 
-    pub(crate) fn available(&self) -> bool {
-        Session::available(&self.base, &self.credential, self.settings())
-    }
-
-    pub(crate) async fn connect(self) -> Result<Session, Error> {
-        let mut session = Session::open(&self.base, &self.credential, self.settings()).await?;
+    pub(crate) async fn connect<S: RealtimeWire>(self) -> Result<S, S::Error> {
+        let mut session = S::start(&self).await?;
         if !self.greeting.is_empty()
-            && let Err(error) = session.request_response(Some(&self.greeting)).await
+            && let Err(error) = session.greet(&self.greeting).await
         {
-            let _ = session.close().await;
+            session.disconnect().await;
             return Err(error);
         }
         Ok(session)

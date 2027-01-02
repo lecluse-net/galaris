@@ -118,7 +118,7 @@ pub(crate) fn catalogue_preset(raw: Value, extra_protocols: &[String]) -> Result
     {
         return Err(());
     }
-    if let Some(bridge) = crate::app::messenger::bridge_definition(
+    if let Some(bridge) = crate::app::services::providers::messenger::bridge_definition(
         definition["messenger_config"]["service"]
             .as_str()
             .unwrap_or_default(),

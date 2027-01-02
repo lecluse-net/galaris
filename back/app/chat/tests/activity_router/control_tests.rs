@@ -1016,8 +1016,8 @@ async fn check_control_boundary(pool: &PgPool, run: Uuid, requested: &str, settl
 }
 
 async fn check_execution_controls(state: &AppState, run: Uuid, owner: &str, reader: &str) {
-    use crate::app::orchestration::execution::{Context, command, wire};
-    use crate::app::inference::store::approvals::tests::snapshot;
+    use crate::app::chat::execution_port::execution::{Context, command, wire};
+    use crate::app::chat::execution_port::approval_checks::snapshot;
     use crate::core::user::Actor;
 
     let headers = axum::http::HeaderMap::new();

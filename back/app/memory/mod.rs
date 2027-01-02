@@ -5,6 +5,7 @@ pub(crate) mod round_requests;
 mod access;
 pub(crate) mod acquisition;
 mod browse;
+pub(crate) use browse::EVIDENCE_SOURCE;
 pub(crate) mod round_context;
 pub(crate) use browse::file_search::{browse_files, console_file_bytes, file_search, file_search_allowed, read_file};
 pub(crate) use browse::file_search::{FileOrigin, admit_file_search, authorize_files, indexed_query, ranked_files};
@@ -14,6 +15,7 @@ pub(crate) use browse::calendar_match::canonical_anchor;
 pub(crate) use browse::federated;
 mod catalogue_titles;
 pub(crate) mod catalogue_projection;
+use galaris_app_memory::companion_nodes;
 mod companions;
 pub(crate) use companions::{
     companions, document_reference_targets, lock_attachment_nodes, project_attachment_nodes,
@@ -139,3 +141,9 @@ pub(crate) fn subscribe_to_agents() {
 }
 
 pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");
+
+#[cfg(test)]
+#[path = "tests/recall_fixture.rs"]
+pub(crate) mod recall_fixture;
+
+pub(crate) mod execution_port;

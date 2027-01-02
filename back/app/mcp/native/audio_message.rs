@@ -3,7 +3,7 @@ use super::*;
 use crate::app::{
     inference::chat_speech,
     messenger::native_history::delivery::{Send, files::Pending},
-    orchestration::work::inference::tool_effects,
+    mcp::execution_port::work::inference::tool_effects,
 };
 use serde_json::json;
 const DENY: InferenceError = InferenceError::Forbidden;

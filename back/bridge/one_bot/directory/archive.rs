@@ -1,7 +1,6 @@
 //! Attachment reads use the original reverse connection. Only inline bytes
 //! from get_file are portable between an adapter and the Rust server.
 use super::*;
-use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
 
 
@@ -26,29 +25,7 @@ pub(super) async fn pin(tx: &mut Tx<'_>, account: &Binding) -> Option<String> {
         .then_some(id)
 }
 
-fn decode(data: &Value, id: &str, limit: u64) -> Option<Vec<u8>> {
-    if let Some(remote) = data.get("file_id")
-        && identifier(remote).as_deref() != Some(id)
-    {
-        return None;
-    }
-    let encoded = data["base64"].as_str()?;
-    let encoded = encoded.strip_prefix("base64://").unwrap_or(encoded);
-    if encoded.len() as u64 > limit.div_ceil(3).saturating_mul(4) {
-        return None;
-    }
-    let bytes = STANDARD.decode(encoded).ok()?;
-    if bytes.len() as u64 > limit {
-        return None;
-    }
-    if let Some(size) = data.get("file_size") {
-        let size = size.as_u64().or_else(|| size.as_str()?.parse().ok())?;
-        if size != bytes.len() as u64 {
-            return None;
-        }
-    }
-    Some(bytes)
-}
+use crate::bridge::one_bot::files::decode;
 
 pub(crate) async fn download(
     state: &AppState,

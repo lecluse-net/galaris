@@ -109,7 +109,7 @@ mod downloads;
 #[cfg(target_os = "linux")]
 pub(crate) mod managed;
 #[cfg(target_os = "linux")]
-mod operation_memos;
+use galaris_app_file_share::operation_memos;
 #[cfg(target_os = "linux")]
 pub(crate) mod pdf;
 #[cfg(target_os = "linux")]
@@ -170,3 +170,6 @@ pub(crate) const EVENTS: crate::core::websocket::EventPolicy = crate::core::webs
 };
 
 pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");
+
+pub(crate) mod execution_port;
+pub(crate) mod providers;

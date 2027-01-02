@@ -277,6 +277,7 @@ pub(crate) async fn answer_and_tools(
     extract_answer_and_tools(committed(db, work, reference, false).await?)
 }
 
+#[cfg(test)]
 pub(crate) async fn answers_and_tools(
     db: &mut PgConnection,
     references: &[(Uuid, &Value)],

@@ -378,6 +378,6 @@ pub(in crate::app::goal) async fn update_shared(
         manual_run::preserve_manual_request(tx, &[id]).await?;
     }
     calendar::sync_plan(tx, id, row.status == "ACTIVE").await?;
-    crate::app::memory::stage_goal_projections(tx, &[id]).await?;
+    crate::app::goal::changes::stage(tx, &[id]).await?;
     Ok(())
 }

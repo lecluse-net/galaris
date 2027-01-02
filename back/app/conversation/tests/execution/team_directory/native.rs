@@ -36,11 +36,11 @@ async fn postgres_claude_deep_native_room_reader_keeps_skills_and_services()
     .execute(&pool)
     .await?;
 
-    let _registry = crate::app::mcp::native::install_test_documentation(
+    let _registry = crate::app::conversation::mcp_port::native::install_test_documentation(
         room.agent_id,
         crate::app::documentation::Snapshots::fixture(
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("app/mcp/tests/fixtures/documentation"),
+                .join("tests/backend/fixtures/documentation"),
             false,
         ),
     );
@@ -556,8 +556,8 @@ async fn journey(scenario: Scenario) -> Result<(), Box<dyn std::error::Error>> {
 async fn postgres_claude_deep_native_skills_are_agent_scoped()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::app::{
-        orchestration::checkpoint::effects::EffectCall,
-        mcp::native::{Context, Outcome, console::work::Grant, invoke},
+        conversation::execution_port::checkpoint::effects::EffectCall,
+        conversation::mcp_port::native::{Context, Outcome, console::work::Grant, invoke},
         skill::runtime,
     };
     let pool = test_pool().await;
@@ -643,8 +643,8 @@ async fn postgres_claude_deep_native_skills_are_agent_scoped()
 async fn postgres_claude_deep_native_document_receipt_is_submission_bound()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::app::{
-        orchestration::checkpoint::effects::EffectCall,
-        mcp::native::{Context, Outcome, console::work::Grant, invoke, verify_receipt},
+        conversation::execution_port::checkpoint::effects::EffectCall,
+        conversation::mcp_port::native::{Context, Outcome, console::work::Grant, invoke, verify_receipt},
     };
     let pool = test_pool().await;
     let key = Encryption::from_master_key(Some("synthetic document submission test key"), false)?;
@@ -661,11 +661,11 @@ async fn postgres_claude_deep_native_document_receipt_is_submission_bound()
         requester: room.requester,
         key: Some(key.clone()),
     };
-    let _registry = crate::app::mcp::native::install_test_documentation(
+    let _registry = crate::app::conversation::mcp_port::native::install_test_documentation(
         room.agent_id,
         crate::app::documentation::Snapshots::fixture(
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("app/mcp/tests/fixtures/documentation"),
+                .join("tests/backend/fixtures/documentation"),
             false,
         ),
     );

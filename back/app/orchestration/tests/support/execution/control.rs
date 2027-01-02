@@ -1,6 +1,10 @@
 use super::*;
+#[path = "reviewer.rs"]
+mod reviewer;
 use futures_util::TryStreamExt;
-use store::{approvals, observation, profile_controls};
+use store::{approvals, observation};
+#[path = "profile_controls.rs"]
+mod profile_controls;
 
 /// One physical attempt can issue several results across checkpoints.
 /// Only the first running position after a conclusion starts a new producer.
@@ -114,7 +118,7 @@ pub(super) async fn chain(
         } else if let Some(next) = approvals::successor(tx, run).await.map_err(error)? {
             Some(next)
         } else {
-            profile_controls::successor(tx, run).await.map_err(error)?
+            store::profile_controls::successor(tx, run).await.map_err(error)?
         };
         let view = if domain == "direct" || write {
             None
@@ -222,7 +226,7 @@ async fn apply(
         && request["type"] == "respond"
         && request["answer"]["kind"] == "approval"
     {
-        approvals::authorize_respond(tx, ctx.actor).await?;
+        reviewer::authorize_respond(tx, ctx.actor).await?;
     }
     let intent = Intent::new(ctx.actor.user.id, &run.domain, key, request);
     if let Some(previous) = intent.lookup(tx).await? {
@@ -258,7 +262,7 @@ async fn apply(
             .find(|row| row["wait_id"] == request["wait_id"])
             .ok_or("wait_closed")?;
         wire::validate_answer(wait, &request["answer"])?;
-        approvals::respond(
+        reviewer::respond(
             tx,
             &store,
             ctx.key,

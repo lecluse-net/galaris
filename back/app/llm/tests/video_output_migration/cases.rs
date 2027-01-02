@@ -9,6 +9,23 @@ async fn preserves_analysis_and_retires_output_on_upgrade() -> Result<(), Box<dy
     let sync = || Box::pin(crate::modules::database::synchronize(&pool, &settings, "test", false));
     let fresh = sync().await?;
     assert_eq!(fresh.verdict, "converged", "{:?}", fresh.issues);
+    let catalog = &crate::modules::INITIAL_LLM_CATALOG;
+    let models: Vec<(String, i32)> = sqlx::query_as(
+        "SELECT m.code, m.id FROM llms m JOIN llm_providers p ON p.id=m.llm_provider_id
+         WHERE p.catalog_code=$1",
+    )
+    .bind(catalog.provider.code)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(models.len(), catalog.models.len());
+    let profile: serde_json::Value =
+        sqlx::query_scalar("SELECT to_jsonb(p) FROM llm_profiles p ORDER BY id LIMIT 1")
+            .fetch_one(&pool)
+            .await?;
+    for &(field, code) in catalog.selections {
+        let (_, id) = models.iter().find(|(name, _)| name == code).unwrap();
+        assert_eq!(profile[field], *id, "{field} should select {code}");
+    }
     assert!(sqlx::query_scalar::<_, bool>(
         "SELECT NOT EXISTS (SELECT FROM llms WHERE service_capabilities ? 'video_generation')
             AND EXISTS (SELECT FROM llm_profiles WHERE video_llm_id IS NOT NULL)",

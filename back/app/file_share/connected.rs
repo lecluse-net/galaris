@@ -231,7 +231,7 @@ pub(crate) async fn probe_remote_media(
     }
     let accounts = accounts(&mut db, agent, requested, encryption).await?;
     let inbox = if let Some(key) = encryption {
-        crate::bridge::mail::indexed::prepare_many(&mut db, agent, &messages, key).await?
+        crate::app::file_share::providers::mail::indexed::prepare_many(&mut db, agent, &messages, key).await?
     } else {
         BTreeMap::new()
     };

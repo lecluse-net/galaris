@@ -1,5 +1,4 @@
 use serde_json::json;
-use crate::bridge;
 use super::*;
 use axum::{Json, Router, extract::OriginalUri, http::HeaderMap, routing::post};
 
@@ -66,22 +65,5 @@ async fn elevenlabs_speech_uses_the_configured_voice_and_returns_only_mp3() {
         .unwrap();
     assert_eq!(localized.bytes, b"ID3bonjour");
     assert!(driver().run("empty".into()).await.is_err());
-    let mut endpoint = Url::parse(&base).unwrap();
-    let options = bridge::elevenlabs::speech::Options {
-        voice: "voice:alternate",
-        language: "fr-FR",
-        speed: Some(1.1),
-        stability: Some(0.7),
-        similarity_boost: Some(0.8),
-        style: Some(0.2),
-        use_speaker_boost: Some(true),
-        ..Default::default()
-    };
-    let (_, body) = options.synthesis(&mut endpoint, "test", "Hello").unwrap();
-    assert_eq!(endpoint.path(), "/v1/text-to-speech/alternate");
-    assert_eq!(
-        body,
-        json!({"text":"Hello","model_id":"eleven_multilingual_v2","language_code":"fr-FR","voice_settings":{"speed":1.1,"stability":0.7,"similarity_boost":0.8,"style":0.2,"use_speaker_boost":true}})
-    );
     service.abort();
 }

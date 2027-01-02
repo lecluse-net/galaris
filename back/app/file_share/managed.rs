@@ -35,12 +35,12 @@ pub(crate) async fn conversion_source(
         .ok_or(ManagedError::Unavailable)?;
     let (id, expected) = if let Some((parent, id)) = super::attachment_ids(uri) {
         let (entry, digest) =
-            crate::app::document::readable_attachment(db, parent, id, agent, requester)
+            crate::app::file_share::providers::document::readable_attachment(db, parent, id, agent, requester)
                 .await
                 .map_err(|_| ManagedError::Unavailable)?;
         (id, Some((Some(entry.name), digest)))
     } else if let Some((id, digest, _)) =
-        crate::app::messenger::native_resources::published_attachment(db, agent, requester, uri)
+        crate::app::file_share::providers::messenger::native_resources::published_attachment(db, agent, requester, uri)
             .await
             .map_err(|_| ManagedError::Unavailable)?
     {

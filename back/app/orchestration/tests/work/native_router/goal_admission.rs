@@ -362,19 +362,7 @@ async fn run(pool: PgPool, mode: DispatchMode) -> Result<(), Box<dyn std::error:
     crate::app::orchestration::work::result_content::hydrate(&mut db, id, &mut projection).await?;
     assert_eq!(projection["result"], original_summary);
     assert!(projection.get("native_result").is_none());
-    // The Goal report must also reconstruct tools absent from the SQL preview.
-    let mut report = pool.begin().await?;
-    sqlx::query("UPDATE work SET execution_result=execution_result-'tools_used' WHERE id=$1")
-        .bind(id)
-        .execute(&mut *report)
-        .await?;
-    let (_, _, body) = crate::app::goal::memory_source::cycles(&mut report, goal, &[cycle], agent)
-        .await?
-        .pop()
-        .expect("one verified Goal report");
-    assert_eq!(body["result"], original_summary);
-    assert_eq!(body["tools"], projection["tools_used"]);
-    report.rollback().await?;
+    assert_eq!(answers[&id].1, projection["tools_used"]);
     // A long resumption can contribute many more physical calls than the
     // final attempt. Preserve the Work owner's complete ordered receipt.
     let many = json!((0..256).map(|_| Uuid::new_v4()).collect::<Vec<_>>());

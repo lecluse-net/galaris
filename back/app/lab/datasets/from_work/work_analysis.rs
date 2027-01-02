@@ -68,7 +68,7 @@ async fn graph(
         )
     };
     let mut work_items = items.iter_mut().map(|item| (item.id, &mut item.payload)).collect::<Vec<_>>();
-    crate::app::orchestration::work::result_content::hydrate_works(db, &mut work_items).await?;
+    crate::app::lab::execution_port::work::result_content::hydrate_works(db, &mut work_items).await?;
     drop(work_items);
     for item in &mut items {
         item.payload["parent_uri"] = link(item.parent_id);

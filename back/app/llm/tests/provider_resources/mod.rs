@@ -70,7 +70,7 @@ async fn live_discovery_enriches_unknown_modalities_and_keeps_codex_variants() {
     codex[0]["known_modalities"] = json!(["input_text", "input_image", "output_text"]);
     enrich_provider_models(
         &catalog,
-        &bridge::openai::CHATGPT_PROFILE,
+        crate::app::llm::provider_catalog::by_code("openai-chatgpt").unwrap(),
         &mut codex,
         false,
     )
@@ -96,7 +96,7 @@ async fn live_discovery_enriches_unknown_modalities_and_keeps_codex_variants() {
     ];
     assert!(generic["modalities"].is_null());
     assert_eq!(generic["known_modalities"], json!([]));
-    enrich_provider_models(&catalog, &bridge::openai::API_PROFILE, &mut ordinary, false).await;
+    enrich_provider_models(&catalog, crate::app::llm::provider_catalog::by_code("openai-api").unwrap(), &mut ordinary, false).await;
     assert_eq!(ordinary[0]["modalities"]["input_image"], true);
     assert_eq!(ordinary[1]["pricing"]["input"], 999.0);
     server.abort();
@@ -137,7 +137,7 @@ async fn discovery_versions_explicit_perplexity_only_and_preserves_nvidia_and_xa
         secure_cookies: false,
         shutdown: tokio_util::sync::CancellationToken::new(),
     };
-    let mut provider = provider_admin::preview(&bridge::perplexity::PROVIDER_PROFILE).unwrap();
+    let mut provider = provider_admin::preview(crate::app::llm::provider_catalog::by_code("perplexity").unwrap()).unwrap();
     provider.api_key = Some("synthetic-only".into());
     for endpoint in [root.clone(), format!("{root}/v1/")] {
         provider.base_url = endpoint;
@@ -155,7 +155,7 @@ async fn discovery_versions_explicit_perplexity_only_and_preserves_nvidia_and_xa
             provider_catalog::by_code("nvidia").unwrap(),
             "https://integrate.api.nvidia.com/v1",
         ),
-        (&bridge::xai::PROVIDER_PROFILE, "https://api.x.ai/v1"),
+        (crate::app::llm::provider_catalog::by_code("xai").unwrap(), "https://api.x.ai/v1"),
     ] {
         let mut configured = provider_admin::preview(profile).unwrap();
         assert_eq!(configured.base_url, endpoint);
@@ -206,7 +206,7 @@ async fn cohere_compatibility_catalog_discovers_only_the_admitted_capability() {
         secure_cookies: false,
         shutdown: tokio_util::sync::CancellationToken::new(),
     };
-    let mut provider = provider_admin::preview(&bridge::cohere::PROVIDER_PROFILE).unwrap();
+    let mut provider = provider_admin::preview(crate::app::llm::provider_catalog::by_code("cohere").unwrap()).unwrap();
     assert_eq!(provider.base_url, "https://api.cohere.com/compatibility/v1");
     assert_eq!(provider.capabilities(), &["chat", "embedding"]);
     provider.base_url = url;

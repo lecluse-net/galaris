@@ -231,7 +231,7 @@ pub(super) async fn recover_pause(pool: &PgPool, only: Option<Uuid>) -> Result<(
             ORDER BY sequence DESC LIMIT 1),clock_timestamp())+cycle_delay_seconds*interval '1 second' END
        WHERE id=$1").bind(goal).execute(&mut *tx).await?;
     sync_plan(&mut tx, goal, true).await?;
-    crate::app::memory::stage_goal_projections(&mut tx, &[goal]).await?;
+    crate::app::goal::changes::stage(&mut tx, &[goal]).await?;
     crate::core::websocket::notify(&mut tx, "goal.update", None, serde_json::json!({"id":goal}))
         .await?;
     tx.commit().await

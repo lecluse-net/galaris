@@ -1,14 +1,14 @@
-use crate::app::multimedia::{
+use galaris_app_multimedia::{
     contracts::{
         Artifact, ArtifactSource, ExchangeError, MediaType,
         Observation, Operation, Request,
     },
-    provider::{Transport, cost},
+    transport::{Transport, cost},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
-pub(crate) async fn submit(
+pub async fn submit(
     transport: &Transport,
     input: &Request,
 ) -> Result<Observation, ExchangeError> {

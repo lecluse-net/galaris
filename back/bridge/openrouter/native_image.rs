@@ -1,26 +1,30 @@
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::app::image::{
-    dimensions::{self, Selection},
-    native::{Body, Error, Input, path},
+use galaris_app_image::{
+    geometry::{Pixels, Selection},
+    request::{Body, Error, Input, path},
 };
 
 mod capabilities;
-pub(crate) use capabilities::apply_advertised_size;
+pub use capabilities::apply_advertised_size;
 
 fn model_parts(model: &str) -> Option<(&str, &str)> {
     let (author, slug) = model.split_once('/')?;
     Some((author, slug.split(':').next()?))
 }
 
-pub(crate) fn prepare(base: Url, input: Input) -> Result<(Body, Option<Selection>), Error> {
+pub fn prepare(
+    base: Url,
+    input: Input,
+    resolve: fn(Option<&str>, &str, Pixels) -> Option<Selection>,
+) -> Result<(Body, Option<Selection>), Error> {
     let selected = input.preferred.and_then(|size| {
         let (author, name) = model_parts(&input.model)
             .map_or((None, input.model.as_str()), |(author, name)| {
                 (Some(author), name)
             });
-        dimensions::resolve(author, name, size)
+        resolve(author, name, size)
     });
     let mut body = json!({"model":input.model,"prompt":input.prompt});
     if let Some(size) = selected {
@@ -43,7 +47,7 @@ pub(crate) fn prepare(base: Url, input: Input) -> Result<(Body, Option<Selection
     Ok((Body::Json(path(base, &["images"])?, body), selected))
 }
 
-pub(crate) fn resolution_rejected(raw: &[u8]) -> bool {
+pub fn resolution_rejected(raw: &[u8]) -> bool {
     let Ok(data) = serde_json::from_slice::<Value>(raw) else {
         return false;
     };

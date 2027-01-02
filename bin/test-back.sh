@@ -313,7 +313,6 @@ agent_database_tests() {
             fi
             if [ "$1" = "--calendar" ]; then
                 test_batch app::calendar::
-                test_batch bridge::calendar::
                 test_batch app::connection::calendar_oauth::
                 test_batch app::process::execution_plan::
                 test_batch postgres_services_calendar_ --ignored --test-threads=1

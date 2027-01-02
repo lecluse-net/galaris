@@ -1,5 +1,7 @@
 //! Private transcript synthesis. Only token and cost evidence reaches the
 //! physical journal. Source and generated text stay in the owner’s media path.
+use crate::app::inference::rig::ProviderProtocol as _;
+use crate::app::inference::rig::{ModelDriver, PhysicalCall};
 use super::{Model, Specialty};
 use crate::app::{
     inference::media,

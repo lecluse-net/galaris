@@ -5,7 +5,6 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::app::{
-    conversation::work_command::worker::is_preparation_operation,
     inference::{contracts::InferenceRequest, facade::ValidationRetry},
 };
 
@@ -180,7 +179,7 @@ async fn output_retry_availability(
         );
     let work_preparation = operation.request["origin"]["kind"] == "conversation"
         && operation.request["purpose"] == "conversation.work_objective"
-        && is_preparation_operation(
+        && (crate::app::inference::source_requests::sources().preparation_operation)(
             lease.inference_id,
             &operation.request,
             &operation.authority()?,

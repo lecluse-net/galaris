@@ -33,7 +33,7 @@ use crate::{
             },
         },
         llm::fixture_catalog::with_catalog_slot, inference::worker,
-        orchestration::work::native_text,
+        goal::execution_port::work::native_text,
     },
     core::http::AppState,
 };
