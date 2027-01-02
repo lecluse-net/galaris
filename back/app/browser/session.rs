@@ -1,9 +1,8 @@
 //! Work-scoped sessions. The executor checks the same owner on every operation.
 //! Only private file references and authorized observations enter the journal.
 use super::{render::settings_in, render_browser, tools as browser};
-use crate::app::{
-    connection::runtime, inference::contracts::InferenceError,
-};
+use crate::app::connection::runtime;
+use super::{BrowserError, ports};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -12,13 +11,13 @@ use uuid::Uuid;
 
 mod owners;
 
-pub(crate) async fn executor_configured() -> bool {
+pub async fn executor_configured() -> bool {
     super::render::browser_token().await.is_ok()
 }
 
-const INVALID: InferenceError = InferenceError::InvalidRequest("Invalid browser arguments.");
-const BAD: InferenceError = InferenceError::Protocol("Invalid browser response.");
-const STORAGE: InferenceError = InferenceError::Storage;
+const INVALID: BrowserError = BrowserError::InvalidRequest("Invalid browser arguments.");
+const BAD: BrowserError = BrowserError::Protocol("Invalid browser response.");
+const STORAGE: BrowserError = BrowserError::Storage;
 type Tx<'a> = Transaction<'a, Postgres>;
 
 struct Input {
@@ -28,7 +27,7 @@ struct Input {
 
 /// Only built-in tools allocate a slot. Compile their canonical schema once,
 /// never a schema received from a client or another tool.
-fn validate(name: &str, schema: &Value, arguments: &Value) -> Result<(), InferenceError> {
+fn validate(name: &str, schema: &Value, arguments: &Value) -> Result<(), BrowserError> {
     static INPUTS: LazyLock<BTreeMap<&str, OnceLock<Option<Input>>>> = LazyLock::new(|| {
         browser::TOOLS.into_iter().map(|(name, _, _)| (name, OnceLock::new())).collect()
     });
@@ -46,7 +45,7 @@ fn validate(name: &str, schema: &Value, arguments: &Value) -> Result<(), Inferen
     Ok(())
 }
 
-pub(crate) struct ApprovalSession {
+pub struct ApprovalSession {
     owner: (Uuid, Uuid, i32, i32),
     id: Uuid,
     ttl: u64,
@@ -54,12 +53,14 @@ pub(crate) struct ApprovalSession {
 }
 
 impl ApprovalSession {
-    pub(crate) fn interval(&self) -> std::time::Duration {
+    pub fn interval(&self) -> std::time::Duration {
         std::time::Duration::from_secs(self.ttl) / 2
     }
 
-    pub(crate) async fn refresh(&self, pool: &PgPool) -> Result<bool, InferenceError> {
-        if crate::app::work::active_browser_owners(pool, &[self.owner])
+    pub async fn refresh(&self, pool: &PgPool) -> Result<bool, BrowserError> {
+        #[cfg(all(test, galaris_server))]
+        crate::bind_domain_adapters();
+        if ports::active_owners(pool, &[self.owner])
             .await.map_err(|_| STORAGE)?.is_empty()
         {
             return Ok(false);
@@ -75,7 +76,7 @@ impl ApprovalSession {
     }
 }
 
-pub(crate) struct Plan {
+pub struct Plan {
     agent: i32,
     work: Uuid,
     run: Uuid,
@@ -86,7 +87,7 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    pub(crate) async fn prepare(
+    pub async fn prepare(
         tx: &mut Tx<'_>,
         agent: i32,
         work: Uuid,
@@ -95,7 +96,7 @@ impl Plan {
         name: &str,
         schema: &Value,
         mut body: Value,
-    ) -> Result<Box<Self>, InferenceError> {
+    ) -> Result<Box<Self>, BrowserError> {
         validate(name, schema, &body)?;
         let action = name.strip_prefix("browser_").ok_or(INVALID)?;
         let operation = match action {
@@ -133,10 +134,10 @@ impl Plan {
                 )
                 .await
                 .map_err(|_| STORAGE)?
-                .ok_or(InferenceError::Forbidden)?;
+                .ok_or(BrowserError::Forbidden)?;
                 values
                     .effective_value("default_output", None)
-                    .map_err(|_| InferenceError::Forbidden)?
+                    .map_err(|_| BrowserError::Forbidden)?
                     .is_some_and(|s| s.trim().eq_ignore_ascii_case("screenshot"))
             } else {
                 output == "screenshot"
@@ -159,7 +160,7 @@ impl Plan {
         }))
     }
 
-    pub(crate) fn signature(&self) -> Value {
+    pub fn signature(&self) -> Value {
         // Presentation preferences can change while the browser works.
         // Keep the owner, operation, authorized target and approval proof.
         let mut target = self.body.clone();
@@ -171,13 +172,13 @@ impl Plan {
         json!({"body": target, "expected": self.expected})
     }
 
-    pub(crate) fn require_observation(&mut self, digest: [u8; 32]) {
+    pub fn require_observation(&mut self, digest: [u8; 32]) {
         self.expected = Some(digest);
     }
 
     /// Keep only the session identity and settings while the reviewer decides.
     /// No page target, input or navigation is executed by an idle refresh.
-    pub(crate) fn approval_session(&self) -> Option<ApprovalSession> {
+    pub fn approval_session(&self) -> Option<ApprovalSession> {
         Some(ApprovalSession {
             owner: (self.work, self.run, self.connection, self.agent),
             id: Uuid::parse_str(self.body["session_id"].as_str()?).ok()?,
@@ -187,13 +188,13 @@ impl Plan {
         })
     }
 
-    pub(crate) fn missing_session(&self) -> Value {
+    pub fn missing_session(&self) -> Value {
         json!({"session_id": self.body["session_id"], "error": "session_not_found"})
     }
 
     /// Only an explicit session_not_found response means there is no page
     /// to approve. Transport and protocol errors cannot prove this.
-    pub(crate) async fn observe(&self) -> Result<Option<Value>, InferenceError> {
+    pub async fn observe(&self) -> Result<Option<Value>, BrowserError> {
         let body = json!({
             "action":"inspect", "owner":self.body["owner"], "session_id":self.body["session_id"],
             "ref":self.body["ref"], "settings":self.body["settings"]
@@ -203,11 +204,11 @@ impl Plan {
             Reply::Data(raw) => self.observation(&raw).map(Some),
             Reply::Refused("session_not_found") => Ok(None),
             Reply::Refused(_) => Err(BAD),
-            Reply::Failure(message) => Err(InferenceError::Unavailable(message)),
+            Reply::Failure(message) => Err(BrowserError::Unavailable(message)),
         }
     }
 
-    fn observation(&self, raw: &[u8]) -> Result<Value, InferenceError> {
+    fn observation(&self, raw: &[u8]) -> Result<Value, BrowserError> {
         let value: Value = serde_json::from_slice(raw).map_err(|_| BAD)?;
         let mut settings = self.body["settings"].clone();
         super::render::take_executor_timeout(&mut settings);
@@ -223,11 +224,11 @@ impl Plan {
         Ok(value)
     }
 
-    pub(crate) fn digest(value: &Value) -> Result<[u8; 32], InferenceError> {
+    pub fn digest(value: &Value) -> Result<[u8; 32], BrowserError> {
         Ok(Sha256::digest(serde_json::to_vec(value).map_err(|_| BAD)?).into())
     }
 
-    pub(crate) async fn execute(&self, pool: &PgPool) -> Result<Value, InferenceError> {
+    pub async fn execute(&self, pool: &PgPool) -> Result<Value, BrowserError> {
         let screenshot = self.body["output"] == "screenshot";
         let mut body = self.body.clone();
         if let Some(expected) = self.expected {
@@ -235,7 +236,7 @@ impl Plan {
                 return Ok(self.missing_session());
             };
             if Self::digest(&current)? != expected {
-                return Err(InferenceError::Forbidden);
+                return Err(BrowserError::Forbidden);
             }
             // The executor repeats the check inside the serialized session operation.
             body["expected_snapshot"] = current;
@@ -243,10 +244,10 @@ impl Plan {
         // Settings apply to content and decoded image bytes, not the JSON
         // envelope, escaped metadata or base64 transport.
         let raw = match super::render::request(self.operation, body, usize::MAX).await
-            .map_err(|_|InferenceError::Unavailable("Browser operation failed. Check the session and destination policy before retrying."))?
+            .map_err(|_|BrowserError::Unavailable("Browser operation failed. Check the session and destination policy before retrying."))?
         {
             super::render::Reply::Data(raw) => raw,
-            super::render::Reply::Failure(message) => return Err(InferenceError::Unavailable(message)),
+            super::render::Reply::Failure(message) => return Err(BrowserError::Unavailable(message)),
             super::render::Reply::Refused(code) => {
                 let mut result = json!({"error":code});
                 if self.operation != "open" {
@@ -287,19 +288,19 @@ impl Plan {
         Ok(result)
     }
 
-    pub(crate) fn refused(result: &Value) -> bool {
+    pub fn refused(result: &Value) -> bool {
         result.get("revision").is_none() && matches!(
             result["error"].as_str(),
             Some("session_not_found" | "dns_failed" | "capacity_reached")
         )
     }
 
-    pub(crate) async fn publish(
+    pub async fn publish(
         &self,
         tx: &mut Tx<'_>,
         operation: Uuid,
         mut result: Value,
-    ) -> Result<Value, InferenceError> {
+    ) -> Result<Value, BrowserError> {
         if Self::refused(&result) || self.body["output"] != "screenshot" {
             if result.get("parts").is_some() {
                 return Err(BAD);
@@ -307,13 +308,13 @@ impl Plan {
             return Ok(result);
         }
         #[cfg(not(target_os = "linux"))]
-        return Err(InferenceError::Forbidden);
+        return Err(BrowserError::Forbidden);
         #[cfg(target_os = "linux")]
         {
-            use crate::app::file_share::managed;
             use base64::{Engine, engine::general_purpose::STANDARD};
-            let root = crate::core::storage::configured_file_root().ok_or(STORAGE)?;
             let settings = &self.body["settings"];
+            #[cfg(all(test, galaris_server))]
+            crate::bind_domain_adapters();
             let mut remaining = settings["screenshot_max_total_bytes"]
                 .as_u64()
                 .ok_or(STORAGE)?;
@@ -339,19 +340,18 @@ impl Plan {
                     _ => return Err(BAD),
                 };
                 let bytes = content.len();
-                let uri = managed::create(
+                let uri = ports::STORE_CAPTURE.emit((
                     tx,
-                    &root,
-                    managed::Create {
+                    ports::Capture {
                         id: Uuid::new_v5(&operation, format!("browser:{index}").as_bytes()),
                         agent_id: self.agent,
                         name: &format!("browser-{operation}-{:03}.{ext}", index + 1),
                         media_type,
                         content,
                     },
-                )
+                ))
                 .await
-                .map_err(|_| STORAGE)?;
+                .map_err(|_| STORAGE)??;
                 part["bytes"] = json!(bytes);
                 part["path"] = json!(uri);
             }

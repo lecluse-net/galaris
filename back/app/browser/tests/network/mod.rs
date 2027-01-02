@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(galaris_server)]
 use uuid::Uuid;
 
 #[test]
@@ -25,6 +26,7 @@ fn executor_token_and_human_preview_restrictions() {
     );
 }
 
+#[cfg(galaris_server)]
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
 async fn postgres_browser_network_reuses_one_prompt_and_rechecks_decisions()

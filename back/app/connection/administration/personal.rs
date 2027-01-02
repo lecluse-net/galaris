@@ -137,7 +137,7 @@ pub(super) async fn create(
     state: &AppState,
     body: Create,
     user: i32,
-    cfg: services::ConnectionConfiguration,
+    cfg: ConnectionConfiguration,
     headers: &HeaderMap,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     editable(&cfg, None, headers)?;
@@ -160,7 +160,7 @@ async fn lock(
     id: i32,
     actor: &Actor,
     headers: &HeaderMap,
-) -> Result<(services::ConnectionConfiguration, i32, bool), ApiError> {
+) -> Result<(ConnectionConfiguration, i32, bool), ApiError> {
     let (service, user): (i32, i32) =
         sqlx::query_as("SELECT service_id,user_id FROM connections WHERE id=$1 AND user_id IS NOT NULL")
             .bind(id)

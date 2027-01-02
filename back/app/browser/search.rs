@@ -1,13 +1,13 @@
 //! Browser's search_web uses the installation's SearXNG instance. An account
 //! grants access to the tool, never a choice of endpoint or credentials.
-use crate::app::inference::contracts::InferenceError;
+use super::BrowserError;
 use sqlx::{Postgres, Transaction};
 use crate::core::params;
 use serde_json::{Value, json};
 use std::{sync::LazyLock, time::Duration};
 use uuid::Uuid;
 
-pub(crate) fn schema() -> Value {
+pub fn schema() -> Value {
     json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false})
 }
 
@@ -17,14 +17,14 @@ type Tx<'a> = Transaction<'a, Postgres>;
 tokio::task_local! { static TEST_ENDPOINT: String; }
 
 #[cfg(test)]
-pub(crate) async fn with_test_endpoint<F: std::future::Future>(
+pub async fn with_test_endpoint<F: std::future::Future>(
     url: String,
     future: F,
 ) -> F::Output {
     TEST_ENDPOINT.scope(url, future).await
 }
 
-fn endpoint() -> Result<String, InferenceError> {
+fn endpoint() -> Result<String, BrowserError> {
     #[cfg(test)]
     if let Ok(url) = TEST_ENDPOINT.try_with(Clone::clone) {
         return Ok(url);
@@ -38,13 +38,13 @@ fn endpoint() -> Result<String, InferenceError> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     {
-        return Err(InferenceError::Forbidden);
+        return Err(BrowserError::Forbidden);
     }
     Ok(format!("http://{name}-search:8080/search"))
 }
 
 #[derive(Eq, PartialEq)]
-pub(crate) struct Plan {
+pub struct Plan {
     endpoint: String,
     query: String,
     language: String,
@@ -58,46 +58,50 @@ static MESSAGES: LazyLock<Value> = LazyLock::new(|| {
 });
 
 impl Plan {
-    pub(crate) fn snapshot(&self) -> Value {
+    pub fn snapshot(&self) -> Value {
         json!({"endpoint":self.endpoint,"language":self.language,
             "locale":self.locale,"timeout":self.timeout.as_secs()})
     }
 
-    pub(crate) async fn prepare(
+    pub async fn prepare(
         tx: &mut Tx<'_>,
         work: Uuid,
         arguments: &Value,
-    ) -> Result<Self, InferenceError> {
-        let locale:String=sqlx::query_scalar("SELECT lower(coalesce(nullif(btrim(w.data->>'language'),''),u.language,'en'))
-            FROM public.work w LEFT JOIN public.users u ON u.id=w.requester_user_id WHERE w.id=$1 AND w.deleted_at IS NULL")
-            .bind(work).fetch_one(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
+    ) -> Result<Self, BrowserError> {
+        #[cfg(all(test, galaris_server))]
+        crate::bind_domain_adapters();
+        let locale = super::ports::LANGUAGE
+            .emit((&mut **tx, work))
+            .await
+            .map_err(|_| BrowserError::Storage)?
+            .map_err(|_| BrowserError::Storage)?;
         Self::for_language(tx, &locale, arguments).await
     }
 
-    pub(crate) async fn for_requester(
+    pub async fn for_requester(
         tx: &mut Tx<'_>,
         requester: i32,
         arguments: &Value,
-    ) -> Result<Self, InferenceError> {
+    ) -> Result<Self, BrowserError> {
         let locale = crate::core::user::lock_active_language(tx, requester).await
-            .map_err(|_| InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
+            .map_err(|_| BrowserError::Storage)?.ok_or(BrowserError::Forbidden)?;
         Self::for_language(tx, &locale.to_ascii_lowercase(), arguments).await
     }
 
-    pub(crate) async fn for_language(
+    pub async fn for_language(
         tx: &mut Tx<'_>,
         locale: &str,
         arguments: &Value,
-    ) -> Result<Self, InferenceError> {
+    ) -> Result<Self, BrowserError> {
         let query = arguments["query"]
             .as_str()
             .filter(|q| !q.trim().is_empty() && arguments.as_object().is_some_and(|o| o.len() == 1))
-            .ok_or(InferenceError::InvalidRequest(
+            .ok_or(BrowserError::InvalidRequest(
                 "Provide a nonempty search query.",
             ))?;
         let stored = params::lock_stored_values(tx, &["SEARCH_DEFAULT_LANGUAGE", "SEARCH_TIMEOUT"])
             .await
-            .map_err(|_| InferenceError::Storage)?;
+            .map_err(|_| BrowserError::Storage)?;
         let value = |name: &str| {
             params::normalized_runtime_value(name, stored.get(name).and_then(Option::as_deref))
         };
@@ -125,12 +129,12 @@ impl Plan {
             .expect("localized search message")
     }
 
-    pub(crate) async fn execute(&self) -> Value {
+    pub async fn execute(&self) -> Value {
         self.outcome().await.unwrap_or_else(|error| error)
     }
 
     // Keep an empty result distinct from transport or engine failure.
-    pub(crate) async fn outcome(&self) -> Result<Value, Value> {
+    pub async fn outcome(&self) -> Result<Value, Value> {
         Err(Value::String(match self.fetch().await {
             Ok(Some(Ok(text))) => return Ok(Value::String(text)),
             Ok(Some(Err(message))) => message,

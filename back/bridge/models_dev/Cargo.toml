@@ -1,0 +1,24 @@
+[package]
+name = "galaris-bridge-models-dev"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+# Tests using server subscriptions or cross-domain fixtures run in the backend harness.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(galaris_server)'] }
+
+[dependencies]
+galaris-core-http = { path = "../../core/http" }
+axum.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+galaris-core-tls = { path = "../../core/tls" }
+reqwest.workspace = true

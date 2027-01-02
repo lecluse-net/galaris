@@ -95,6 +95,7 @@ galaris-app-plugin = { path = "app/plugin" }
 galaris-bridge-samba = { path = "bridge/samba" }
 galaris-app-dispatch = { path = "app/dispatch" }
 galaris-bridge-affine = { path = "bridge/affine" }
+galaris-bridge-models-dev = { path = "bridge/models_dev" }
 galaris-bridge-n8n = { path = "bridge/n8n" }
 galaris-app-process = { path = "app/process" }
 galaris-app-process-runner = { path = "app/process_runner" }
@@ -103,6 +104,8 @@ dbadmin = { path = "core/dbadmin" }
 http = "1.6.0"
 galaris-app-audio = { path = "app/audio" }
 galaris-app-agent = { path = "app/agent" }
+galaris-app-browser = { path = "app/browser" }
+galaris-app-connection = { path = "app/connection" }
 galaris-app-dashboard = { path = "app/dashboard" }
 galaris-app-share = { path = "app/share" }
 galaris-app-incident = { path = "app/incident" }

@@ -255,3 +255,18 @@ pub(crate) async fn active_browser_owners(
     .fetch_all(pool)
     .await
 }
+
+/// Web searches inherit the requester's language when the Work has no override.
+pub(crate) async fn browser_search_language(
+    db: &mut PgConnection,
+    work: Uuid,
+) -> Result<String, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT lower(coalesce(nullif(btrim(w.data->>'language'),''),u.language,'en'))
+         FROM public.work w LEFT JOIN public.users u ON u.id=w.requester_user_id
+         WHERE w.id=$1 AND w.deleted_at IS NULL",
+    )
+    .bind(work)
+    .fetch_one(db)
+    .await
+}

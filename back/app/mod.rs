@@ -23,11 +23,13 @@ pub(crate) mod audio {
     #[path = "tests/support/transcription.rs"]
     pub(crate) mod transcription;
 }
+#[path = "browser/server.rs"]
 pub(crate) mod browser;
 pub(crate) mod calendar;
 pub(crate) mod chat;
 pub(crate) mod code;
 pub(crate) mod code_server;
+#[path = "connection/server.rs"]
 pub(crate) mod connection;
 pub(crate) mod console;
 pub(crate) mod contact;

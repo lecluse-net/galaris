@@ -765,8 +765,7 @@ async fn postgres_services_and_connections_http_inventory_rechecks_permission_ki
         Json(json!({"jsonrpc":"2.0","id":call["id"],"result":result})).into_response()
     }
     let fixture = fixture(
-        crate::app::connection::test_routes("https://app.example.invalid".into())
-            .merge(crate::app::services::routes()),
+        crate::workspace_fixtures::administration_routes(),
     )
     .await;
     // Managing accounts alone does not grant access to Service configuration.

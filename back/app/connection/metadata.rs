@@ -13,7 +13,7 @@ const METADATA: &str = "/api/connections/oauth/client-metadata";
 const CALLBACK: &str = "/connection/oauth-callback";
 const RELAY: &str = "http://127.0.0.1:3334/oauth/callback";
 
-pub(crate) fn metadata_routes(app_host: String) -> Router<AppState> {
+pub fn metadata_routes(app_host: String) -> Router<AppState> {
     Router::new()
         .route(METADATA, get(public))
         .route(

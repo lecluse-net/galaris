@@ -20,7 +20,7 @@ const SETTINGS: &[&str] = &[
     "BROWSER_VIEWPORT_HEIGHT",
 ];
 
-pub(crate) async fn settings(pool: &PgPool) -> Result<Value, ApiError> {
+pub async fn settings(pool: &PgPool) -> Result<Value, ApiError> {
     snapshot(params::stored_values(pool, SETTINGS).await?)
 }
 
@@ -77,7 +77,7 @@ pub(super) async fn browser_token() -> Result<String, ApiError> {
     Ok(token)
 }
 
-pub(crate) async fn render_browser(
+pub async fn render_browser(
     operation: &'static str,
     body: Value,
     limit: usize,

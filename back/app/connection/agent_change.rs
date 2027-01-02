@@ -7,19 +7,21 @@ use super::{
     parameters,
 };
 use crate::{
-    app::{
-        agent::directory::DirectoryError,
-        services::{
-            agent_connections,
-            management_read::connection_configuration,
-            native_capabilities::{self as caps, Reference},
-            service_detail::HUMAN_ONLY,
-        },
-    },
+    app::{agent::directory::DirectoryError, connection::catalogue::catalogue},
     core::crypto::Encryption,
 };
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    Create,
+    Delete,
+    Function,
+    RemoveParam,
+    Params,
+    Update,
+}
 
 type Tx<'a> = Transaction<'a, Postgres>;
 const DENIED: DirectoryError = DirectoryError::Forbidden;
@@ -28,12 +30,12 @@ fn storage(_: sqlx::Error) -> DirectoryError {
     DirectoryError::Storage
 }
 
-pub(crate) fn validate(op: Reference, args: &Value) -> Result<(), DirectoryError> {
+pub fn validate(op: Change, args: &Value) -> Result<(), DirectoryError> {
     let code = args["service_code"].as_str().ok_or(INVALID)?;
-    if code.is_empty() || code.contains('\0') || HUMAN_ONLY.contains(&code) {
+    if code.is_empty() || code.contains('\0') || catalogue().human_only.contains(&code) {
         return Err(DENIED);
     }
-    if op == Reference::AccountParams {
+    if op == Change::Params {
         let params = args["params"].as_object().ok_or(INVALID)?;
         if params.iter().any(|(name, v)| {
                 parameters::is_local_scope(name)
@@ -45,7 +47,7 @@ pub(crate) fn validate(op: Reference, args: &Value) -> Result<(), DirectoryError
             return Err(INVALID);
         }
     }
-    if op == Reference::AccountRemoveParam
+    if op == Change::RemoveParam
         && args["param_name"]
             .as_str()
             .is_none_or(|n| parameters::is_local_scope(n) || n.contains('\0'))
@@ -55,10 +57,10 @@ pub(crate) fn validate(op: Reference, args: &Value) -> Result<(), DirectoryError
     Ok(())
 }
 
-pub(crate) async fn snapshot(
+pub async fn snapshot(
     tx: &mut Tx<'_>,
     agent: i32,
-    op: Reference,
+    op: Change,
     args: &Value,
 ) -> Result<Value, DirectoryError> {
     validate(op, args)?;
@@ -104,7 +106,7 @@ pub(crate) async fn snapshot(
     } else {
         None
     };
-    let eligible = if op == Reference::AccountCreate {
+    let eligible = if op == Change::Create {
         sqlx::query_scalar::<_, bool>(
             "SELECT coalesce(jsonb_typeof(mail_config)='object',false)
                     OR NOT EXISTS(SELECT FROM public.connections WHERE service_id=$1 AND agent_id=$2)
@@ -118,13 +120,12 @@ pub(crate) async fn snapshot(
     } else {
         account.is_some()
     };
-    if op == Reference::AccountFunction {
-        let config = connection_configuration(tx, service)
+    if op == Change::Function {
+        let config = (catalogue().configuration)(tx, service)
             .await
             .map_err(storage)?
             .ok_or(DENIED)?;
-        if !caps::for_service(code, config.calendar.is_object())
-            .any(|t| t.name == args["function_name"])
+        if (catalogue().tool)(code, config.calendar.is_object(), &args["function_name"]).is_none()
         {
             return Err(DENIED);
         }
@@ -134,10 +135,10 @@ pub(crate) async fn snapshot(
     )
 }
 
-pub(crate) async fn apply(
+pub async fn apply(
     tx: &mut Tx<'_>,
     agent: i32,
-    op: Reference,
+    op: Change,
     args: &Value,
     before: &Value,
     encryption: &Encryption,
@@ -147,19 +148,19 @@ pub(crate) async fn apply(
     }
     let service: i32 = serde_json::from_value(before["service"].clone()).map_err(|_| DENIED)?;
     let account = || serde_json::from_value::<i32>(before["account"].clone()).map_err(|_| DENIED);
-    let config = connection_configuration(tx, service)
+    let config = (catalogue().configuration)(tx, service)
         .await
         .map_err(storage)?
         .ok_or(DENIED)?;
     let active = args["active"].as_bool().unwrap_or(false);
     match op {
-        Reference::AccountCreate => {
+        Change::Create => {
             let id = sqlx::query_scalar::<_, i32>("INSERT INTO public.connections(service_id,agent_id,active,singleton_key) VALUES($1,$2,$3,$4) RETURNING id")
                 .bind(service).bind(agent).bind(active).bind((!config.mail.is_object()).then_some(0i32)).fetch_one(&mut **tx).await.map_err(storage)?;
             crate::core::store::stage(tx, &["connections"]).await.map_err(storage)?;
-            return agent_connections::details_by_id(tx, agent, &config.code, id).await;
+            return (catalogue().details)(tx, agent, &config.code, id).await;
         }
-        Reference::AccountDelete => {
+        Change::Delete => {
             sqlx::query("DELETE FROM public.connections WHERE id=$1")
                 .bind(account()?)
                 .execute(&mut **tx)
@@ -168,7 +169,7 @@ pub(crate) async fn apply(
             crate::core::store::stage(tx, &["connections", "connection_params"]).await.map_err(storage)?;
             return Ok(json!({"agent_id":agent,"deleted":true}));
         }
-        Reference::AccountUpdate => {
+        Change::Update => {
             let updated = sqlx::query("UPDATE public.connections SET active=$2 WHERE id=$1 AND active<>$2")
                 .bind(account()?)
                 .bind(active)
@@ -180,7 +181,7 @@ pub(crate) async fn apply(
                 crate::core::store::stage(tx, &["connections"]).await.map_err(storage)?;
             }
         }
-        Reference::AccountParams => {
+        Change::Params => {
             let params = serde_json::from_value(args["params"].clone()).map_err(|_| INVALID)?;
             let saved = account_params::save(tx, Some(encryption), account()?, &config, params, false, None)
                 .await
@@ -195,7 +196,7 @@ pub(crate) async fn apply(
                 crate::core::store::stage(tx, &["connection_params"]).await.map_err(storage)?;
             }
         }
-        Reference::AccountRemoveParam => {
+        Change::RemoveParam => {
             let name = args["param_name"].as_str().ok_or(INVALID)?;
             if sqlx::query(
                 "DELETE FROM public.connection_params WHERE connection_id=$1 AND param_name=$2",
@@ -212,9 +213,8 @@ pub(crate) async fn apply(
             }
             crate::core::store::stage(tx, &["connection_params"]).await.map_err(storage)?;
         }
-        Reference::AccountFunction => {
-            let tool = caps::for_service(&config.code, config.calendar.is_object())
-                .find(|t| t.name == args["function_name"])
+        Change::Function => {
+            let tool = (catalogue().tool)(&config.code, config.calendar.is_object(), &args["function_name"])
                 .ok_or(INVALID)?;
             let state: State =
                 serde_json::from_value(args["state"].clone()).map_err(|_| INVALID)?;
@@ -232,9 +232,8 @@ pub(crate) async fn apply(
             value["agent_id"] = json!(agent);
             return Ok(value);
         }
-        _ => return Err(DENIED),
     }
     // A successful parameter edit can change the address used for selection.
     // The target remains the locked account, never the new holder of the old address.
-    agent_connections::details_by_id(tx, agent, &config.code, account()?).await
+    (catalogue().details)(tx, agent, &config.code, account()?).await
 }

@@ -1020,7 +1020,8 @@ impl ServiceChange {
         Self::Params,
         Self::Update,
     ];
-    pub(crate) fn account(self) -> Option<Reference> {
+    pub(crate) fn account(self) -> Option<crate::app::connection::agent_change::Change> {
+        use crate::app::connection::agent_change::Change;
         Some(match self {
             Self::Add | Self::Edit | Self::Remove | Self::Global | Self::Defaults => return None,
             Self::TestAccount
@@ -1031,12 +1032,12 @@ impl ServiceChange {
             | Self::Goal(_) | Self::Topic(_) | Self::Lab(_) | Self::Skill(_)
             | Self::Process(_)
             | Self::File(_) | Self::PdfPage | Self::GenerateImage | Self::Generation(_) | Self::DocumentShare | Self::AnalysisStart | Self::AnalysisCancel => return None,
-            Self::Create => Reference::AccountCreate,
-            Self::Delete => Reference::AccountDelete,
-            Self::Function => Reference::AccountFunction,
-            Self::RemoveParam => Reference::AccountRemoveParam,
-            Self::Params => Reference::AccountParams,
-            Self::Update => Reference::AccountUpdate,
+            Self::Create => Change::Create,
+            Self::Delete => Change::Delete,
+            Self::Function => Change::Function,
+            Self::RemoveParam => Change::RemoveParam,
+            Self::Params => Change::Params,
+            Self::Update => Change::Update,
         })
     }
     pub(crate) fn tool(self) -> &'static Tool {

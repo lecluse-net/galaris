@@ -4,10 +4,8 @@ use super::{event_read, event_store, feeds};
 use crate::app::{
     agent::directory::active_team_agent_ids,
     inference::contracts::InferenceError,
-    services::{
-        calendar::{self, CalendarConnection, CalendarConnectionError, ManagementScope},
-        native_capabilities::calendar as grants,
-    },
+    calendar::connection::{self as calendar, CalendarConnection, CalendarConnectionError, ManagementScope},
+    services::native_capabilities::calendar as grants,
 };
 use crate::core::{http::ApiError, crypto::Encryption};
 use chrono::{DateTime, TimeDelta, Utc};

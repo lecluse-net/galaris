@@ -7,53 +7,53 @@ use serde_json::Value;
 
 use crate::core::crypto::Encryption;
 
-pub(crate) const MANAGEMENT_SCOPE: &str = "services.management_scope";
-pub(crate) const WORK_DELEGATION_SCOPE: &str = "services.work_delegation_scope";
+pub const MANAGEMENT_SCOPE: &str = "services.management_scope";
+pub const WORK_DELEGATION_SCOPE: &str = "services.work_delegation_scope";
 const SECRET_MASK: &str = "********";
 
-pub(crate) fn is_local_scope(name: &str) -> bool {
+pub fn is_local_scope(name: &str) -> bool {
     matches!(name, MANAGEMENT_SCOPE | WORK_DELEGATION_SCOPE)
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
-pub(crate) struct GlobalParam {
+pub struct GlobalParam {
     value: Option<String>,
     #[serde(default)]
     forced: bool,
 }
 
 #[derive(Deserialize)]
-pub(crate) struct GlobalUpdate {
-    pub(crate) value: Option<String>,
+pub struct GlobalUpdate {
+    pub value: Option<String>,
     #[serde(default)]
-    pub(crate) forced: bool,
+    pub forced: bool,
     #[serde(default)]
-    pub(crate) clear: bool,
+    pub clear: bool,
 }
 
 #[derive(Serialize)]
 #[cfg(test)]
-pub(crate) struct PublicGlobalParam {
+pub(super) struct PublicGlobalParam {
     value: Option<String>,
     configured: bool,
     secret: bool,
     forced: bool,
 }
 
-pub(crate) type GlobalParams = BTreeMap<String, GlobalParam>;
-pub(crate) type LocalParams = BTreeMap<String, Option<String>>;
+pub type GlobalParams = BTreeMap<String, GlobalParam>;
+pub type LocalParams = BTreeMap<String, Option<String>>;
 
 fn definitions(schema: &Value) -> Option<&serde_json::Map<String, Value>> {
     schema.get("params")?.as_object()
 }
 
-pub(crate) fn definition<'a>(schema: &'a Value, name: &str) -> Option<&'a Value> {
+pub fn definition<'a>(schema: &'a Value, name: &str) -> Option<&'a Value> {
     definitions(schema)?
         .get(name)
         .filter(|entry| entry.is_object())
 }
 
-pub(crate) fn is_password(definition: &Value) -> bool {
+pub fn is_password(definition: &Value) -> bool {
     definition.get("type").and_then(Value::as_str) == Some("password")
 }
 
@@ -143,7 +143,7 @@ fn protect(
     Ok(key.encrypt(value))
 }
 
-pub(crate) fn reveal(
+pub fn reveal(
     definition: &Value,
     value: &str,
     encryption: Option<&Encryption>,
@@ -187,7 +187,7 @@ pub(super) fn same_value(
     )
 }
 
-pub(crate) fn effective<'a>(
+pub fn effective<'a>(
     local: Option<&'a str>,
     global: Option<&'a GlobalParam>,
 ) -> Option<&'a str> {
@@ -199,7 +199,7 @@ pub(crate) fn effective<'a>(
     }
 }
 
-pub(crate) fn update_globals(
+pub fn update_globals(
     schema: &Value,
     existing: &GlobalParams,
     updates: BTreeMap<String, GlobalUpdate>,
@@ -237,7 +237,7 @@ pub(crate) fn update_globals(
 
 /// Global updates preserve unspecified entries and represent a clear as
 /// an empty assignment. A change of enforcement is a separate choice.
-pub(crate) fn globals_changed(
+pub fn globals_changed(
     schema: &Value,
     previous: &GlobalParams,
     next: &GlobalParams,
@@ -257,7 +257,7 @@ pub(crate) fn globals_changed(
 }
 
 #[cfg(test)]
-pub(crate) fn public_globals(
+pub(super) fn public_globals(
     schema: &Value,
     values: &GlobalParams,
     encryption: Option<&Encryption>,
@@ -290,7 +290,7 @@ pub(crate) fn public_globals(
         .collect()
 }
 
-pub(crate) fn prepare_local_changes(
+pub(super) fn prepare_local_changes(
     schema: &Value,
     globals: &GlobalParams,
     existing: &LocalParams,
@@ -342,7 +342,7 @@ pub(crate) fn prepare_local_changes(
 
 /// Local HTTP responses report configured secrets without returning them, even
 /// if the current schema no longer declares a historical secret as a password.
-pub(crate) fn public_locals(
+pub(super) fn public_locals(
     schema: &Value,
     values: LocalParams,
     encryption: Option<&Encryption>,

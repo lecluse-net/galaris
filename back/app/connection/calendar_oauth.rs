@@ -9,7 +9,6 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
-use reqwest::{Method, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -23,8 +22,7 @@ use super::{
     management_read, oauth,
 };
 use crate::{
-    app::services::calendar,
-    bridge::calendar::transport::{self, Authorization, Request},
+    app::connection::catalogue::sources,
     core::{
         authorize,
         http::{ApiError, AppState},
@@ -35,12 +33,12 @@ use crate::{
 };
 
 // Invalidate outstanding sync leases in the same transaction as the OAuth grant.
-pub(crate) static AUTHORIZATION_CHANGED: crate::core::events::Request<
+pub static AUTHORIZATION_CHANGED: crate::core::events::Request<
     for<'a> fn((&'a mut PgConnection, i32)) -> crate::core::events::Reply<'a, Result<(), sqlx::Error>>,
 > = crate::core::events::Request::new("connection.calendar_authorization_changed");
 
 async fn authorization_changed(db: &mut PgConnection, id: i32) -> Result<(), ApiError> {
-    #[cfg(test)]
+    #[cfg(all(test, galaris_server))]
     crate::bind_administration();
     AUTHORIZATION_CHANGED.emit((db, id)).await.map_err(|_| ApiError::internal())??;
     Ok(())
@@ -100,7 +98,7 @@ pub(super) fn same_value(left: &str, right: &str) -> bool {
 }
 
 fn endpoint(value: &str) -> Result<Url, ApiError> {
-    transport::parse_https(value).map_err(|_| incorrect("Invalid Calendar OAuth endpoint"))
+    (sources().calendar_endpoint)(value).ok_or_else(|| incorrect("Invalid Calendar OAuth endpoint"))
 }
 
 pub(super) fn redirect_uri(requested: Option<&str>) -> Result<String, ApiError> {
@@ -243,17 +241,10 @@ async fn registration(
     service: i32,
     key: &Encryption,
 ) -> Result<Registration, ApiError> {
-    let binding = calendar::resolve_owner(db, agent, user, Some(connection), None, false)
+    let binding = (super::catalogue::catalogue().calendar)(db, connection, agent, user, key)
         .await
-        .map_err(|_| incorrect("Calendar OAuth is not configured"))?;
-    let values = binding
-        .parameters(
-            db,
-            &["url", "username", "client_id", "client_secret"],
-            Some(key),
-        )
-        .await
-        .map_err(|_| incorrect("Calendar OAuth is not configured"))?;
+        .ok_or_else(|| incorrect("Calendar OAuth is not configured"))?;
+    let values = &binding.values;
     let client = values
         .get("client_id")
         .filter(|value| !value.is_empty())
@@ -570,35 +561,11 @@ async fn exchange(grant: &Grant, arguments: &[(&str, &str)]) -> Result<Token, Ap
         }
         form.finish()
     };
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        header::HeaderValue::from_static("application/x-www-form-urlencoded"),
-    );
-    let response = transport::request_with_network_policy(
-        Request {
-            method: Method::POST,
-            url: &url,
-            auth: Authorization::None,
-            headers,
-            body: Some(form.as_bytes()),
-            accept_status: &[StatusCode::BAD_REQUEST, StatusCode::UNAUTHORIZED],
-            allow_redirects: false,
-            icloud: false,
-        },
-        url.origin() == resource.origin(),
-    )
-    .await
-    .map_err(|_| {
-        ApiError::new(
-            StatusCode::BAD_GATEWAY,
-            "Calendar OAuth provider unavailable",
-        )
-    })?;
-    if !response.status.is_success() {
+    let (status, content) = (sources().calendar_exchange)(&url, &resource, &form).await?;
+    if !status.is_success() {
         return Err(incorrect("Calendar OAuth exchange was refused"));
     }
-    let token: Token = serde_json::from_slice(&response.content)
+    let token: Token = serde_json::from_slice(&content)
         .map_err(|_| incorrect("Invalid Calendar OAuth response"))?;
     if token.access_token.is_empty()
         || !token.token_type.eq_ignore_ascii_case("bearer")
@@ -730,7 +697,7 @@ async fn disconnect(
 
 /// Resolve one active Calendar grant by an exact account binding. A refresh
 /// cannot overwrite a disconnect, primary grant replacement or moved account.
-pub(crate) async fn access_token_for(
+pub async fn access_token_for(
     pool: &PgPool,
     id: i32,
     agent: Option<i32>,

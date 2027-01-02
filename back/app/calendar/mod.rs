@@ -1,7 +1,9 @@
 use crate::{core::dbadmin::schema_projection::SchemaProjection, modules::Module};
 
 mod dbadmin;
+pub(crate) mod connection;
 mod diagnostics;
+pub(crate) mod oauth_transport;
 pub(crate) use diagnostics::test_saved_connection;
 mod dispatch;
 pub(crate) mod trigger_event;

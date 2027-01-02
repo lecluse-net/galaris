@@ -7,14 +7,14 @@ use sqlx::{FromRow, PgConnection, Row};
 use std::collections::BTreeMap;
 
 #[derive(FromRow)]
-pub(crate) struct ProtocolValues {
-    pub(crate) config: Value,
+pub struct ProtocolValues {
+    pub config: Value,
     #[sqlx(flatten)]
-    pub(crate) values: ConnectionValues,
+    pub values: ConnectionValues,
 }
 
 /// Keep the Service locked for the authorized address book operation.
-pub(crate) async fn carddav_values(
+pub async fn carddav_values(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<ProtocolValues>, sqlx::Error> {
@@ -30,7 +30,7 @@ pub(crate) async fn carddav_values(
 
 /// Bind a delegated call to the original account without retaining its
 /// credentials or making a provider request when a receipt is restored.
-pub(crate) async fn carddav_stamp(
+pub async fn carddav_stamp(
     db: &mut PgConnection,
     connection: i32,
     code: &str,
@@ -52,14 +52,14 @@ pub(crate) async fn carddav_stamp(
 
 /// File-share binding queries project settings from the exact aggregate
 /// used in the provider stamp. Keep a missing aggregate NULL in that stamp.
-pub(crate) const FILE_PROTOCOL_VALUES_SQL: &str =
+pub const FILE_PROTOCOL_VALUES_SQL: &str =
     "s.file_share_config AS config,s.connection_schema AS schema,
      s.global_params AS globals,coalesce(params.snapshot,'{}') AS locals";
 
 /// A personal file probe compares the stamp before and after the provider
 /// request. Compute it from the exact same values used by the transport,
 /// preserving SQL NULL in the legacy stamp when there are no local settings.
-pub(crate) async fn personal_file_account(
+pub async fn personal_file_account(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<(String, Vec<u8>, ProtocolValues)>, sqlx::Error> {
@@ -76,7 +76,7 @@ pub(crate) async fn personal_file_account(
            AND s.file_share_config->>'service' =ANY($2::text[]) FOR SHARE OF s"
     )))
     .bind(id)
-    .bind(crate::modules::SHARED_FILES)
+    .bind(crate::app::connection::catalogue::sources().shared_files)
     .fetch_optional(db)
     .await?
     else {
@@ -92,7 +92,7 @@ pub(crate) async fn personal_file_account(
 /// The saved-account diagnostic may inspect inactive connections. Archive
 /// status and stale credentials report a failed check for a supported
 /// protocol without disclosing the settings of an archived agent.
-pub(crate) async fn file_diagnostic(
+pub async fn file_diagnostic(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<(Option<i32>, String, Option<ProtocolValues>)>, sqlx::Error> {
@@ -108,7 +108,7 @@ pub(crate) async fn file_diagnostic(
          WHERE c.id=$1 AND (s.file_share_config->>'service' =ANY($2::text[]) OR strpos(s.file_share_config->>'service', '.')>0)"
     )))
     .bind(id)
-    .bind(crate::modules::SHARED_FILES)
+    .bind(crate::app::connection::catalogue::sources().shared_files)
     .fetch_optional(db)
     .await?
     else {
@@ -121,7 +121,7 @@ pub(crate) async fn file_diagnostic(
     )))
 }
 
-pub(crate) async fn file_share_values(
+pub async fn file_share_values(
     db: &mut PgConnection,
     agent: i32,
     connection: i32,
@@ -132,7 +132,7 @@ pub(crate) async fn file_share_values(
         .remove(&connection))
 }
 
-pub(crate) async fn file_share_values_many(
+pub async fn file_share_values_many(
     db: &mut PgConnection,
     agent: i32,
     accounts: &[(i32, &str)],
@@ -153,7 +153,7 @@ pub(crate) async fn file_share_values_many(
     .bind(ids)
     .bind(codes)
     .bind(agent)
-    .bind(crate::modules::FILE_PROTOCOLS)
+    .bind(crate::app::connection::catalogue::sources().file_protocols)
     .fetch_all(db)
     .await?
     .iter()
@@ -161,7 +161,7 @@ pub(crate) async fn file_share_values_many(
     .collect()
 }
 
-pub(crate) async fn lock_file_account(
+pub async fn lock_file_account(
     db: &mut PgConnection,
     agent: i32,
     connection: i32,
@@ -181,7 +181,7 @@ pub(crate) async fn lock_file_account(
     Ok(true)
 }
 
-pub(crate) async fn lock_index_account(
+pub async fn lock_index_account(
     db: &mut PgConnection,
     agent: i32,
     connection: i32,
@@ -208,14 +208,14 @@ async fn lock_parameters(db: &mut PgConnection, connection: i32) -> Result<(), s
 
 /// File browsing can expose only a non-secret mailbox label. Credentials
 /// and other account settings are resolved after the user picks a mailbox.
-pub(crate) async fn managed_mailboxes(
+pub async fn managed_mailboxes(
     db: &mut PgConnection,
     code: &str,
     agent: i32,
     global: bool,
     user: i32,
 ) -> Result<Vec<(i32, bool, i32, String)>, sqlx::Error> {
-    use crate::app::services::management_read::is_sealed_connection_value;
+    use crate::app::connection::catalogue::catalogue;
 
     let rows = sqlx::query_as::<_, (i32, bool, i32, String, Option<String>)>(
         "SELECT s.id, coalesce(s.file_share_config->>'service'<>'mail', false), c.id, s.label,
@@ -241,14 +241,14 @@ pub(crate) async fn managed_mailboxes(
         .into_iter()
         .map(|(service, mixed, id, label, address)| {
             let display = address
-                .filter(|s| !is_sealed_connection_value(s))
+                .filter(|s| !(catalogue().sealed)(s))
                 .unwrap_or(label);
             (service, mixed, id, display)
         })
         .collect())
 }
 
-pub(crate) async fn routes_mail(
+pub async fn routes_mail(
     pool: &sqlx::PgPool,
     code: &str,
     agent: i32,
@@ -269,7 +269,7 @@ pub(crate) async fn routes_mail(
 
 /// The MCP discovery scope was selected under account and Service locks.
 /// Check each original binding as a tuple, never as independent allowlists.
-pub(crate) async fn values_for_external_accounts(
+pub async fn values_for_external_accounts(
     db: &mut PgConnection,
     agent: i32,
     accounts: &[(i32, &str, Option<&Value>)],
@@ -308,7 +308,7 @@ pub(crate) async fn values_for_external_accounts(
 
 /// A missing or ambiguous Console cannot bind a session. When locking, use
 /// a fresh statement for parameters once previous account writers commit.
-pub(crate) async fn selected_console(
+pub async fn selected_console(
     db: &mut PgConnection,
     agent: i32,
     lock: bool,
@@ -344,7 +344,7 @@ pub(crate) async fn selected_console(
 
 /// Deployment already holds the Service lock and needs an exclusive
 /// account lock before comparing its credentials and current settings.
-pub(crate) async fn lock_console_account(
+pub async fn lock_console_account(
     db: &mut PgConnection,
     id: i32,
     agent: i32,
@@ -366,7 +366,7 @@ pub(crate) async fn lock_console_account(
     super::values_for_active_console(db, id, agent).await
 }
 
-pub(crate) async fn browser_policy(
+pub async fn browser_policy(
     db: &mut PgConnection,
     agent: i32,
 ) -> Result<Option<ConnectionValues>, sqlx::Error> {

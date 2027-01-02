@@ -16,8 +16,12 @@ pub(crate) async fn prepare(
         return Err(InferenceError::Forbidden);
     };
     if let Context::Deep { key: Some(_), requester, .. } = context {
-        return caps::search::Plan::for_requester(tx, *requester, &Value::Object(call.arguments.clone())).await;
+        return caps::search::Plan::for_requester(tx, *requester, &Value::Object(call.arguments.clone()))
+            .await
+            .map_err(Into::into);
     }
     let (claim, _) = context.work()?;
-    caps::search::Plan::prepare(tx, claim.work_id, &Value::Object(call.arguments.clone())).await
+    caps::search::Plan::prepare(tx, claim.work_id, &Value::Object(call.arguments.clone()))
+        .await
+        .map_err(Into::into)
 }

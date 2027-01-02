@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 // An invalidation contains only a connection id. Resource grants never
 // subscribe a delegate to activity across the underlying mailbox.
-pub(crate) const MAIL_EVENTS: crate::core::websocket::EventPolicy = crate::core::websocket::EventPolicy {
+pub const MAIL_EVENTS: crate::core::websocket::EventPolicy = crate::core::websocket::EventPolicy {
     subject: "mail",
     privileges: &["MAIL_ACCESS", "MAIL_EDIT"],
     explicit_subscription: &["invalidate"],
@@ -75,7 +75,7 @@ impl Target {
 fn invalid(message: &'static str) -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message)
 }
-pub(crate) fn unavailable() -> ApiError {
+pub fn unavailable() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "Resource not found")
 }
 
@@ -107,7 +107,7 @@ async fn owner<'a>(
         .bind(actor.user.id)
         .bind(&target.kind)
         .bind(&target.locator)
-        .bind(crate::modules::SHARED_FILES)
+        .bind(crate::app::connection::catalogue::sources().shared_files)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(unavailable)?;
@@ -116,7 +116,7 @@ async fn owner<'a>(
 
 /// Calendar events are soft-deleted. Drop their policies in the same transaction
 /// so a later resynchronization cannot restore a revoked delegation.
-pub(crate) async fn forget_calendar(
+pub async fn forget_calendar(
     db: &mut PgConnection,
     feed: i32,
     event: Option<Uuid>,
@@ -136,7 +136,7 @@ pub(crate) async fn forget_calendar(
     Ok(())
 }
 
-pub(crate) async fn forget(
+pub async fn forget(
     db: &mut PgConnection,
     id: i32,
     kind: &str,
@@ -295,7 +295,7 @@ async fn shared(
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Reader {
+pub enum Reader {
     User(i32),
     Agent(i32),
 }
@@ -303,7 +303,7 @@ pub(crate) enum Reader {
 /// Read access to every requested personal calendar is mandatory. Lock the
 /// live owners first, then check only the non-owned calendars. Sharing one
 /// event does not grant visibility of the calendar that contains it.
-pub(crate) async fn require_calendars(
+pub async fn require_calendars(
     db: &mut PgConnection,
     user: i32,
     calendars: &[(i32, i32)],
@@ -355,7 +355,7 @@ pub(crate) async fn require_calendars(
 
 /// An account selector can locate a potentially shared mailbox. The provider
 /// must still check the requested resource or folder before returning data.
-pub(crate) async fn has_mail_share(
+pub async fn has_mail_share(
     db: &mut PgConnection,
     id: i32,
     user: i32,
@@ -375,7 +375,7 @@ pub(crate) async fn has_mail_share(
 }
 
 /// Keep the folder grants stable after rechecking the loaded mailbox.
-pub(crate) async fn mail_folder_grants(
+pub async fn mail_folder_grants(
     db: &mut PgConnection,
     id: i32,
     user: i32,
@@ -395,7 +395,7 @@ pub(crate) async fn mail_folder_grants(
 
 /// Prefixes are only candidates. The Mail provider must confirm the remote
 /// hierarchy delimiter before using an inherited folder grant.
-pub(crate) async fn mail_folder_candidates(
+pub async fn mail_folder_candidates(
     db: &mut PgConnection,
     reader: Reader,
     account: i32,
@@ -426,7 +426,7 @@ pub(crate) async fn mail_folder_candidates(
 
 /// Lock both the source and a sufficient effective grant through a mutation.
 /// For external reads, call again before returning the provider response.
-pub(crate) async fn require(
+pub async fn require(
     db: &mut PgConnection,
     reader: Reader,
     id: i32,
@@ -436,7 +436,7 @@ pub(crate) async fn require(
     require_personal(db, reader, id, targets, write, false).await
 }
 
-pub(crate) async fn require_address_book(
+pub async fn require_address_book(
     db: &mut PgConnection,
     reader: Reader,
     book: i32,
@@ -449,7 +449,7 @@ pub(crate) async fn require_address_book(
 /// A human can use a managed agent's active CardDAV connection directly.
 /// A delegated operation must supply the exact Service selected by the tool.
 /// Other readers need a grant from a live personal account.
-pub(crate) async fn require_carddav(
+pub async fn require_carddav(
     db: &mut PgConnection,
     reader: Reader,
     book: i32,
@@ -535,7 +535,7 @@ async fn require_personal(
 }
 
 /// The owner sees where a policy is configured, without loading recipient lists.
-pub(crate) async fn shared_mail_folders(
+pub async fn shared_mail_folders(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<std::collections::BTreeSet<String>, sqlx::Error> {
@@ -554,7 +554,7 @@ pub(crate) async fn shared_mail_folders(
 
 /// Serialize provider hierarchy changes with sharing edits. A competing writer must
 /// restart from a fresh LIST, never replay a stale rename on a newly created folder.
-pub(crate) async fn lock_mail_tree(db: &mut PgConnection, id: i32) -> Result<(), ApiError> {
+pub async fn lock_mail_tree(db: &mut PgConnection, id: i32) -> Result<(), ApiError> {
     sqlx::query("SELECT id FROM public.connections WHERE id=$1 FOR UPDATE SKIP LOCKED")
         .bind(id)
         .fetch_optional(db)
@@ -565,7 +565,7 @@ pub(crate) async fn lock_mail_tree(db: &mut PgConnection, id: i32) -> Result<(),
 
 /// Preserve policy ids and their effective user, agent and team grants across moves.
 /// The provider adapter alone interprets opaque message references and delimiters.
-pub(crate) async fn remap_mail_shares(
+pub async fn remap_mail_shares(
     db: &mut PgConnection,
     id: i32,
     map: impl Fn(&str, &str) -> Result<Option<String>, ApiError>,

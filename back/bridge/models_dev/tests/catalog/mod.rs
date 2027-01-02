@@ -18,6 +18,7 @@ fn exact_catalog_identity_beats_alias_and_live_prices_win() {
         }}
     })).unwrap();
     let metadata = normalize(
+        RESOURCES,
         "publisher/model",
         &registry.provider("synthetic").unwrap().model("publisher/model").unwrap(),
     );
@@ -41,7 +42,7 @@ async fn discovery_reads_the_complete_catalog_beyond_the_old_wire_limit() {
         }),
     );
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let catalog = Catalog::new(&url);
+    let catalog = Catalog::public(RESOURCES).for_test(&url);
     let prices = catalog.prices("synthetic", &["last"]).await.unwrap();
     assert_eq!(prices["last"]["input"], 3.0);
     server.abort();
@@ -86,7 +87,7 @@ async fn discovery_and_nightly_prices_use_the_correct_catalog_and_cache_policy()
         }),
     );
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let catalog = Catalog::new(&url);
+    let catalog = Catalog::public(RESOURCES).for_test(&url);
 
     // Availability, ordering, identity, live zero rates and explicit false flags stay live-owned.
     let mut live = resource("example/model", "", "model", "provider");
@@ -227,16 +228,22 @@ async fn an_abandoned_refresh_cannot_block_later_discovery() {
             .await
             .unwrap()
     });
-    let catalog = Catalog::new(&url);
+    let catalog = Catalog::public(RESOURCES).for_test(&url);
     let recovered = tokio::time::timeout(Duration::from_secs(3), async {
         tokio::select! {
             _ = started.notified() => {}
             _ = catalog.model("synthetic", "model", true) => panic!("refresh did not block"),
         }
+        #[cfg(galaris_server)]
         let stalled = crate::core::settings::TEST_CONTROL_TIMEOUT.scope(
             Some(Duration::from_millis(250)),
             catalog.model("synthetic", "model", false),
         ).await;
+        #[cfg(not(galaris_server))]
+        let stalled: Option<Value> = tokio::select! {
+            _ = started.notified() => None,
+            value = catalog.model("synthetic", "model", false) => panic!("refresh did not block: {value:?}"),
+        };
         assert!(stalled.is_none());
         catalog.model("synthetic", "model", false).await.unwrap()
     })
@@ -282,7 +289,7 @@ async fn delayed_catalog_read(force: bool) {
             .await
             .unwrap()
     });
-    let catalog = Catalog::new(&url);
+    let catalog = Catalog::public(RESOURCES).for_test(&url);
     let delayed = async { catalog.model("synthetic", "model", false).await.unwrap() };
     let refresh = async {
         old_started.notified().await;
@@ -308,3 +315,29 @@ async fn delayed_catalog_read(force: bool) {
     );
     server.abort();
 }
+
+// Simulate the manager's format while exercising the real registry, cache and HTTP peer.
+fn resource(id: &str, name: &str, kind: &str, source: &str) -> Value {
+    json!({"id":id, "name":name, "resource_type":kind, "metadata_source":source})
+}
+
+const RESOURCES: Resources = Resources {
+    fetch: |url| Box::pin(async move {
+        crate::core::tls::install_default();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        crate::core::http::remote_json::json_response(client.get(url))
+            .await.ok_or_else(ApiError::internal)
+    }),
+    resource,
+    directional: |input, output, attachment| {
+        let contains = |items: &Value, name: &str| items.as_array().is_some_and(|values| {
+            values.iter().any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(name)))
+        });
+        let file = contains(input, "pdf");
+        json!({
+            "input_file": file,
+            "input_image": contains(input, "image") || (attachment && !file),
+            "output_audio": contains(output, "audio"),
+        })
+    },
+};

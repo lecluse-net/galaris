@@ -2,17 +2,17 @@
 
 use sqlx::{PgConnection, Postgres, Transaction};
 use std::collections::BTreeMap;
-pub(crate) use crate::app::tools::{Capability, Kind, Resolution, State, project};
+pub use crate::app::tools::{Capability, Kind, Resolution, State, project};
 use crate::app::tools::ToolSettings;
 
 #[derive(Clone, Copy)]
-pub(crate) enum Level {
+pub enum Level {
     Connection,
     Service { inherit_connection: bool },
 }
 
 #[derive(Debug)]
-pub(crate) enum Error {
+pub enum Error {
     Invalid,
     Missing,
     Storage(sqlx::Error),
@@ -36,7 +36,7 @@ fn validate(capability: Capability<'_>) -> Result<(), Error> {
 }
 
 /// Take this before fetching the current Service definition FOR UPDATE.
-pub(crate) async fn lock_service_policy_write(
+pub async fn lock_service_policy_write(
     db: &mut PgConnection,
     service_id: i32,
 ) -> Result<(), sqlx::Error> {
@@ -48,19 +48,19 @@ pub(crate) async fn lock_service_policy_write(
 }
 
 /// Same lock ordering and advisory namespace as the configuration writer.
-pub(crate) async fn lock_service(
+pub async fn lock_service(
     db: &mut Transaction<'_, Postgres>,
     service_id: i32,
 ) -> Result<bool, sqlx::Error> {
     lock_service_policy_write(db, service_id).await?;
-    Ok(crate::app::services::management_read::lock_mutability(db, service_id)
+    Ok((super::catalogue::catalogue().lock_mutability)(db, service_id)
         .await?
         .is_some())
 }
 
 /// Keep the permanent Service policy stable while scheduling an admitted
 /// action. Take this before locking the selected account.
-pub(crate) async fn lock_service_policy_read(
+pub async fn lock_service_policy_read(
     db: &mut PgConnection,
     service_id: i32,
 ) -> Result<(), sqlx::Error> {
@@ -73,7 +73,7 @@ pub(crate) async fn lock_service_policy_read(
 
 /// Resolve the advisory key for a known Service. The subsequent account
 /// lock must check both its code and ID in a fresh statement after any wait.
-pub(crate) async fn lock_service_policy_by_code(
+pub async fn lock_service_policy_by_code(
     db: &mut PgConnection,
     code: &str,
 ) -> Result<Option<i32>, sqlx::Error> {
@@ -85,7 +85,7 @@ pub(crate) async fn lock_service_policy_by_code(
     .await
 }
 
-pub(crate) async fn resolve<'a>(
+pub async fn resolve<'a>(
     db: &mut PgConnection,
     connection: i32,
     service: i32,
@@ -110,7 +110,7 @@ pub(crate) async fn resolve<'a>(
 /// Resolve a page of declarations in input order. Service-only reads keep
 /// the same shared locks as a single capability inspection. Counts for an
 /// exact account include all local overrides on the corresponding Service.
-pub(crate) async fn tool_policies<'a>(
+pub async fn tool_policies<'a>(
     db: &mut PgConnection,
     service: i32,
     connection: Option<i32>,
@@ -185,7 +185,7 @@ pub(crate) async fn tool_policies<'a>(
 
 /// Recheck the sealed accounts in one read while a supervisor inspects a
 /// completed turn. Only an execution lease can grant new operations.
-pub(crate) async fn tool_account_policies(
+pub async fn tool_account_policies(
     db: &mut PgConnection,
     agent: i32,
     tools: &[(i32, i32, &str)],
@@ -217,7 +217,7 @@ pub(crate) async fn tool_account_policies(
 
 /// Read both levels for each exact (connection, Service) pair in the caller's
 /// snapshot. Inactive accounts remain inspectable by authorized administrators.
-pub(crate) async fn account_policies(
+pub async fn account_policies(
     db: &mut PgConnection,
     accounts: &[(i32, i32)],
     kind: Option<Kind>,
@@ -252,7 +252,7 @@ pub(crate) async fn account_policies(
 
 /// Include denials as well as grants. Keep the overflow marker per account
 /// so an oversized policy set cannot silently drop a denial or mask a peer.
-pub(crate) async fn external_policies_many(
+pub async fn external_policies_many(
     db: &mut PgConnection,
     accounts: &[(i32, i32)],
     kind: Kind,
@@ -299,7 +299,7 @@ pub(crate) async fn external_policies_many(
 
 /// A claim must keep all eligible accounts and the Service policy stable
 /// until it commits. Use a fresh policy snapshot after waiting for locks.
-pub(crate) async fn lock_agent_enabled(
+pub async fn lock_agent_enabled(
     db: &mut PgConnection,
     agent: i32,
     code: &str,
@@ -330,7 +330,7 @@ pub(crate) async fn lock_agent_enabled(
 /// A read-only scheduling hint, not an authorization receipt. An `ask` does
 /// not start maintenance on an account's behalf. Preserve `resolve` precedence
 /// and its interpretation of historical boolean-only rows in a single query.
-pub(crate) async fn any_active_enabled(
+pub async fn any_active_enabled(
     db: &mut PgConnection,
     service_code: &str,
     capability: Capability<'_>,
@@ -370,7 +370,7 @@ async fn active_enabled(
 
 /// The caller checks the selected human/agent, action and target level in the
 /// same transaction. A global update can clear only the selected account's row.
-pub(crate) async fn write<'a>(
+pub async fn write<'a>(
     db: &mut Transaction<'_, Postgres>,
     connection: i32,
     service: i32,
@@ -460,7 +460,7 @@ async fn clear_local(
     .bind(connection).bind(kind).bind(name).fetch_optional(db).await?.flatten())
 }
 
-pub(crate) async fn write_global(
+pub async fn write_global(
     db: &mut Transaction<'_, Postgres>,
     service: i32,
     capability: Capability<'_>,
@@ -502,7 +502,7 @@ async fn store_global(
 
 /// Read declaration metadata only. The caller still binds each account
 /// under its own transaction before it can perform an action.
-pub(crate) async fn agent_tool_settings(
+pub async fn agent_tool_settings(
     db: &mut PgConnection,
     agent: i32,
 ) -> Result<Vec<(i32, i32, String, ToolSettings)>, sqlx::Error> {

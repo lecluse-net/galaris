@@ -6,7 +6,7 @@ use super::{
     parameters::{self, GlobalParams, LocalParams, MANAGEMENT_SCOPE},
 };
 use crate::{
-    app::services::management_read::ConnectionConfiguration,
+    app::connection::catalogue::ConnectionConfiguration,
     core::{http::ApiError, crypto::Encryption},
 };
 use axum::http::HeaderMap;
@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 /// A tool already holding the account lock can pin a delegation parameter
 /// until it either commits its action or drops the transaction.
-pub(crate) async fn lock_param(
+pub async fn lock_param(
     db: &mut PgConnection,
     connection: i32,
     param: &str,
@@ -34,7 +34,7 @@ pub(crate) async fn lock_param(
 
 /// Bind an exact or unambiguous active account. Read its management scope
 /// in a fresh statement, after any concurrent account writer has committed.
-pub(crate) async fn lock_management_account(
+pub async fn lock_management_account(
     db: &mut PgConnection,
     agent: i32,
     service: &str,

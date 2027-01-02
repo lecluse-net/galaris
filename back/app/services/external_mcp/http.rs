@@ -438,9 +438,14 @@ pub(super) fn safe_schema(value: &Value) -> bool {
     }
 }
 
-impl Inventory {
+pub(crate) trait InventoryProbe {
+    async fn public_list(&self, pool: &sqlx::PgPool, all: bool) -> Option<Vec<(Kind, String, String)>>;
+    async fn list(&self, pool: &sqlx::PgPool, all: bool) -> Option<Vec<(Kind, String, String)>>;
+}
+
+impl InventoryProbe for Inventory {
     /// Remote labels and descriptions are untrusted even after authentication.
-    pub(crate) async fn public_list(
+    async fn public_list(
         &self,
         pool: &sqlx::PgPool,
         all: bool,
@@ -453,7 +458,7 @@ impl Inventory {
     }
 
     /// Include disabled capabilities so a manager can restore their policy.
-    pub(crate) async fn list(
+    async fn list(
         &self,
         pool: &sqlx::PgPool,
         all: bool,

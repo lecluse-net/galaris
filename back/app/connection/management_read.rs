@@ -2,10 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::app::services::management_read::{
-    ConnectionConfiguration, connection_configuration, connection_password_fields,
-    is_sealed_connection_value, messenger_configurations,
-};
+use super::catalogue::{ConnectionConfiguration, catalogue};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::{Error, PgConnection, Row, postgres::PgRow, query};
@@ -114,7 +111,7 @@ pub(super) async fn permission_options(
     .fetch_all(pool)
     .await?;
     for option in &mut options {
-        option.service_can_edit = crate::app::services::management_read::can_edit_service(
+        option.service_can_edit = (catalogue().editable)(
             &option.service_code,
             option.service_can_disable,
         );
@@ -186,13 +183,13 @@ fn matching_defaults(
 
 /// Replaying a journal page must consider all agents, even archived ones,
 /// and inactive accounts. Only a single distinct owner establishes identity.
-pub(crate) async fn messenger_agent_senders(
+pub async fn messenger_agent_senders(
     db: &mut PgConnection,
     senders: &[(i32, &str, &str)],
 ) -> Result<Vec<bool>, Error> {
     let mut matched = vec![false; senders.len()];
     let mut services = senders.iter()
-        .filter(|(_, _, sender)| !is_sealed_connection_value(sender))
+        .filter(|(_, _, sender)| !(catalogue().sealed)(sender))
         .map(|&(service, _, _)| service)
         .collect::<Vec<_>>();
     if services.is_empty() {
@@ -200,7 +197,7 @@ pub(crate) async fn messenger_agent_senders(
     }
     services.sort_unstable();
     services.dedup();
-    let configurations = messenger_configurations(db, &services).await?;
+    let configurations = (catalogue().messenger)(db, &services).await?;
     services.clear();
     let mut positions = Vec::new();
     let mut names = Vec::new();
@@ -211,7 +208,7 @@ pub(crate) async fn messenger_agent_senders(
         let Some((_, configuration)) = configurations.get(&service) else {
             continue;
         };
-        if is_sealed_connection_value(value) {
+        if (catalogue().sealed)(value) {
             continue;
         }
         let Some((imposed, inherited)) = matching_defaults(configuration, name, value)? else {
@@ -259,10 +256,10 @@ pub(super) async fn matching_agent_ids(
     name: &str,
     value: &str,
 ) -> Result<Vec<i32>, Error> {
-    if is_sealed_connection_value(value) {
+    if (catalogue().sealed)(value) {
         return Ok(Vec::new());
     }
-    let Some(configuration) = connection_configuration(db, service_id).await? else {
+    let Some(configuration) = (catalogue().configuration)(db, service_id).await? else {
         return Ok(Vec::new());
     };
     let Some((forced, global_matches)) = matching_defaults(&configuration, name, value)? else {
@@ -373,7 +370,7 @@ async fn public_parameters(
     unique.dedup();
     let mut protected_services = Vec::new();
     let mut protected_names = Vec::new();
-    let declarations = connection_password_fields(db, &unique).await?;
+    let declarations = (catalogue().password_fields)(db, &unique).await?;
     for service in unique {
         let Some(names) = declarations.get(&service) else {
             return Err(Error::Protocol(
@@ -407,7 +404,7 @@ async fn public_parameters(
         .map(|row| {
             let value: Option<String> = row.try_get("public_value")?;
             let secret = row.try_get::<bool, _>("declared_secret")?
-                || value.as_deref().is_some_and(is_sealed_connection_value);
+                || value.as_deref().is_some_and(catalogue().sealed);
             Ok(PublicParameter {
                 id: row.try_get("id")?,
                 connection_id: row.try_get("connection_id")?,

@@ -9,7 +9,7 @@ use reqwest::{
 };
 
 impl Lease {
-    pub(crate) async fn refresh(&self, pool: &PgPool, key: &Encryption) -> Option<()> {
+    pub async fn refresh(&self, pool: &PgPool, key: &Encryption) -> Option<()> {
         if self.live() {
             return Some(());
         }
@@ -192,5 +192,5 @@ async fn exchange(grant: &Value) -> Option<Value> {
     Some(token)
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 include!("../tests/mcp_oauth/refresh/cases.rs");

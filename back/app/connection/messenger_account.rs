@@ -7,18 +7,18 @@ use sqlx::{FromRow, PgConnection, Row};
 
 use super::runtime::ConnectionValues;
 use crate::{
-    app::services::management_read::{CONNECTION_COLUMNS, effective_parameter_schema},
+    app::connection::catalogue::{CONNECTION_COLUMNS, catalogue},
     core::crypto::Encryption,
 };
 
-pub(crate) fn matches_protocol(configured: &str, protocol: &str) -> bool {
+pub fn matches_protocol(configured: &str, protocol: &str) -> bool {
     let value = configured
         .trim()
         .to_ascii_lowercase()
         .replace(['-', ' '], "_");
     let kind = value.strip_prefix("messenger.").unwrap_or(&value);
     match kind {
-        alias if crate::modules::ROOM_ALIASES.contains(&alias) => Some(protocol) == crate::modules::ROOM_PROTOCOL,
+        alias if crate::app::connection::catalogue::sources().room_aliases.contains(&alias) => Some(protocol) == crate::app::connection::catalogue::sources().room_protocol,
         "wa" => protocol == "whatsapp",
         "onebot" => protocol == "one_bot",
         _ => kind == protocol,
@@ -28,7 +28,7 @@ pub(crate) fn matches_protocol(configured: &str, protocol: &str) -> bool {
 /// Legacy author matching includes inactive and archived agent accounts.
 /// The caller checks the public identity mapping in this same snapshot and
 /// rejects ambiguous matches before filtering the resulting agent IDs.
-pub(crate) async fn author_values(
+pub async fn author_values(
     db: &mut PgConnection,
     services: &[i32],
     names: &[String],
@@ -53,8 +53,8 @@ pub(crate) async fn author_values(
 
 /// Server-side credential carrier. A bridge may reveal its requested fields
 /// for a transport operation, but cannot serialize or print this object.
-pub(crate) struct MessengerValues {
-    pub(crate) service_code: String,
+pub struct MessengerValues {
+    pub service_code: String,
     connection_id: i32,
     service_id: i32,
     agent_id: i32,
@@ -64,7 +64,7 @@ pub(crate) struct MessengerValues {
 }
 
 impl MessengerValues {
-    pub(crate) fn value(
+    pub fn value(
         &self,
         role: &str,
         key: Option<&Encryption>,
@@ -77,7 +77,7 @@ impl MessengerValues {
 
     /// Opaque runtime proof for comparison after a network wait. Include both
     /// role bindings and their effective values, but not unrelated settings.
-    pub(crate) fn fingerprint(&self, key: &Encryption) -> Result<[u8; 32], &'static str> {
+    pub fn fingerprint(&self, key: &Encryption) -> Result<[u8; 32], &'static str> {
         fn part(output: &mut Vec<u8>, value: Option<&str>) {
             match value {
                 Some(value) => {
@@ -108,7 +108,7 @@ impl MessengerValues {
 /// The caller checks and locks Messenger channel/connection authority on this
 /// transaction before calling this port. In the ACK transaction that lock
 /// must be held until the canonical journal and cursor have committed.
-pub(crate) async fn messenger_values_in(
+pub async fn messenger_values_in(
     db: &mut PgConnection,
     connection_id: i32,
     service_id: i32,
@@ -129,7 +129,7 @@ pub(crate) async fn messenger_values_in(
 /// Take one live snapshot for a set of already authorized
 /// (connection, Service, agent) tuples. Resolve only the requested roles.
 /// Missing token mappings never fall back to a parameter called "token".
-pub(crate) async fn messenger_values_many_in(
+pub async fn messenger_values_many_in(
     db: &mut PgConnection,
     accounts: &[(i32, i32, i32)],
     protocol: &str,
@@ -190,7 +190,7 @@ pub(crate) async fn messenger_values_many_in(
         let Some(references) = references(&bindings) else {
             continue;
         };
-        let effective = effective_parameter_schema(&row)?;
+        let effective = (catalogue().schema)(&row)?;
         let protected = |name: &str| effective["params"][name]["type"] == "password";
         if let Some(token_ref) = references.get("token").or_else(|| references.get("access_token"))
             && token_ref.as_deref().is_none_or(|name| !protected(name))
@@ -236,6 +236,6 @@ fn references(bindings: &Value) -> Option<BTreeMap<String, Option<String>>> {
     Some(references)
 }
 
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/messenger_account/mod.rs"]
 mod tests;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::inference::configured_embeddings;
+use crate::app::connection::catalogue::sources;
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 use tokio::sync::Mutex;
@@ -21,7 +21,7 @@ impl From<sqlx::Error> for ProjectionFailure {
 }
 
 #[derive(Serialize)]
-pub(super) struct Document {
+pub struct Document {
     pub definition_fingerprint: String,
     runtime: String,
     pub name: String,
@@ -108,7 +108,7 @@ fn schema(raw: &Value) -> (Value, String) {
 }
 
 impl Document {
-    pub(super) fn new(
+    pub fn new(
         runtime: &str,
         name: &str,
         description: &str,
@@ -230,7 +230,7 @@ async fn embed(
     let slot = usize::from(digest.finalize()[0]) % INDEX_LOCKS.len();
     let _guard = INDEX_LOCKS[slot].lock().await;
     let mut db = state.pool.acquire().await?;
-    let Some(model) = configured_embeddings::current(&mut db).await? else {
+    let Some(model) = (sources().embedding)(&mut db).await? else {
         return Ok(None);
     };
     let key = model.key();
@@ -278,7 +278,7 @@ async fn embed(
         vectors.extend(output);
     }
     let mut tx = state.pool.begin().await?;
-    if configured_embeddings::current(&mut tx)
+    if (sources().embedding)(&mut tx)
         .await?
         .is_none_or(|m| m.key() != key)
     {

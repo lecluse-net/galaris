@@ -4,7 +4,7 @@ use sqlx::PgConnection;
 
 /// Grants are scoped to one owned, newly inserted connection. Call within the
 /// same transaction as the agent so an incomplete policy cannot become live.
-pub(crate) async fn grant_initial_connection(
+pub async fn grant_initial_connection(
     connection: &mut PgConnection,
     agent: i32,
     service: i32,

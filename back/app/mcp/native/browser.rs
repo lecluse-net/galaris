@@ -62,6 +62,7 @@ pub(crate) async fn prepare(
         Value::Object(call.arguments.clone()),
     )
     .await
+    .map_err(Into::into)
 }
 
 pub(crate) fn needs_observation(binding: &Binding) -> bool {
@@ -111,4 +112,5 @@ pub(crate) async fn observation_plan(
         Value::Object(call.arguments.clone()),
     )
     .await
+    .map_err(Into::into)
 }

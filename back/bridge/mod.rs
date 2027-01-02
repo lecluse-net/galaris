@@ -19,6 +19,7 @@ pub(crate) mod mail;
 pub(crate) mod mammouth;
 pub(crate) mod matrix;
 pub(crate) mod mistral;
+#[path = "models_dev/server.rs"]
 pub(crate) mod models_dev;
 #[cfg(not(any(test, galaris_coverage)))]
 pub(crate) use galaris_bridge_n8n as n8n;

@@ -39,8 +39,8 @@ pub(crate) fn reference_target(
     arguments: &Value,
 ) -> Result<Option<i32>, DirectoryError> {
     validate_schema(change, arguments)?;
-    if change.account() {
-        crate::app::connection::agent_change::validate(change, arguments)?;
+    if let Some(action) = change.connection_change() {
+        crate::app::connection::agent_change::validate(action, arguments)?;
         return positive_id(arguments, "agent_id").map(Some);
     }
     management::reference_target(agent_change(change)?, arguments)
@@ -88,7 +88,7 @@ impl Permit {
         let AgentReference::Change(op) = self.query else {
             return Err(DirectoryError::Forbidden);
         };
-        if op.account() {
+        if let Some(action) = op.connection_change() {
             let agent = id.ok_or(INVALID)?;
             self.target(tx, agent).await?;
             if op == Reference::AccountFunction {
@@ -101,7 +101,7 @@ impl Permit {
                     return Err(DirectoryError::Forbidden);
                 }
             }
-            return crate::app::connection::agent_change::snapshot(tx, agent, op, arguments).await;
+            return crate::app::connection::agent_change::snapshot(tx, agent, action, arguments).await;
         }
         self.scope.reference_state(tx, agent_change(op)?, id, arguments).await
     }
@@ -113,13 +113,13 @@ impl Permit {
         arguments: Value,
         encryption: Option<&crate::core::crypto::Encryption>,
     ) -> Result<Value, DirectoryError> {
-        if op.account() {
+        if let Some(action) = op.connection_change() {
             let id = reference_target(op, &arguments)?;
             let previous = self.reference_state(tx, id, &arguments).await?;
             return crate::app::connection::agent_change::apply(
                 tx,
                 id.ok_or(INVALID)?,
-                op,
+                action,
                 &arguments,
                 &previous,
                 encryption.ok_or(DirectoryError::Forbidden)?,

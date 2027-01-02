@@ -15,7 +15,7 @@ use std::{
     sync::LazyLock,
 };
 
-use super::{external_mcp::Inventory, management_read as read};
+use super::{external_mcp::{Inventory, InventoryProbe}, management_read as read};
 use crate::{
     app::connection::{
         capabilities::{self, Kind, State as Policy},
@@ -33,6 +33,7 @@ pub(crate) mod agent_tools;
 mod conversation;
 mod permissions;
 mod visibility;
+pub(super) mod search;
 
 #[derive(Deserialize)]
 pub(crate) struct Definition {

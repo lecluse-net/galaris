@@ -28,7 +28,7 @@ pub(crate) use control::{Control, control_wakeup};
 #[cfg(target_os = "linux")]
 pub(crate) use native_read::message_work_label;
 pub(crate) use native_read::{
-    HarnessBlockers, active_browser_owners, agent_result_language, analysis_attempts, browse_files,
+    HarnessBlockers, active_browser_owners, agent_result_language, browser_search_language, analysis_attempts, browse_files,
     file_memory_allowed, file_memory_scope, harness_blockers, lineage_parents, lock_agent_source,
     lock_mail_work_owner, lock_managed_revision, lock_plan, mail_operations, memory_scope,
     requested_mail_operations, review_sources, room_page, room_tree_sql, source_requester,

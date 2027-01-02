@@ -18,7 +18,7 @@ use super::{
     parameters::{self, LocalParams, MANAGEMENT_SCOPE, WORK_DELEGATION_SCOPE},
 };
 use crate::{
-    app::{agent::dialogue, services::management_read as services},
+    app::{agent::dialogue, connection::catalogue::{ConnectionConfiguration, ConnectionOptions, catalogue}},
     core::{
         authorize,
         store::Invalidation,
@@ -38,11 +38,11 @@ const GLOBAL: &[&str] = &["AGENT_MANAGE_ALL"];
 const CHAT_CHANNEL: &str = "chat.channel_enabled";
 
 mod personal;
-#[cfg(test)]
+#[cfg(all(test, galaris_server))]
 #[path = "tests/administration/mod.rs"]
 mod tests;
 
-pub(crate) fn routes() -> Router<AppState> {
+pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/connections/personal", get(personal::list))
         .route("/api/connections/user-options", get(personal::users))
@@ -245,16 +245,16 @@ async fn service_options(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-) -> Result<Json<services::ConnectionOptions>, ApiError> {
+) -> Result<Json<ConnectionOptions>, ApiError> {
     let grants = authorize::granted_codes_in(
-        &state.pool, &actor, &[READ, services::READ_PRIVILEGES].concat(),
+        &state.pool, &actor, &[READ, catalogue().read_privileges].concat(),
     )
     .await?;
     if !READ.iter().any(|code| grants.contains(*code)) {
         return Err(authorize::missing_privileges(&headers, READ));
     }
-    let globals = services::READ_PRIVILEGES.iter().any(|code| grants.contains(*code));
-    Ok(Json(services::connection_options(&state.pool, globals).await?))
+    let globals = catalogue().read_privileges.iter().any(|code| grants.contains(*code));
+    Ok(Json((catalogue().options)(&state.pool, globals).await?))
 }
 
 async fn permission_options(
@@ -333,7 +333,7 @@ async fn read_params(
 
 /// Console setup may diagnose inactive connections, but never a connection
 /// outside the same human management scope as the ordinary account editor.
-pub(crate) async fn managed_console(
+pub async fn managed_console(
     state: &AppState,
     actor: &Actor,
     headers: &HeaderMap,
@@ -347,7 +347,7 @@ pub(crate) async fn managed_console(
     Ok(values)
 }
 
-pub(crate) async fn edit_console<'a>(
+pub async fn edit_console<'a>(
     state: &'a AppState, actor: &Actor, headers: &HeaderMap, id: i32,
 ) -> Result<(Transaction<'a, Postgres>, super::runtime::ConnectionValues), ApiError> {
     let (mut tx, global) = begin_write(state, actor, headers).await?;
@@ -359,7 +359,7 @@ pub(crate) async fn edit_console<'a>(
 
 /// Persist a generated credential using the account editor's encryption,
 /// schema and privilege checks instead of treating it as an arbitrary EAV row.
-pub(crate) async fn store_console_private_key(
+pub async fn store_console_private_key(
     state: &AppState,
     actor: &Actor,
     headers: &HeaderMap,
@@ -379,28 +379,28 @@ pub(crate) async fn store_console_private_key(
     Ok(())
 }
 
-pub(crate) struct ConsoleProvision<'a> {
+pub struct ConsoleProvision<'a> {
     tx: Transaction<'a, Postgres>,
     pool: &'a sqlx::PgPool,
     params_written: bool,
-    configuration: services::ConnectionConfiguration,
-    pub(crate) connection: i32,
-    pub(crate) agent: i32,
-    pub(crate) agent_code: String,
-    pub(crate) active_before: bool,
+    configuration: ConnectionConfiguration,
+    pub connection: i32,
+    pub agent: i32,
+    pub agent_code: String,
+    pub active_before: bool,
     created: bool,
-    pub(crate) before: super::runtime::ConnectionValues,
+    pub before: super::runtime::ConnectionValues,
 }
 
 /// One-shot handoff from the agent creation transaction. A later manual
 /// configuration always wins, even if it is still inactive.
-pub(crate) struct InitialConsole {
+pub struct InitialConsole {
     connection: i32,
     agent: i32,
     code: String,
 }
 
-pub(crate) async fn reserve_initial_console(
+pub async fn reserve_initial_console(
     db: &mut PgConnection,
     agent: i32,
 ) -> Result<Option<InitialConsole>, sqlx::Error> {
@@ -423,7 +423,7 @@ pub(crate) async fn reserve_initial_console(
 }
 
 impl InitialConsole {
-    pub(crate) async fn claim(self, state: &AppState) -> Result<Option<ConsoleProvision<'_>>, ApiError> {
+    pub async fn claim(self, state: &AppState) -> Result<Option<ConsoleProvision<'_>>, ApiError> {
         let mut tx = state.pool.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock(711962,$1)")
             .bind(self.agent).execute(&mut *tx).await?;
@@ -444,7 +444,7 @@ impl InitialConsole {
     }
 }
 
-pub(crate) async fn provision_console<'a>(
+pub async fn provision_console<'a>(
     state: &'a AppState,
     actor: &Actor,
     headers: &HeaderMap,
@@ -470,7 +470,7 @@ async fn prepare_console<'a>(
     agent_code: String,
 ) -> Result<ConsoleProvision<'a>, ApiError> {
     use sqlx::Row as _;
-    let service = services::lock_by_code(&mut tx, "console")
+    let service = (catalogue().lock_by_code)(&mut tx, "console")
         .await?
         .ok_or_else(|| {
             ApiError::new(
@@ -478,7 +478,7 @@ async fn prepare_console<'a>(
                 "The built-in Console is not synchronized",
             )
         })?;
-    let configuration = services::connection_configuration(&mut tx, service)
+    let configuration = (catalogue().configuration)(&mut tx, service)
         .await?.ok_or_else(ApiError::internal)?;
     if !parameters::definition(&configuration.schema, "private_key").is_some_and(parameters::is_password) {
         return Err(invalid("Console private key is not configured as a secret"));
@@ -508,7 +508,7 @@ async fn prepare_console<'a>(
 }
 
 impl ConsoleProvision<'_> {
-    pub(crate) async fn stage(
+    pub async fn stage(
         &mut self, state: &AppState, values: LocalParams,
     ) -> Result<super::runtime::ConnectionValues, ApiError> {
         let saved = store_params(&mut self.tx, state, self.connection, &self.configuration, values, false).await?;
@@ -517,7 +517,7 @@ impl ConsoleProvision<'_> {
             .await?.ok_or_else(ApiError::internal)
     }
 
-    pub(crate) async fn activate(mut self) -> Result<(), sqlx::Error> {
+    pub async fn activate(mut self) -> Result<(), sqlx::Error> {
         let mut tables = Vec::new();
         if !self.active_before {
             sqlx::query("UPDATE public.connections SET active=true WHERE id=$1")
@@ -598,7 +598,7 @@ async fn lock_agent(
 }
 
 pub(super) fn editable(
-    configuration: &services::ConnectionConfiguration,
+    configuration: &ConnectionConfiguration,
     names: Option<&LocalParams>,
     headers: &HeaderMap,
 ) -> Result<(), ApiError> {
@@ -636,7 +636,7 @@ async fn store_params(
     db: &mut PgConnection,
     state: &AppState,
     id: i32,
-    configuration: &services::ConnectionConfiguration,
+    configuration: &ConnectionConfiguration,
     params: LocalParams,
     delegated: bool,
 ) -> Result<StoredParams, ApiError> {
@@ -1004,7 +1004,7 @@ async fn voice_auto_answer(
 
 /// Only called with the managed Console account already locked and after a
 /// legacy editor's uninstaller confirms retirement.
-pub(crate) async fn clear_legacy_console_editor(
+pub async fn clear_legacy_console_editor(
     tx: &mut Transaction<'_, Postgres>,
     connection: i32,
 ) -> Result<(), sqlx::Error> {

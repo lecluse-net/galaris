@@ -22,6 +22,10 @@ use super::configuration_fields as rest_catalogue;
 use super::parameter_schema::{ParameterSources, effective_schema};
 use super::protocol_catalogue::{catalogue, truthy};
 
+pub(crate) use crate::app::connection::catalogue::{
+    CONNECTION_COLUMNS, ConnectionConfiguration, ConnectionOptions, PolicyService,
+};
+
 mod references;
 pub(crate) use references::{
     SkillSource, lock_by_code, lock_code, lock_skill_source, references, references_in,
@@ -71,16 +75,6 @@ pub(super) async fn lock_globals(
     Ok(Edit::Allowed((effective_parameter_schema(&row)?, field(&row, "global_params")?)))
 }
 
-#[derive(sqlx::FromRow)]
-pub(crate) struct PolicyService {
-    pub(crate) code: String,
-    pub(crate) calendar: bool,
-    pub(crate) mail: bool,
-    pub(crate) external: bool,
-    pub(crate) can_disable: bool,
-    pub(crate) conversation_tools: Value,
-}
-
 /// Policy editors need protocol availability, never protocol credentials.
 pub(crate) async fn policy_service(
     db: &mut PgConnection,
@@ -96,12 +90,6 @@ pub(crate) async fn policy_service(
     .fetch_optional(db)
     .await
 }
-
-/// Minimum protocol inputs for computing a connection's normalized schema.
-/// Global values and presentation fields are separate, explicit selections.
-pub(crate) const CONNECTION_COLUMNS: &str =
-    "code, connection_schema, mcp_config, rest_config, file_share_config,
-     messenger_config, mail_config, calendar_config, carddav_config, listener_config";
 
 #[derive(Serialize, sqlx::FromRow)]
 pub(crate) struct ConnectedService {
@@ -538,7 +526,7 @@ pub(super) fn project(row: &PgRow, channels: &[String]) -> Result<ServiceRead, E
 // The JSON bytes include the icons, sparse parameter definitions and labels.
 struct Picker {
     count: usize,
-    json: Box<serde_json::value::RawValue>,
+    json: Arc<serde_json::value::RawValue>,
 }
 
 static PICKER: Store<(), Picker> =
@@ -548,14 +536,6 @@ static PICKER: Store<(), Picker> =
         }
         size_of::<Picker>().saturating_add(options.json.get().len())
     });
-
-pub(crate) struct ConnectionOptions(Arc<Picker>);
-
-impl Serialize for ConnectionOptions {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.json.serialize(serializer)
-    }
-}
 
 /// Service metadata for the Connections picker, including Services with no account.
 /// The caller must enforce Connection read access and authorize globals separately.
@@ -568,7 +548,7 @@ pub(crate) async fn connection_options(
     } else {
         PICKER.get_or_try_init(pool, (), || load_options(pool, false)).await?
     };
-    Ok(ConnectionOptions(options))
+    Ok(ConnectionOptions(options.json.clone()))
 }
 
 async fn load_options(pool: &PgPool, include_globals: bool) -> Result<Picker, Error> {
@@ -595,7 +575,7 @@ async fn load_options(pool: &PgPool, include_globals: bool) -> Result<Picker, Er
         && options.iter().all(|option| super::catalog_validation::shareable_option(option).is_ok());
     Ok(Picker {
         count: if retain { options.len() } else { 0 },
-        json: serde_json::value::to_raw_value(&options).map_err(|_| invalid(""))?,
+        json: serde_json::value::to_raw_value(&options).map_err(|_| invalid(""))?.into(),
     })
 }
 
@@ -740,17 +720,6 @@ pub async fn connection_password_fields(
 /// current declarations. Recognize them without decrypting them.
 pub fn is_sealed_connection_value(value: &str) -> bool {
     sealed_value(value)
-}
-
-pub(crate) struct ConnectionConfiguration {
-    pub(crate) code: String,
-    pub(crate) can_disable: bool,
-    pub(crate) schema: Value,
-    pub(crate) globals: Value,
-    pub(crate) calendar: Value,
-    pub(crate) mail: Value,
-    /// Mail shares the Service URI namespace with a separate file provider.
-    pub(crate) multiple: bool,
 }
 
 pub(crate) fn configuration_from_row(row: &PgRow) -> Result<ConnectionConfiguration, Error> {

@@ -68,16 +68,20 @@ impl Reference {
             Self::AvatarGenerate => &TOOLS[18],
         }
     }
+    pub(crate) const fn connection_change(self) -> Option<crate::app::connection::agent_change::Change> {
+        use crate::app::connection::agent_change::Change;
+        Some(match self {
+            Self::AccountCreate => Change::Create,
+            Self::AccountDelete => Change::Delete,
+            Self::AccountFunction => Change::Function,
+            Self::AccountRemoveParam => Change::RemoveParam,
+            Self::AccountParams => Change::Params,
+            Self::AccountUpdate => Change::Update,
+            _ => return None,
+        })
+    }
     pub(crate) const fn account(self) -> bool {
-        matches!(
-            self,
-            Self::AccountCreate
-                | Self::AccountDelete
-                | Self::AccountFunction
-                | Self::AccountRemoveParam
-                | Self::AccountParams
-                | Self::AccountUpdate
-        )
+        self.connection_change().is_some()
     }
     pub(crate) const fn group(self) -> bool {
         matches!(

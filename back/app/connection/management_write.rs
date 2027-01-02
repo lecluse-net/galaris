@@ -10,7 +10,7 @@ use super::{
 use crate::{
     app::{
         agent,
-        services::management_read::{self as services, ConnectionConfiguration},
+        connection::catalogue::{catalogue, ConnectionConfiguration},
     },
     core::{http::ApiError, user::Actor},
 };
@@ -26,7 +26,7 @@ pub(super) async fn lock_configuration(
     headers: &HeaderMap,
 ) -> Result<ConnectionConfiguration, ApiError> {
     lock_service_policy_write(db, service).await?;
-    services::lock_connection_configuration(db, service)
+    (catalogue().lock_configuration)(db, service)
         .await?
         .ok_or_else(|| missing(headers))
 }
@@ -37,7 +37,7 @@ pub(super) async fn lock_mutability(
     headers: &HeaderMap,
 ) -> Result<bool, ApiError> {
     lock_service_policy_write(db, service).await?;
-    services::lock_mutability(db, service)
+    (catalogue().lock_mutability)(db, service)
         .await?
         .ok_or_else(|| missing(headers))
 }

@@ -18,10 +18,7 @@ use super::{
     runtime::ConnectionValues,
 };
 use crate::{
-    app::services::{
-        external_mcp::{self, Inventory, probe::{self, Check}},
-        management_read::{CONNECTION_COLUMNS, configuration_from_row},
-    },
+    app::connection::{capabilities::Kind, catalogue::{CONNECTION_COLUMNS, catalogue}},
     core::{
         authorize,
         events::{Reply, Request},
@@ -30,23 +27,61 @@ use crate::{
     },
 };
 
+/// Read-only administration probe. This type cannot authorize a tool call.
+#[derive(PartialEq, Eq)]
+pub struct Inventory {
+    pub service: i32,
+    pub protected: Vec<String>,
+    pub legacy_sse: bool,
+    pub grant: Option<crate::app::connection::mcp_oauth::Lease>,
+    pub url: reqwest::Url,
+    pub headers: HeaderMap,
+}
+
+impl Inventory {
+    pub fn safe_metadata(&self, text: &str) -> bool {
+        !self
+            .protected
+            .iter()
+            .any(|secret| !secret.is_empty() && text.contains(secret))
+    }
+}
+
+type Rows = Vec<(Kind, String, String)>;
+
+pub enum Check {
+    Reachable,
+    PublicTools,
+    PublicCapabilities,
+}
+
+pub static CONNECTION_TEST: Request<
+    for<'a> fn((&'a sqlx::PgPool, &'a Inventory, Check)) -> Reply<'a, Option<Rows>>,
+> = Request::new("connection.mcp_test_requested");
+
+pub(super) async fn probe(
+    pool: &sqlx::PgPool, target: &Inventory, check: Check,
+) -> Result<Option<Rows>, ApiError> {
+    CONNECTION_TEST.emit((pool, target, check)).await.map_err(|_| ApiError::internal())
+}
+
 // Request only the context required by each diagnostic. Never broadcast credentials.
 type AccountTest = Request<for<'a> fn((&'a AppState, i32)) -> Reply<'a, Option<bool>>>;
-pub(crate) static CALENDAR: AccountTest = Request::new("connection.calendar_test_requested");
-pub(crate) static FILE_SHARE: AccountTest = Request::new("connection.file_share_test_requested");
-pub(crate) static MESSENGER: AccountTest = Request::new("connection.messenger_test_requested");
-pub(crate) static CARDDAV: Request<
+pub static CALENDAR: AccountTest = Request::new("connection.calendar_test_requested");
+pub static FILE_SHARE: AccountTest = Request::new("connection.file_share_test_requested");
+pub static MESSENGER: AccountTest = Request::new("connection.messenger_test_requested");
+pub static CARDDAV: Request<
     for<'a> fn((&'a AppState, &'a Actor, i32)) -> Reply<'a, Option<bool>>,
 > = Request::new("connection.carddav_test_requested");
-pub(crate) static MAIL: Request<
+pub static MAIL: Request<
     for<'a> fn((&'a AppState, &'a Actor, &'a HeaderMap, i32, MailOwner)) -> Reply<'a, Option<bool>>,
 > = Request::new("connection.mail_test_requested");
-pub(crate) static CONSOLE: Request<
+pub static CONSOLE: Request<
     for<'a> fn((&'a AppState, i32, &'a ConnectionValues)) -> Reply<'a, Option<bool>>,
 > = Request::new("connection.console_test_requested");
 
 #[derive(Clone, Copy)]
-pub(crate) enum MailOwner {
+pub enum MailOwner {
     Personal,
     Agent,
 }
@@ -191,7 +226,7 @@ async fn test_saved(
     let mut status = if personal { "unsupported" } else { "success" };
     if !personal && account.mcp {
         let success = match &target {
-            Some(target) => probe::connection(&state.pool, target, Check::Reachable).await?.is_some(),
+            Some(target) => probe(&state.pool, target, Check::Reachable).await?.is_some(),
             None => false,
         };
         let verified = target.as_ref().filter(|_| success);
@@ -231,8 +266,7 @@ async fn test_saved(
                 "carddav" => CARDDAV.emit((&state, &actor, id)).await,
                 "calendar" => CALENDAR.emit((&state, id)).await,
                 "file_share" => FILE_SHARE.emit((&state, id)).await,
-                "internal" if !personal && crate::app::services::inventory_router::definitions()
-                    .iter().any(|d| d.service == account.service_code) => Ok(Some(true)),
+                "internal" if !personal && (catalogue().internal)(&account.service_code) => Ok(Some(true)),
                 _ => Ok(None),
             }
         };
@@ -311,7 +345,7 @@ async fn test_saved(
     Ok(Json(json!({"status":status,"checks":checks})))
 }
 
-pub(crate) async fn saved(
+pub async fn saved(
     db: &mut PgConnection,
     state: &AppState,
     account: &Metadata,
@@ -324,7 +358,7 @@ pub(crate) async fn saved(
 /// Resolve the exact authorized accounts in one snapshot. Keep projected
 /// rows in bounded batches and never carry settings into a later request.
 /// OAuth leases still require a fresh lock on their individual grants.
-pub(crate) async fn saved_many(
+pub async fn saved_many(
     db: &mut PgConnection,
     state: &AppState,
     accounts: &[Metadata],
@@ -381,7 +415,7 @@ async fn service_row(db: &mut PgConnection, service: i32) -> Result<Option<PgRow
     .await
 }
 
-pub(crate) async fn prepare(
+pub async fn prepare(
     db: &mut PgConnection,
     state: &AppState,
     service: i32,
@@ -403,10 +437,10 @@ async fn inventory(
     row: &PgRow,
 ) -> Result<Option<Inventory>, ApiError> {
     let source = row.try_get::<Option<Value>, _>("mcp_config")?.unwrap_or_default();
-    let settings = configuration_from_row(row)?;
+    let settings = (catalogue().from_row)(row)?;
     let values = ConnectionValues::configured(settings.schema, settings.globals, locals)?;
     let key = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
-    Ok(external_mcp::inventory_from_source(db, key, service, saved, &values, &source).await?)
+    Ok((catalogue().inventory)(db, key, service, saved, &values, &source).await?)
 }
 
 #[derive(Deserialize)]
@@ -461,7 +495,7 @@ async fn preview(
     .await?;
     tx.commit().await?;
     let rows = match target {
-        Some(target) => probe::connection(&state.pool, &target, Check::PublicTools).await?,
+        Some(target) => probe(&state.pool, &target, Check::PublicTools).await?,
         None => None,
     };
     authorize::require_any(&state.pool, &actor, &headers, READ_PRIVILEGES).await?;

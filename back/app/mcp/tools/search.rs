@@ -36,7 +36,7 @@ pub(super) async fn prepare(
     let locale = if principal.french { "fr" } else { "en" };
     match caps::search::Plan::for_language(tx, locale, &Value::Object(arguments)).await {
         Ok(plan) => Ok(Dispatch::SearchWeb(Box::new(Pending { account, plan }))),
-        Err(InferenceError::Storage) => Err(ApiError::internal()),
+        Err(crate::app::browser::BrowserError::Storage) => Err(ApiError::internal()),
         Err(_) => Ok(invalid()),
     }
 }

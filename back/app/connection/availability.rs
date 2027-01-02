@@ -1,7 +1,7 @@
 //! Internal PostgreSQL notifications are delivered only after commit.
 use sqlx::PgConnection;
 
-pub(crate) const AVAILABILITY_CHANGED: &str = "connection.availability_changed";
+pub const AVAILABILITY_CHANGED: &str = "connection.availability_changed";
 
 pub(super) async fn changed(
     db: &mut PgConnection,

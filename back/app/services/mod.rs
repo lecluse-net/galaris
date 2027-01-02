@@ -8,6 +8,7 @@ pub(crate) fn process_administration_sql() -> &'static str {
 
 mod administration;
 pub(crate) mod process_requests;
+pub(crate) mod connection_source;
 pub(crate) mod process_commands;
 pub(crate) mod agent_management;
 pub(crate) use administration::catalogue::{
@@ -20,7 +21,12 @@ pub(crate) mod authorization_views;
 mod builtin_calendar;
 mod builtin_console;
 mod builtin_documentation;
-pub(crate) mod calendar;
+#[cfg(test)]
+mod calendar {
+    mod tests {
+        include!("tests/calendar/mod.rs");
+    }
+}
 mod catalog_validation;
 mod configuration_fields;
 mod context_revocation;

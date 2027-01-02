@@ -14,7 +14,7 @@ use serde::Deserialize;
 use sqlx::{Postgres, Transaction};
 
 use super::{dispatch, event_commands, event_read, execution_read, feed_commands, feeds, journal};
-use crate::app::services::calendar;
+use crate::app::calendar::connection as calendar;
 use crate::core::{
     authorize,
     http::{ApiError, AppState},

@@ -277,8 +277,25 @@ le catalogue des modèles via le client HTTP de LLM. Ces deux changements
 suppriment les imports directs d’Inference dans Incident et Harnesses.
 Harnesses gère la liste des harnais et leur configuration. Il ne doit rien
 lancer ni piloter une exécution, y compris demander l’arrêt d’un travail en pause.
-La configuration des connexions appartient à Connection. L’objectif est que
-Connection puisse la gérer sans dépendre des domaines qui l’utilisent.
+La configuration des connexions appartient à Connection. Le 1er janvier 2027,
+le sens des dépendances est fixé de Services vers Connection. Connection définit
+les projections du catalogue nécessaires à ses opérations. Le serveur fournit
+les implémentations de Services, les définitions d’outils, le transport OAuth
+de Calendar et le modèle d’indexation d’Inference. Les tests qui assemblent
+plusieurs routeurs utilisent la composition du serveur.
+
+Services conserve la normalisation des schémas et les lectures verrouillées
+des services. Connection garde la vérification des titulaires, les paramètres
+locaux et la gestion des comptes. Le rafraîchissement demande au catalogue
+les outils autorisés après revérification des comptes distants. Connection
+indexe le résultat et vérifie que le modèle utilisé est toujours celui configuré
+avant de valider les vecteurs.
+
+Le 1er janvier 2027, le serveur utilise la bibliothèque Rust
+`galaris-app-connection`. Ses dépendances applicatives se limitent à Agent,
+Share et Tools. Le fichier `back/app/connection/server.rs` conserve la
+déclaration du module, de ses modèles et de ses privilèges. Le serveur
+de test compile les mêmes sources avec les tests d’intégration du module.
 
 ## Administration générique des services et des connexions
 
@@ -453,3 +470,24 @@ même modèle pour toute la durée du lot.
 Affine et Samba décodent les chemins avec Core Util. Samba décrit les entrées
 distantes et vérifie leur identité avant modification. FileShare traduit ces
 entrées et déclare les opérations disponibles.
+
+## Browser — 1er janvier 2027
+
+La crate `galaris-app-browser` expose le rendu, la recherche web et les sessions.
+Le serveur raccorde ses demandes typées aux domaines concernés. File Share
+enregistre chaque partie de capture dans la transaction du reçu, avec le même
+identifiant dérivé de l’opération et du numéro de partie. Messenger consulte
+les décisions et demande les autorisations dans la transaction qui verrouille
+le responsable de l’agent. Browser conserve la politique réseau.
+
+Work fournit la langue de la recherche, les propriétaires encore actifs et
+les abonnements aux changements d’état. Browser s’abonne avant de vérifier
+les propriétaires et conserve un seul abonnement par Work pour ses onglets.
+Le serveur convertit les erreurs de Browser pour les consommateurs d’Inference.
+
+## Catalogue models.dev, Code Server, OpenAI Messages et PDF — 1er janvier 2027
+
+LLM fournit à la crate `galaris-bridge-models-dev` le transport HTTP et les
+fonctions de normalisation des ressources. Le bridge conserve le décodage
+du catalogue public, la fusion des métadonnées et le cache. La découverte,
+la lecture d’un modèle et le calcul des tarifs utilisent la même instance.

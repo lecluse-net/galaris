@@ -8,7 +8,7 @@ use tokio::time::Instant;
 
 use super::{
     provider_admin::{self, CHATGPT, Provider},
-    provider_resources::{discover_live, number},
+    provider_resources::{CATALOG, discover_live, number},
 };
 use crate::{bridge::models_dev, core::http::AppState};
 
@@ -154,13 +154,13 @@ async fn refresh(state: &AppState, zone: &str) -> Result<(), sqlx::Error> {
         jobs.entry(claim.llm_provider_id).or_default().push(claim);
     }
     if !jobs.is_empty() {
-        models_dev::CATALOG.clear().await;
+        CATALOG.clear().await;
     }
     for (id, claims) in jobs {
         let Ok(provider) = provider_admin::read(&state.pool, id).await else {
             continue;
         };
-        let prices = collect(state, &provider, &claims, &models_dev::CATALOG).await;
+        let prices = collect(state, &provider, &claims, &CATALOG).await;
         apply(state, &provider, &claims, &prices).await?;
     }
     Ok(())

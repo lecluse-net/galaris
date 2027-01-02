@@ -16,7 +16,7 @@ use super::{
     management_read,
 };
 use crate::{
-    app::services::management_read::policy_service,
+    app::connection::catalogue::catalogue,
     core::{
         authorize,
         store::Invalidation,
@@ -93,7 +93,7 @@ async fn functions(
             json!({"success":false,"message":"Connection is inactive","functions":[]}),
         ));
     }
-    let service = policy_service(&mut tx, account.service_id)
+    let service = (catalogue().policy)(&mut tx, account.service_id)
         .await?
         .ok_or_else(|| missing(&headers))?;
     // A provider can take seconds to reply. Recheck ownership, activation
@@ -102,7 +102,9 @@ async fn functions(
         let target = super::diagnostics::saved(&mut tx, &state, &account).await?;
         tx.commit().await?;
         let rows = match &target {
-            Some(target) => target.public_list(&state.pool, true).await,
+            Some(target) => super::diagnostics::probe(
+                &state.pool, target, super::diagnostics::Check::PublicCapabilities,
+            ).await?,
             None => None,
         };
         let (mut tx, global) = read_scope(&state, &actor, &headers, DISCOVER).await?;
@@ -118,7 +120,7 @@ async fn functions(
         if super::diagnostics::saved(&mut tx, &state, &current).await? != target {
             return Err(missing(&headers));
         }
-        let latest = policy_service(&mut tx, current.service_id)
+        let latest = (catalogue().policy)(&mut tx, current.service_id)
             .await?
             .ok_or_else(|| missing(&headers))?;
         (tx, latest, rows)
@@ -150,13 +152,13 @@ async fn functions(
         Ok(item)
     };
     let mut items = Vec::new();
-    for tool in crate::modules::configured_tools(&service.code, service.calendar, service.mail)
+    for tool in (super::catalogue::sources().configured_tools)(&service.code, service.calendar, service.mail)
     {
         let mut item = project(tool.capability())?;
         item["key"] = json!(json!(["tool", tool.name, "native"]).to_string());
         item["source"] = json!("native");
         item["description"] = json!(tool.description);
-        let editable = crate::app::services::management_read::can_edit_service(
+        let editable = (catalogue().editable)(
             &service.code,
             service.can_disable,
         );
@@ -183,8 +185,7 @@ async fn functions(
                     )
                     | ("service", "services_list" | "service_connection_list")
             ) || (service.code == "agent"
-                && crate::app::services::team_directory::DirectoryRead::from_name(tool.name)
-                    .is_some())
+                && (catalogue().directory_read)(tool.name))
         };
         item["conversation_enabled"] = json!(tool.conversation && conversation);
         items.push(item);
@@ -337,13 +338,13 @@ async fn save(
     if matches!(level, Level::Service { .. }) && !global {
         return Err(denied());
     }
-    let service = policy_service(&mut tx, account.service_id)
+    let service = (catalogue().policy)(&mut tx, account.service_id)
         .await?
         .ok_or_else(|| missing(&headers))?;
     let native = (change.capability_kind == Kind::Tool)
         .then(|| {
-            crate::modules::configured_tools(&service.code, service.calendar, service.mail)
-                .find(|tool| tool.name == name)
+            (super::catalogue::sources().configured_tools)(&service.code, service.calendar, service.mail)
+                .into_iter().find(|tool| tool.name == name)
         })
         .flatten();
     let capability = native.map(|tool| tool.capability()).unwrap_or(Capability {

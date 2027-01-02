@@ -24,6 +24,8 @@ mod dispatch;
 pub(crate) mod deep;
 pub(crate) mod desktop;
 mod http;
+pub(crate) use crate::app::connection::diagnostics::Inventory;
+pub(crate) use http::InventoryProbe;
 pub(super) use http::preview;
 mod protocol;
 pub(crate) use dispatch::{Admission, admit};
@@ -175,17 +177,6 @@ fn build_credentials(
     Some((url, headers, None))
 }
 
-/// Read-only administration probe. This type cannot authorize a tool call.
-#[derive(PartialEq, Eq)]
-pub(crate) struct Inventory {
-    service: i32,
-    protected: Vec<String>,
-    legacy_sse: bool,
-    grant: Option<crate::app::connection::mcp_oauth::Lease>,
-    url: reqwest::Url,
-    headers: HeaderMap,
-}
-
 fn protected_values(
     params: &runtime::ConnectionValues,
     source: &Value,
@@ -218,15 +209,6 @@ fn protect_headers(headers: &HeaderMap, protected: &mut Vec<String>) {
         if let Some((_, secret)) = value.split_once(' ') {
             protected.push(secret.to_owned());
         }
-    }
-}
-
-impl Inventory {
-    pub(crate) fn safe_metadata(&self, text: &str) -> bool {
-        !self
-            .protected
-            .iter()
-            .any(|secret| !secret.is_empty() && text.contains(secret))
     }
 }
 

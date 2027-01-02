@@ -12,6 +12,16 @@ use crate::{
     core::http::{ApiError, AppState},
 };
 
+pub(super) static CATALOG: bridge::models_dev::Catalog<'static> =
+    bridge::models_dev::Catalog::public(bridge::models_dev::Resources {
+        fetch: |url| Box::pin(async move {
+            let request = crate::core::http::control_request(client()?.get(url), 20);
+            request_json(request).await
+        }),
+        resource,
+        directional,
+    });
+
 pub(super) fn validate_capability(capability: &str) -> Result<(), ApiError> {
     if matches!(
         capability,
@@ -371,7 +381,7 @@ pub(super) async fn metadata(
     let Some(id) = profile.models_dev_id else {
         return Ok(Value::Null);
     };
-    Ok(bridge::models_dev::model(id, model, false)
+    Ok(CATALOG.model(id, model, false)
         .await
         .unwrap_or_default())
 }
@@ -409,7 +419,7 @@ pub(super) async fn discover(
 ) -> Result<Vec<Value>, ApiError> {
     let mut models = discover_resources(state, provider, capability, refresh).await?;
     if let Some(profile) = provider.legacy_profile() {
-        enrich_provider_models(&bridge::models_dev::CATALOG, profile, &mut models, refresh).await;
+        enrich_provider_models(&CATALOG, profile, &mut models, refresh).await;
     }
     for model in &mut models {
         fill_capability(model, capability);

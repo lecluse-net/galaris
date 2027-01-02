@@ -57,7 +57,7 @@ async fn live_discovery_enriches_unknown_modalities_and_keeps_codex_variants() {
         }}}))
     }));
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let catalog = bridge::models_dev::Catalog::for_test(&url);
+    let catalog = CATALOG.for_test(&url);
 
     let mut codex = [resource(
         "catalog/model:fast",
@@ -99,6 +99,12 @@ async fn live_discovery_enriches_unknown_modalities_and_keeps_codex_variants() {
     assert_eq!(ordinary[0]["modalities"]["input_image"], true);
     assert_eq!(ordinary[1]["pricing"]["input"], 999.0);
     server.abort();
+    let _ = server.await;
+    // Pricing and single-model reads reuse the same catalogue after discovery.
+    let rates = catalog.prices("openai", &["catalog/model"]).await.unwrap();
+    let model = catalog.model("openai", "catalog/model", false).await.unwrap();
+    assert_eq!(rates["catalog/model"]["input"], 2.0);
+    assert_eq!(model["pricing"], rates["catalog/model"]);
 }
 
 #[tokio::test]

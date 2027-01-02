@@ -199,7 +199,7 @@ impl Probe {
                 Some(snapshot) => Ok(snapshot),
                 None => return Ok(Outcome::Rejected(plan.missing_session())),
             },
-            Self::Browser(plan) => plan.execute(pool).await,
+            Self::Browser(plan) => plan.execute(pool).await.map_err(Into::into),
         }?;
         Ok(Outcome::Completed(value))
     }

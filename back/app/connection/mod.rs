@@ -1,42 +1,37 @@
-use crate::{
-    core::{dbadmin::schema_projection::SchemaProjection, store::Store},
-    modules::Module,
-};
+use crate::core::store::Store;
 
+pub mod catalogue;
 mod account_params;
-pub(crate) use account_params::{lock_management_account, lock_param};
+pub use account_params::{lock_management_account, lock_param};
 mod administration;
 mod authorization;
 mod availability;
-pub(crate) use availability::AVAILABILITY_CHANGED;
-pub(crate) mod diagnostics;
-mod refresh;
-pub(crate) mod resources;
-pub(crate) use refresh::CatalogueRefresh;
-pub(crate) mod agent_change;
-pub(crate) mod calendar_oauth;
-pub(crate) mod capabilities;
+pub use availability::AVAILABILITY_CHANGED;
+pub mod diagnostics;
+pub mod refresh;
+pub mod resources;
+pub use refresh::CatalogueRefresh;
+pub mod agent_change;
+pub mod calendar_oauth;
+pub mod capabilities;
 mod initial_grants;
-pub(crate) use initial_grants::grant_initial_connection;
-pub(crate) mod delegated_catalogue;
-pub(crate) mod management_read;
+pub use initial_grants::grant_initial_connection;
+pub mod delegated_catalogue;
+pub mod management_read;
 mod management_write;
-pub(crate) use management_read::messenger_agent_senders;
+pub use management_read::messenger_agent_senders;
 mod metadata;
-pub(crate) use metadata::metadata_routes;
-pub(crate) mod mcp_oauth;
-pub(crate) mod messenger_account;
-mod models;
+pub use metadata::metadata_routes;
+pub mod mcp_oauth;
+pub mod messenger_account;
 mod oauth;
-pub(crate) mod parameters;
+pub mod parameters;
 mod policy_router;
-mod privileges;
-pub(crate) mod runtime;
-mod singleton_migration;
+pub mod runtime;
 
 /// Bind a live agent operation, or retain an old journal entry's original
 /// account. The caller has already locked the agent for historical reads.
-pub(crate) async fn lock_agent_link(
+pub async fn lock_agent_link(
     db: &mut sqlx::PgConnection,
     connection: i32,
     agent: i32,
@@ -57,7 +52,7 @@ pub(crate) async fn lock_agent_link(
 }
 
 /// Called while the Service definition is locked, in the same transaction.
-pub(crate) async fn retire_service_auth(
+pub async fn retire_service_auth(
     db: &mut sqlx::PgConnection,
     service: i32,
     names: &[String],
@@ -81,7 +76,7 @@ pub(crate) async fn retire_service_auth(
 /// Keep the row stable through the caller's transaction. Only a missing or
 /// inactive account reaches the upsert, including a concurrent first open.
 /// The flag tells the caller whether to publish a change on commit.
-pub(crate) async fn ensure_personal(
+pub async fn ensure_personal(
     db: &mut sqlx::PgConnection,
     user: i32,
     service_code: &str,
@@ -130,7 +125,7 @@ static AVAILABILITY: Store<&'static str, bool> = Store::new(
     },
 );
 
-pub(crate) async fn has_any_active_tool_connection(
+pub async fn has_any_active_tool_connection(
     pool: &sqlx::PgPool,
     code: &'static str,
 ) -> Result<bool, sqlx::Error> {
@@ -148,12 +143,12 @@ pub(crate) async fn has_any_active_tool_connection(
 }
 
 #[cfg(test)]
-pub(crate) fn test_routes(app_host: String) -> axum::Router<crate::core::http::AppState> {
+pub fn test_routes(app_host: String) -> axum::Router<crate::core::http::AppState> {
     routes().merge(metadata_routes(app_host))
 }
 
-pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
-    #[cfg(test)]
+pub fn routes() -> axum::Router<crate::core::http::AppState> {
+    #[cfg(all(test, galaris_server))]
     crate::bind_administration();
     administration::routes()
         .merge(resources::routes())
@@ -162,23 +157,12 @@ pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
         .merge(oauth::routes())
         .merge(policy_router::routes())
 }
-pub(crate) use administration::{
+pub use administration::{
     ConsoleProvision, InitialConsole, clear_legacy_console_editor, edit_console, managed_console,
     provision_console, reserve_initial_console, store_console_private_key,
 };
 
-pub(crate) const MODULE: Module = Module {
-    models: models::MODELS,
-    privileges: privileges::DEFINITIONS,
-    actions: &[&singleton_migration::MIGRATE_SINGLETON_UNIQUENESS],
-    schema_projections: &[(
-        singleton_migration::MIGRATE_SINGLETON_UNIQUENESS.key,
-        SchemaProjection::RetireUnique(singleton_migration::LEGACY_UNIQUE),
-    )],
-    ..Module::new("app.connection")
-};
-
-pub(crate) fn subscribe_to_accounts_and_agents() {
+pub fn subscribe_to_accounts_and_agents() {
     use crate::app::agent::lifecycle::{INVALIDATING, INVALIDATIONS};
     use crate::core::user::lifecycle;
     use crate::core::store::Invalidation;
@@ -192,4 +176,4 @@ pub(crate) fn subscribe_to_accounts_and_agents() {
     });
 }
 
-pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");
+pub const TOOL_INVENTORY: &str = include_str!("tools.json");

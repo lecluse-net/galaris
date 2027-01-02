@@ -24,7 +24,7 @@ use super::{
     journal::decrypt,
 };
 use crate::{
-    app::{connection::calendar_oauth, services::calendar as calendar_service},
+    app::{connection::calendar_oauth, calendar::connection as calendar_service},
     bridge::calendar::{
         Provider,
         caldav::{self, Changes},

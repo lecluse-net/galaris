@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection};
 
-use crate::{app::connection::runtime, core::crypto::Encryption};
+use crate::{app::connection::{catalogue::CalendarSettings, runtime}, core::crypto::Encryption};
 
 #[derive(Debug)]
 pub(crate) enum CalendarConnectionError {
@@ -315,6 +315,20 @@ pub(crate) async fn options(
     .await
 }
 
-#[cfg(test)]
-#[path = "tests/calendar/mod.rs"]
-mod tests;
+pub(crate) async fn calendar_settings(
+    db: &mut sqlx::PgConnection,
+    id: i32,
+    agent: Option<i32>,
+    user: Option<i32>,
+    key: &Encryption,
+) -> Option<CalendarSettings> {
+    let source = resolve_owner(db, agent, user, Some(id), None, false).await.ok()?;
+    let roles = ["url", "username", "client_id", "client_secret"];
+    let values = source.parameters(db, &roles, Some(key)).await.ok()?;
+    let mapped = roles.into_iter().filter(|name| source.maps(name)).collect();
+    let settings = [
+        "source_kind", "auth_type", "tenant", "issuer", "authorization_endpoint",
+        "token_endpoint", "scope",
+    ].into_iter().filter_map(|name| Some((name, source.setting(name)?.to_owned()))).collect();
+    Some(CalendarSettings { settings, mapped, values })
+}

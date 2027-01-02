@@ -7,8 +7,9 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
-use super::{ApiError, AppState};
-use crate::app::{agent, connection::runtime::{self, ConnectionValues}, messenger::requests};
+use super::{ApiError, AppState, ports};
+use crate::app::agent;
+use crate::app::connection::runtime::{self, ConnectionValues};
 use destination::{Destination, words};
 
 mod destination;
@@ -193,7 +194,12 @@ async fn agent_decision(
         .collect::<Vec<_>>();
     keys.push(site.clone());
     keys.push(ALL.into());
-    let decisions = requests::decisions(db, agent, manager, &keys).await?;
+    #[cfg(all(test, galaris_server))]
+    crate::bind_domain_adapters();
+    let decisions = ports::DECISIONS
+        .emit((db, agent, manager, &keys))
+        .await
+        .map_err(|_| ApiError::internal())??;
     keys.truncate(required.len());
     let global = decisions.get(ALL).copied();
     if global == Some(false) {
@@ -213,9 +219,9 @@ async fn agent_decision(
             None if key.chars().count() > 512 => return Ok(invalid),
             None => {
                 let (question, scope) = questions::question(&language, action, &target.origin);
-                requests::request_permission(
+                ports::ASK.emit((
                     db,
-                    requests::Request {
+                    ports::Permission {
                         agent,
                         manager,
                         key,
@@ -223,8 +229,9 @@ async fn agent_decision(
                         question: &question,
                         always: scope.map(|text| (ALL, text)),
                     },
-                )
-                .await?
+                ))
+                .await
+                .map_err(|_| ApiError::internal())??
             }
         };
         denied |= answer == Some(false);

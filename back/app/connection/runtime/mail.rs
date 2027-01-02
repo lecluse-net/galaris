@@ -5,9 +5,7 @@ use super::{ConnectionValues, ManagedMailAccount, parameters};
 use crate::{
     app::{
         connection::{management_read::Metadata, management_write},
-        services::management_read::{
-            CONNECTION_COLUMNS, is_sealed_connection_value, mail_configuration_from_row,
-        },
+        connection::catalogue::{CONNECTION_COLUMNS, catalogue},
     },
     core::{http::ApiError, user::Actor},
 };
@@ -17,7 +15,7 @@ use sqlx::{FromRow, PgConnection, Postgres, Row, Transaction, types::Json};
 
 /// Determine which authorization path must run before loading settings.
 /// A personal account has no agent. A missing or inactive account has no path.
-pub(crate) async fn active_mail_agent(
+pub async fn active_mail_agent(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<Option<i32>>, sqlx::Error> {
@@ -139,7 +137,7 @@ impl Source<'_> {
         else {
             return Ok(None);
         };
-        let (settings, consent) = mail_configuration_from_row(&row, consent)?;
+        let (settings, consent) = (catalogue().mail)(&row, consent)?;
         let Json(locals) = row.try_get("locals")?;
         let values = ConnectionValues::configured(settings.schema, settings.globals, locals)?;
         Ok(Some(Mailbox {
@@ -156,7 +154,7 @@ impl Source<'_> {
 
 /// Read the exact locked account, including an inactive one being configured.
 /// A malformed persisted protocol is never a usable mailbox.
-pub(crate) async fn managed_mail_account(
+pub async fn managed_mail_account(
     tx: &mut Transaction<'_, Postgres>,
     id: i32,
     actor: &Actor,
@@ -182,7 +180,7 @@ pub(crate) async fn managed_mail_account(
 
 /// Call after active_mail_agent has pinned the active personal binding.
 /// The caller checks the resource grant before using it.
-pub(crate) async fn personal_mail_account(
+pub async fn personal_mail_account(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<(i32, i32, Value, ConnectionValues)>, sqlx::Error> {
@@ -194,7 +192,7 @@ pub(crate) async fn personal_mail_account(
 
 /// Reload the active binding for a previously approved delayed submission.
 /// The caller pins the original author's live role and Mail privilege.
-pub(crate) async fn scheduled_mail_account(
+pub async fn scheduled_mail_account(
     db: &mut PgConnection, id: i32, user: i32, agent: Option<i32>, global: bool,
 ) -> Result<Option<(i32, Value, ConnectionValues)>, sqlx::Error> {
     let source = if let Some(agent) = agent {
@@ -212,7 +210,7 @@ pub(crate) async fn scheduled_mail_account(
 }
 
 /// The caller has already locked this exact agent or shared account.
-pub(crate) async fn mail_values(
+pub async fn mail_values(
     db: &mut PgConnection,
     id: i32,
     agent: i32,
@@ -235,7 +233,7 @@ pub(crate) async fn mail_values(
 }
 
 /// Diagnostics use a read-only repeatable snapshot.
-pub(crate) async fn active_agent_mail_values(
+pub async fn active_agent_mail_values(
     db: &mut PgConnection,
     id: i32,
     agent: i32,
@@ -249,7 +247,7 @@ pub(crate) async fn active_agent_mail_values(
 }
 
 /// A mixed protocol Service cannot supply the Mail-only consent projection.
-pub(crate) async fn indexed_mail_account(
+pub async fn indexed_mail_account(
     db: &mut PgConnection,
     id: i32,
     agent: i32,
@@ -263,21 +261,21 @@ pub(crate) async fn indexed_mail_account(
 }
 
 #[derive(FromRow)]
-pub(crate) struct MailAccountEntry {
-    pub(crate) id: i32,
-    pub(crate) agent_id: Option<i32>,
-    pub(crate) user_id: Option<i32>,
-    pub(crate) avatar_url: Option<String>,
-    pub(crate) has_avatar: bool,
-    pub(crate) label: String,
-    pub(crate) service: String,
+pub struct MailAccountEntry {
+    pub id: i32,
+    pub agent_id: Option<i32>,
+    pub user_id: Option<i32>,
+    pub avatar_url: Option<String>,
+    pub has_avatar: bool,
+    pub label: String,
+    pub service: String,
     #[sqlx(skip)]
-    pub(crate) email: Option<String>,
+    pub email: Option<String>,
 }
 
 /// A grant on a folder or message is not a mailbox. Delegated resources
 /// are discovered through the standard connection shares endpoint.
-pub(crate) async fn mail_accounts(
+pub async fn mail_accounts(
     db: &mut PgConnection,
     viewer: i32,
     global: bool,
@@ -323,7 +321,7 @@ pub(crate) async fn mail_accounts(
                     row.try_get::<Option<Json<Option<parameters::GlobalParam>>>, _>("inherited")?;
                 item.email =
                     parameters::effective(local, global.as_ref().and_then(|v| v.0.as_ref()))
-                        .filter(|value| !is_sealed_connection_value(value))
+                        .filter(|value| !(catalogue().sealed)(value))
                         .and_then(crate::core::user::normalized_email);
             }
             Ok(item)

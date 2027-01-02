@@ -1,5 +1,5 @@
 //! Model families can appear in the catalog of any compatible gateway.
-pub(crate) fn matches_capability(id: &str, capability: &str) -> bool {
+pub fn matches_capability(id: &str, capability: &str) -> bool {
     let hints: &[&str] = match capability {
         "embedding" => &["embedding", "embed-", "/embed", "bge-", "e5-"],
         "transcription" => &[

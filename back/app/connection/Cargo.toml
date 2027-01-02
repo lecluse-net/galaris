@@ -1,0 +1,47 @@
+[package]
+name = "galaris-app-connection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(galaris_server)'] }
+
+[dependencies]
+galaris-app-agent = { path = "../agent" }
+galaris-app-share = { path = "../share" }
+galaris-app-tools = { path = "../tools" }
+galaris-core-authorize = { path = "../../core/authorize" }
+galaris-core-crypto = { path = "../../core/crypto" }
+galaris-core-editorial = { path = "../../core/editorial" }
+galaris-core-events = { path = "../../core/events" }
+galaris-core-http = { path = "../../core/http" }
+galaris-core-outbound-https = { path = "../../core/outbound_https" }
+galaris-core-settings = { path = "../../core/settings" }
+galaris-core-store = { path = "../../core/store" }
+galaris-core-user = { path = "../../core/user" }
+galaris-core-websocket = { path = "../../core/websocket" }
+axum.workspace = true
+base64.workspace = true
+chrono.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+subtle.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+galaris-core-tls = { path = "../../core/tls" }
+reqwest = { workspace = true, features = ["json"] }

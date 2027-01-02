@@ -1,6 +1,7 @@
 //! In-process diagnostics only. A single responder owns each probe and
 //! returns its sanitized result without publishing credentials or saving tools.
-use super::{Inventory, Kind, preview};
+use super::{InventoryProbe, preview};
+use crate::app::connection::diagnostics::{Check, CONNECTION_TEST};
 use crate::{
     app::services::mcp_preview::{Input, text},
     core::{crypto::Encryption, events::{Reply, Request}, http::{ApiError, AppState}},
@@ -18,17 +19,6 @@ static SERVICE_TEST: Request<
         -> Reply<'a, Result<Value, ApiError>>,
 > = Request::new("service.mcp_test_requested");
 
-type Rows = Vec<(Kind, String, String)>;
-
-pub(crate) enum Check {
-    Reachable,
-    PublicTools,
-}
-
-static CONNECTION_TEST: Request<
-    for<'a> fn((&'a sqlx::PgPool, &'a Inventory, Check)) -> Reply<'a, Option<Rows>>,
-> = Request::new("connection.mcp_test_requested");
-
 pub(crate) fn subscribe() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -43,6 +33,7 @@ pub(crate) fn subscribe() {
             match check {
                 Check::Reachable => target.list(pool, false).await.map(|_| Vec::new()),
                 Check::PublicTools => target.public_list(pool, false).await,
+                Check::PublicCapabilities => target.public_list(pool, true).await,
             }
         })).expect("unique connection MCP diagnostics responder");
     });
@@ -54,14 +45,6 @@ pub(in crate::app::services) async fn service(
     #[cfg(test)]
     subscribe();
     SERVICE_TEST.emit((state, headers, input, previous)).await.map_err(|_| ApiError::internal())?
-}
-
-pub(crate) async fn connection(
-    pool: &sqlx::PgPool, target: &Inventory, check: Check,
-) -> Result<Option<Rows>, ApiError> {
-    #[cfg(test)]
-    subscribe();
-    CONNECTION_TEST.emit((pool, target, check)).await.map_err(|_| ApiError::internal())
 }
 
 struct Report<'a> {

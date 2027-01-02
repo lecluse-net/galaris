@@ -1985,6 +1985,72 @@ dependencies = [
 ]
 
 [[package]]
+name = "galaris-app-browser"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "futures-util",
+ "galaris-app-agent",
+ "galaris-app-connection",
+ "galaris-app-signals",
+ "galaris-core-authorize",
+ "galaris-core-events",
+ "galaris-core-http",
+ "galaris-core-params",
+ "galaris-core-tls",
+ "galaris-core-user",
+ "idna",
+ "jsonschema",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "subtle",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "galaris-app-connection"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "galaris-app-agent",
+ "galaris-app-share",
+ "galaris-app-tools",
+ "galaris-core-authorize",
+ "galaris-core-crypto",
+ "galaris-core-editorial",
+ "galaris-core-events",
+ "galaris-core-http",
+ "galaris-core-outbound-https",
+ "galaris-core-settings",
+ "galaris-core-store",
+ "galaris-core-tls",
+ "galaris-core-user",
+ "galaris-core-websocket",
+ "getrandom 0.4.4",
+ "hex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "subtle",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "galaris-app-dashboard"
 version = "0.1.0"
 dependencies = [
@@ -2222,6 +2288,8 @@ dependencies = [
  "futures-util",
  "galaris-app-agent",
  "galaris-app-audio",
+ "galaris-app-browser",
+ "galaris-app-connection",
  "galaris-app-dashboard",
  "galaris-app-dispatch",
  "galaris-app-documentation",
@@ -2234,6 +2302,7 @@ dependencies = [
  "galaris-app-signals",
  "galaris-app-tools",
  "galaris-bridge-affine",
+ "galaris-bridge-models-dev",
  "galaris-bridge-n8n",
  "galaris-bridge-nextcloud",
  "galaris-bridge-samba",
@@ -2330,6 +2399,18 @@ dependencies = [
  "serde_json",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "galaris-bridge-models-dev"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "galaris-core-http",
+ "galaris-core-tls",
+ "reqwest",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

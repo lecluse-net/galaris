@@ -8,7 +8,6 @@ use axum::http::StatusCode;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, OnceCell};
 
-use crate::app::llm::provider_resources::{client, directional, number, request_json, resource};
 use crate::core::http::ApiError;
 
 mod registry;
@@ -16,12 +15,22 @@ use registry::Registry;
 
 const URL: &str = "https://models.dev/api.json";
 const CACHE_TTL: Duration = Duration::from_secs(3600);
-pub(crate) static CATALOG: Catalog<'static> = Catalog::new(URL);
+
+type Fetch = for<'a> fn(&'a str) -> std::pin::Pin<Box<dyn Future<Output = Result<Value, ApiError>> + Send + 'a>>;
+
+/// The manager supplies its HTTP transport and normalized resource format.
+#[derive(Clone, Copy)]
+pub struct Resources {
+    pub fetch: Fetch,
+    pub resource: fn(&str, &str, &str, &str) -> Value,
+    pub directional: fn(&Value, &Value, bool) -> Value,
+}
 
 type PriceCatalog = BTreeMap<String, Value>;
 
-pub(crate) struct Catalog<'a> {
+pub struct Catalog<'a> {
     url: &'a str,
+    resources: Resources,
     cache: Mutex<Cache>,
 }
 
@@ -36,9 +45,14 @@ struct Refresh {
 }
 
 impl<'a> Catalog<'a> {
-    const fn new(url: &'a str) -> Self {
+    pub const fn public(resources: Resources) -> Catalog<'static> {
+        Catalog::new(URL, resources)
+    }
+
+    const fn new(url: &'a str, resources: Resources) -> Self {
         Self {
             url,
+            resources,
             cache: Mutex::const_new(Cache {
                 loading: Weak::new(),
                 value: None,
@@ -47,11 +61,11 @@ impl<'a> Catalog<'a> {
     }
 
     #[cfg(test)]
-    pub(crate) fn for_test(url: &'a str) -> Self {
-        Self::new(url)
+    pub(crate) fn for_test<'b>(&self, url: &'b str) -> Catalog<'b> {
+        Catalog::new(url, self.resources)
     }
 
-    pub(crate) async fn clear(&self) {
+    pub async fn clear(&self) {
         let mut cache = self.cache.lock().await;
         cache.loading = Weak::new();
         cache.value = None;
@@ -82,8 +96,8 @@ impl<'a> Catalog<'a> {
         };
         let fetched = loading.result
             .get_or_try_init(|| async {
-                let request = crate::core::http::control_request(client()?.get(self.url), 20);
-                Registry::project(request_json(request).await?).map(Arc::new)
+                let data = (self.resources.fetch)(self.url).await?;
+                Registry::project(data).map(Arc::new)
             })
             .await;
         let mut cache = self.cache.lock().await;
@@ -103,13 +117,13 @@ impl<'a> Catalog<'a> {
         }
     }
 
-    async fn model(&self, provider: &str, id: &str, force: bool) -> Option<Value> {
+    pub async fn model(&self, provider: &str, id: &str, force: bool) -> Option<Value> {
         let registry = self.registry(force, false).await.ok()??;
         let raw = registry.provider(provider)?.model(id)?;
-        Some(normalize(id, &raw))
+        Some(normalize(self.resources, id, &raw))
     }
 
-    pub(crate) async fn enrich(
+    pub async fn enrich(
         &self,
         provider: &str,
         rows: &mut [Value],
@@ -128,13 +142,13 @@ impl<'a> Catalog<'a> {
                 continue;
             };
             if let Some(raw) = provider.model(catalog_model_id(id)) {
-                let metadata = normalize(id, &raw);
+                let metadata = normalize(self.resources, id, &raw);
                 merge(row, &metadata);
             }
         }
     }
 
-    pub(crate) async fn prices(
+    pub async fn prices(
         &self,
         provider: &str,
         ids: &[&str],
@@ -168,7 +182,7 @@ fn pricing(cost: Option<&Value>) -> Map<String, Value> {
         if let Some(value) = value
             .as_str()
             .and_then(|text| text.trim().parse::<f64>().ok())
-            .or_else(|| number(value))
+            .or_else(|| value.as_f64())
             .filter(|rate| rate.is_finite() && *rate >= 0.0)
         {
             prices.insert(to.to_owned(), json!(value));
@@ -188,10 +202,10 @@ fn present(value: &Value) -> bool {
     }
 }
 
-fn normalize(id: &str, raw: &Map<String, Value>) -> Value {
+fn normalize(resources: Resources, id: &str, raw: &Map<String, Value>) -> Value {
     let get = |name| raw.get(name).unwrap_or(&Value::Null);
     let label = |name| get(name).as_str().filter(|value| !value.is_empty());
-    let mut result = resource(id, label("name").unwrap_or(id), "model", "models.dev");
+    let mut result = (resources.resource)(id, label("name").unwrap_or(id), "model", "models.dev");
     let limit = get("limit");
     let context = &limit["context"];
     result["context_length"] = json!(context.as_u64().filter(|n| *n > 0).or_else(|| {
@@ -214,7 +228,7 @@ fn normalize(id: &str, raw: &Map<String, Value>) -> Value {
         || output.as_array().is_some_and(|values| !values.is_empty())
         || !attachment.is_null()
     {
-        result["modalities"] = directional(input, output, present(attachment));
+        result["modalities"] = (resources.directional)(input, output, present(attachment));
         result["known_modalities"] = json!(
             result["modalities"]
                 .as_object()
@@ -231,9 +245,6 @@ fn normalize(id: &str, raw: &Map<String, Value>) -> Value {
     result
 }
 
-pub(crate) async fn model(provider: &str, id: &str, force: bool) -> Option<Value> {
-    CATALOG.model(provider, id, force).await
-}
 
 fn merge(row: &mut Value, metadata: &Value) {
     for name in ["pricing", "capabilities"] {

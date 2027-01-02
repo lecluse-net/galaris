@@ -1,0 +1,42 @@
+[package]
+name = "galaris-app-browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(galaris_server)'] }
+
+[dependencies]
+galaris-app-agent = { path = "../agent" }
+galaris-app-connection = { path = "../connection" }
+galaris-app-signals = { path = "../signals" }
+galaris-core-authorize = { path = "../../core/authorize" }
+galaris-core-events = { path = "../../core/events" }
+galaris-core-http = { path = "../../core/http" }
+galaris-core-params = { path = "../../core/params" }
+galaris-core-user = { path = "../../core/user" }
+axum.workspace = true
+base64.workspace = true
+futures-util.workspace = true
+idna = "=1.1.0"
+jsonschema = { version = "=0.67.0", default-features = false }
+reqwest = { workspace = true, features = ["json"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+subtle.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+galaris-core-tls = { path = "../../core/tls" }
+tokio-util.workspace = true

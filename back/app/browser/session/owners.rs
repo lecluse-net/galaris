@@ -1,7 +1,8 @@
 //! One cleanup loop per active pool, with only execution IDs and deadlines.
 //! The browser executor owns contexts, enforces capacity and expires idle tabs.
 use super::{PgPool, Uuid, json, render_browser};
-use crate::app::{signals, work};
+use crate::app::signals;
+use super::ports::{self, Owner};
 use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
 use sqlx::postgres::PgConnectOptions;
 use std::{
@@ -10,9 +11,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Work, logical run, connection, agent. Never group different logical runs
-// or accounts even if they refer to the same Work.
-type Owner = (Uuid, Uuid, i32, i32);
 const RETRY: Duration = Duration::from_secs(2);
 const GRACE_SECONDS: u64 = 60;
 static POOLS: Mutex<Vec<Monitor>> = Mutex::new(Vec::new());
@@ -108,10 +106,12 @@ impl Monitor {
 // One subscription per Work, even across concurrent runs and tabs. A batch
 // rechecks all owners, so it covers every notice already pending at its start.
 #[derive(Default)]
-struct Controls(BTreeMap<Uuid, work::Control>);
+struct Controls(BTreeMap<Uuid, Box<dyn ports::Control>>);
 
 impl Controls {
     fn subscribe(&mut self, pool: &PgPool, owners: &[Owner]) {
+        #[cfg(all(test, galaris_server))]
+        crate::bind_domain_adapters();
         // Monitor::owners is ordered by Work first.
         self.0
             .retain(|id, _| owners.binary_search_by_key(id, |owner| owner.0).is_ok());
@@ -119,14 +119,14 @@ impl Controls {
             let control = self
                 .0
                 .entry(id)
-                .or_insert_with(|| work::Control::subscribe(pool, id));
+                .or_insert_with(|| ports::SUBSCRIBE.get().expect("Browser controls bound")(pool, id));
             let _ = control.changed().now_or_never();
         }
     }
 
     async fn changed(&mut self) -> Option<()> {
         let mut updates: FuturesUnordered<_> =
-            self.0.values_mut().map(work::Control::changed).collect();
+            self.0.values_mut().map(|control| control.changed()).collect();
         updates.next().await
     }
 }
@@ -171,7 +171,7 @@ async fn watch(pool: PgPool, worker: Worker) {
         };
         // Subscribe before discovery so commits during the read remain visible.
         controls.subscribe(&pool, &owners);
-        let active = match work::active_browser_owners(&pool, &owners).await {
+        let active = match ports::active_owners(&pool, &owners).await {
             Ok(active) => active,
             Err(error) => {
                 tracing::warn!(%error, "Could not check browser session ownership");

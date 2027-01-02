@@ -13,7 +13,7 @@ pub(crate) use memory::{
     file_memory_allowed, file_memory_scope, memory_scope,
 };
 pub(crate) use origins::{
-    active_browser_owners, agent_result_language, analysis_attempts, lineage_parents, lock_agent_source,
+    active_browser_owners, agent_result_language, browser_search_language, analysis_attempts, lineage_parents, lock_agent_source,
     lock_mail_work_owner, lock_managed_revision, lock_plan, mail_operations, requested_mail_operations,
     review_sources, source_requester,
 };

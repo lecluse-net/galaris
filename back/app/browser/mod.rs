@@ -1,32 +1,24 @@
 use axum::{Json, Router, extract::State, http::HeaderMap, routing::get};
 use serde::Serialize;
 
-use crate::{
-    app::connection,
-    core::{
-        authorize,
-        http::{ApiError, AppState},
-        user::Actor,
-    },
-    modules::Module,
+use crate::app::connection;
+use crate::core::{
+    authorize,
+    http::{ApiError, AppState},
+    user::Actor,
 };
 
 mod network;
 mod render;
-pub(crate) use render::{render_browser,settings};
-pub(crate) mod search;
-pub(crate) mod session;
-pub(crate) mod tools;
-mod privileges;
+pub use render::{render_browser, settings};
+pub mod search;
+pub mod session;
+pub mod tools;
+pub mod ports;
 #[cfg(test)]
 mod tests;
 
-pub(crate) const MODULE: Module = Module {
-    privileges: privileges::DEFINITIONS,
-    ..Module::new("app.browser")
-};
-
-pub(crate) fn routes() -> Router<AppState> {
+pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/browser/status", get(status))
         .route(
@@ -57,4 +49,13 @@ async fn status(
     }))
 }
 
-pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");
+pub const TOOL_INVENTORY: &str = include_str!("tools.json");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserError {
+    InvalidRequest(&'static str),
+    Forbidden,
+    Unavailable(&'static str),
+    Protocol(&'static str),
+    Storage,
+}

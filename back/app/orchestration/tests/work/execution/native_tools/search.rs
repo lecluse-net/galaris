@@ -16,6 +16,10 @@ async fn postgres_work_search_web_requires_one_enabled_browser_and_rechecks_afte
     let mut tx = pool.begin().await?;
     let (claim, lease_token) = seed_work(&mut tx, WorkDriver::Internal).await?;
     let agent = claim.agent_id;
+    sqlx::query("UPDATE public.work SET data = jsonb_set(data, '{language}', to_jsonb('fr'::text)) WHERE id = $1")
+        .bind(claim.work_id)
+        .execute(&mut *tx)
+        .await?;
     let ctx = Context::Work { claim, lease_token };
     without_inherited_skills(&mut tx, &ctx, agent).await?;
     sqlx::query(
@@ -89,6 +93,7 @@ async fn postgres_work_search_web_requires_one_enabled_browser_and_rechecks_afte
     )
     .await?;
     assert_eq!(plan.snapshot()["endpoint"], "http://127.0.0.1:1/search");
+    assert_eq!(plan.snapshot()["locale"], "fr");
     let result = json!("Synthetic result");
     verify_receipt(&mut tx, &ctx, &definition.binding, &call, &result).await?;
     capabilities::write(

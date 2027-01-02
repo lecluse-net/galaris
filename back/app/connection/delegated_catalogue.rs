@@ -6,15 +6,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgConnection, Row, types::Json};
 
-use crate::app::services::management_read::{
-    effective_parameter_schema, is_sealed_connection_value,
-};
+use super::catalogue::catalogue;
 
 use super::parameters::{GlobalParam, definition, effective, is_password};
 
-pub(crate) const DEFAULT_LIMIT: i64 = 50;
+pub const DEFAULT_LIMIT: i64 = 50;
 
-pub(crate) fn list_schema() -> Value {
+pub fn list_schema() -> Value {
     serde_json::json!({
         "type":"object", "additionalProperties":false,
         "properties":{
@@ -28,7 +26,7 @@ pub(crate) fn list_schema() -> Value {
 }
 
 /// Executable schemas have different inputs from the administrative inventory.
-pub(crate) fn tool_schema(name: &str) -> Value {
+pub fn tool_schema(name: &str) -> Value {
     static INPUTS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
         serde_json::from_str(include_str!("delegated_inputs.json"))
             .expect("delegated connection tool schemas")
@@ -36,24 +34,24 @@ pub(crate) fn tool_schema(name: &str) -> Value {
     INPUTS[name].clone()
 }
 
-pub(crate) struct Filters<'a> {
-    pub(crate) service_code: Option<&'a str>,
-    pub(crate) agent_id: Option<i32>,
-    pub(crate) active: Option<bool>,
-    pub(crate) offset: i64,
-    pub(crate) limit: i64,
+pub struct Filters<'a> {
+    pub service_code: Option<&'a str>,
+    pub agent_id: Option<i32>,
+    pub active: Option<bool>,
+    pub offset: i64,
+    pub limit: i64,
 }
 
 #[derive(Serialize)]
-pub(crate) struct Page {
-    pub(crate) total: i64,
-    pub(crate) offset: i64,
-    pub(crate) limit: i64,
-    pub(crate) items: Vec<Account>,
+pub struct Page {
+    pub total: i64,
+    pub offset: i64,
+    pub limit: i64,
+    pub items: Vec<Account>,
 }
 
 #[derive(Deserialize, Serialize)]
-pub(crate) struct Account {
+pub struct Account {
     service_code: String,
     agent_id: i32,
     active: bool,
@@ -72,7 +70,7 @@ struct ScopedAccount {
 
 /// `None` is reserved for the signed-in caller's live global delegation.
 /// The count and pagination use the same scope and the same SQL snapshot.
-pub(crate) async fn list(
+pub async fn list(
     db: &mut PgConnection,
     scoped_agent_ids: Option<&[i32]>,
     filters: Filters<'_>,
@@ -120,7 +118,7 @@ pub(crate) async fn list(
 
 /// Check only the identities disclosed in a sealed page. A changed filter,
 /// activation flag or order does not invalidate a previously authorized read.
-pub(crate) async fn visible_accounts(
+pub async fn visible_accounts(
     db: &mut PgConnection,
     members: Option<&[i32]>,
     items: &Value,
@@ -162,7 +160,7 @@ pub(crate) async fn visible_accounts(
 /// Read only the alias for each Mail connection already admitted to the page.
 /// Keep its protocol declarations and candidate values in one SQL snapshot so
 /// a concurrent change cannot classify a password as a public mailbox address.
-pub(crate) async fn mail_addresses(
+pub async fn mail_addresses(
     db: &mut PgConnection,
     ids: &[i32],
 ) -> Result<BTreeMap<i32, String>, sqlx::Error> {
@@ -190,7 +188,7 @@ pub(crate) async fn mail_addresses(
         let name: &str = row.try_get("name")?;
         // Malformed settings must hide the optional alias without returning
         // the malformed row or making the scoped account catalogue unusable.
-        let Ok(schema) = effective_parameter_schema(&row) else {
+        let Ok(schema) = (catalogue().schema)(&row) else {
             continue;
         };
         let Some(declaration) = definition(&schema, name).filter(|entry| !is_password(entry))
@@ -225,12 +223,12 @@ fn valid_email(value: &str) -> bool {
         && !value
             .chars()
             .any(|ch| ch.is_control() || ch.is_whitespace())
-        && !is_sealed_connection_value(value)
+        && !(catalogue().sealed)(value)
 }
 
 /// Account lookup after AgentAdmin has locked the target's management scope.
 /// An inactive account still participates in disambiguation.
-pub(crate) async fn selected(
+pub async fn selected(
     db: &mut PgConnection,
     agent: i32,
     service: i32,
@@ -259,7 +257,7 @@ pub(crate) async fn selected(
     })
 }
 
-pub(crate) async fn masked_locals(
+pub async fn masked_locals(
     db: &mut PgConnection,
     agent: i32,
     service: i32,

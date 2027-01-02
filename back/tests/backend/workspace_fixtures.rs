@@ -17,3 +17,7 @@ pub(crate) async fn read_contact(
     tx.commit().await.unwrap();
     result
 }
+
+pub(crate) fn administration_routes() -> axum::Router<AppState> {
+    connection::test_routes("https://app.example.invalid".into()).merge(crate::app::services::routes())
+}

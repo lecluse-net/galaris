@@ -122,7 +122,7 @@ async fn postgres_provider_pricing_does_not_overwrite_a_newer_model_edit() {
         .await
         .ok()
         .unwrap();
-    let catalog = models_dev::Catalog::for_test(&base);
+    let catalog = CATALOG.for_test(&base);
     let rates = collect(&state, &connection, &jobs, &catalog).await;
     assert_eq!(
         rates.len(),
@@ -279,7 +279,7 @@ async fn exercise_catalogue_prices(state: &AppState, provider: i32, marker: &str
         }),
     );
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let catalog = models_dev::Catalog::for_test(&endpoint);
+    let catalog = CATALOG.for_test(&endpoint);
     let connection = provider_admin::read(&state.pool, provider).await.unwrap();
     let jobs: Vec<_> = claim(state, "UTC")
         .await

@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(galaris_server)]
 #[tokio::test]
 async fn only_watched_work_and_listener_recovery_wake_the_batch() {
     let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
@@ -8,7 +9,7 @@ async fn only_watched_work_and_listener_recovery_wake_the_batch() {
     let owner = (work, Uuid::new_v4(), 17, 4);
     let mut controls = Controls::default();
     controls.subscribe(&pool, &[owner]);
-    let crate::core::websocket::Wakeup::Observer(observe, _) = work::control_wakeup() else {
+    let crate::core::websocket::Wakeup::Observer(observe, _) = crate::browser_control_wakeup() else {
         unreachable!()
     };
     let event = json!({"id":work});

@@ -1,7 +1,7 @@
 //! Read-only discovery for a connection already authorized by the caller.
 use super::journal::decrypt;
 use crate::{
-    app::{connection::calendar_oauth, services::calendar},
+    app::{connection::calendar_oauth, calendar::connection as calendar},
     bridge::calendar::{
         Provider,
         transport::{self, Authorization, Request},

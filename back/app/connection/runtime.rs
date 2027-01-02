@@ -6,21 +6,21 @@ use sqlx::{FromRow, PgConnection, types::Json};
 use super::parameters::{self, GlobalParams, LocalParams};
 use crate::core::crypto::Encryption;
 
-pub(crate) use super::parameters::{MANAGEMENT_SCOPE, WORK_DELEGATION_SCOPE};
+pub use super::parameters::{MANAGEMENT_SCOPE, WORK_DELEGATION_SCOPE};
 mod mail;
 mod protocols;
-pub(crate) use mail::{
+pub use mail::{
     active_agent_mail_values, active_mail_agent, indexed_mail_account, mail_accounts,
     mail_values, managed_mail_account, personal_mail_account, scheduled_mail_account,
 };
-pub(crate) use protocols::{
+pub use protocols::{
     FILE_PROTOCOL_VALUES_SQL, ProtocolValues, browser_policy, carddav_stamp, carddav_values, file_diagnostic, file_share_values, file_share_values_many,
     lock_console_account, lock_file_account, lock_index_account, managed_mailboxes, routes_mail,
     personal_file_account, selected_console, values_for_external_accounts,
 };
 
 /// Presentation context only. Tool admission still resolves the account and checks grants.
-pub(crate) async fn active_service_codes(
+pub async fn active_service_codes(
     db: &mut PgConnection,
     agent: i32,
 ) -> Result<Vec<String>, sqlx::Error> {
@@ -42,8 +42,8 @@ pub(super) const VALUE_COLUMNS: &str = "s.connection_schema AS schema, s.global_
               FROM public.connection_params p WHERE p.connection_id=c.id), '{}') AS locals";
 
 #[derive(FromRow)]
-pub(crate) struct ConnectionValues {
-    pub(crate) schema: Value,
+pub struct ConnectionValues {
+    pub schema: Value,
     globals: Option<sqlx::types::Json<Option<GlobalParams>>>,
     locals: sqlx::types::Json<LocalParams>,
 }
@@ -63,18 +63,18 @@ impl ConnectionValues {
         })
     }
 
-    pub(crate) fn is_secret(&self, name: &str) -> bool {
+    pub fn is_secret(&self, name: &str) -> bool {
         parameters::definition(&self.schema, name).is_some_and(parameters::is_password)
     }
 
-    pub(crate) fn management_scope(&self) -> Option<&str> {
+    pub fn management_scope(&self) -> Option<&str> {
         self.locals
             .0
             .get(MANAGEMENT_SCOPE)
             .and_then(Option::as_deref)
     }
 
-    pub(crate) fn effective_value(
+    pub fn effective_value(
         &self,
         name: &str,
         encryption: Option<&Encryption>,
@@ -101,20 +101,20 @@ impl ConnectionValues {
 /// A saved Mail account for an authorized human's connection editor. The
 /// connection may be inactive so that it can be configured before activation.
 /// The caller checks the web session and CONNECTION_EDIT in this transaction.
-pub(crate) struct ManagedMailAccount {
-    pub(crate) agent_id: i32,
-    pub(crate) service_id: i32,
-    pub(crate) code: String,
-    pub(crate) multiple: bool,
-    pub(crate) active: bool,
-    pub(crate) protocol: Value,
-    pub(crate) values: ConnectionValues,
+pub struct ManagedMailAccount {
+    pub agent_id: i32,
+    pub service_id: i32,
+    pub code: String,
+    pub multiple: bool,
+    pub active: bool,
+    pub protocol: Value,
+    pub values: ConnectionValues,
 }
 
 /// Outer None means an inaccessible agent. An empty inner result means no
 /// matching account or an ambiguous choice. Always lock the chosen account
 /// again through managed_mail_account before using any settings.
-pub(crate) async fn managed_mail_candidate(
+pub async fn managed_mail_candidate(
     db: &mut PgConnection,
     agent: i32,
     owner: Option<i32>,
@@ -138,7 +138,7 @@ pub(crate) async fn managed_mail_candidate(
 
 /// Navigation signal only. An absent owner is reserved for callers that
 /// already checked global Agent management rights. No parameters are loaded.
-pub(crate) async fn has_active_mail_account_for_owner(
+pub async fn has_active_mail_account_for_owner(
     db: &mut PgConnection,
     owner: Option<i32>,
     viewer: i32,
@@ -161,7 +161,7 @@ pub(crate) async fn has_active_mail_account_for_owner(
     .await
 }
 
-pub(crate) async fn values_for_active_account(
+pub async fn values_for_active_account(
     db: &mut PgConnection,
     connection_id: i32,
     agent_id: i32,
@@ -181,7 +181,7 @@ pub(crate) async fn values_for_active_account(
     .await
 }
 
-pub(crate) async fn account_values(
+pub async fn account_values(
     db: &mut PgConnection,
     connection_id: i32,
     agent_id: Option<i32>,
@@ -209,7 +209,7 @@ pub(crate) async fn account_values(
 
 /// A Console account is resolved by its stable key and current agent, never by
 /// hostname, position in a list or parameters supplied by the requester.
-pub(crate) async fn values_for_active_console(
+pub async fn values_for_active_console(
     db: &mut PgConnection,
     connection_id: i32,
     agent_id: i32,
@@ -238,7 +238,7 @@ pub(super) async fn console_values(
 
 /// Only seed missing integrated accounts. An administrator may have disabled
 /// one or selected another account. Neither decision is a default.
-pub(crate) async fn seed_optional_connections(
+pub async fn seed_optional_connections(
     db: &mut PgConnection,
     agent_ids: &[i32],
     services: &[&str],
@@ -264,7 +264,7 @@ pub(crate) async fn seed_optional_connections(
 
 /// Preserve explicit channel settings before reactivating a disabled Chat
 /// account. The caller has validated the mandatory Services as one set.
-pub(crate) async fn ensure_system_connections(
+pub async fn ensure_system_connections(
     db: &mut PgConnection,
     services: &[i32],
     chat_id: i32,
@@ -306,7 +306,7 @@ pub(crate) async fn ensure_system_connections(
 
 /// Classify a target before choosing the tool-specific authorization path.
 /// An inactive account still belongs to the same Service.
-pub(crate) async fn lock_service_code(
+pub async fn lock_service_code(
     db: &mut PgConnection,
     connection: i32,
 ) -> Result<Option<String>, sqlx::Error> {
@@ -321,7 +321,7 @@ pub(crate) async fn lock_service_code(
 
 /// Bind one active account after the caller has locked the agent's identity
 /// and acquired the advisory lock for this Service. A rename also invalidates it.
-pub(crate) async fn lock_active_account(
+pub async fn lock_active_account(
     db: &mut PgConnection,
     agent: i32,
     service: i32,
@@ -346,7 +346,7 @@ pub(crate) async fn lock_active_account(
 impl ConnectionValues {
     /// Canonical effective values for a stored Mail approval. Never sent to
     /// the provider or returned by a route. Unknown local settings fail closed.
-    pub(crate) fn consent_parameters(&self, key: &Encryption) -> Option<Value> {
+    pub fn consent_parameters(&self, key: &Encryption) -> Option<Value> {
         let mut runtime = serde_json::Map::new();
         for name in self.schema["params"].as_object()?.keys() {
             if let Some(value) = self.effective_value(name, Some(key)).ok()? {

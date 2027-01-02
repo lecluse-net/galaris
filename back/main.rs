@@ -90,6 +90,7 @@ mod workspace_fixtures;
 async fn main() -> Result<ExitCode, Box<dyn Error>> {
     #[cfg(composed_parameters)]
     params::definitions::install_catalogue(PARAMETER_CATALOGUE);
+    bind_connection_sources();
     let arguments: Vec<String> = env::args().skip(1).collect();
     if arguments == ["build-dbadmin-reference"] {
         modules::database::build_reference().await?;
@@ -695,6 +696,7 @@ fn bind_domain_adapters() {
     static BIND: std::sync::Once = std::sync::Once::new();
     BIND.call_once(|| {
         use app::{contact::reference::on_replacement, image::native as image, multimedia::provider as media};
+        bind_browser_adapters();
         app::plugin::SERVICE_CATALOGUE.set(app::plugin::ServiceCatalogue {
             parse: app::services::parse_catalogue_yaml,
             preset: app::services::catalogue_preset,
@@ -1933,6 +1935,39 @@ fn subscribe_response_events() {
     });
 }
 
+impl app::connection::catalogue::EmbeddingModel for app::inference::configured_embeddings::ConfiguredEmbedding {
+    fn key(&self) -> String { self.key() }
+    fn code(&self) -> &str { self.code() }
+    fn embed<'a>(
+        &'a self, key: Option<&'a core::crypto::Encryption>, texts: Vec<String>,
+    ) -> core::events::Reply<'a, Result<Vec<Vec<f32>>, ()>> {
+        Box::pin(async move { self.embed(key, texts).await.map_err(|_| ()) })
+    }
+}
+
+fn bind_connection_sources() {
+    use app::connection::catalogue::{EmbeddingModel, SOURCES, Sources};
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        SOURCES.set(Sources {
+            services: app::services::connection_source::SOURCE,
+            configured_tools: |code, calendar, mail| modules::configured_tools(code, calendar, mail).collect(),
+            embedding: |db| Box::pin(async move {
+                Ok(app::inference::configured_embeddings::current(db).await?
+                    .map(|model| Box::new(model) as Box<dyn EmbeddingModel>))
+            }),
+            calendar_endpoint: app::calendar::oauth_transport::endpoint,
+            calendar_exchange: |url, resource, form| Box::pin(
+                app::calendar::oauth_transport::exchange(url, resource, form)
+            ),
+            shared_files: modules::SHARED_FILES,
+            file_protocols: modules::FILE_PROTOCOLS,
+            room_aliases: modules::ROOM_ALIASES,
+            room_protocol: modules::ROOM_PROTOCOL,
+        }).unwrap_or_else(|_| panic!("connection sources already bound"));
+    });
+}
+
 fn bind_administration() {
     use app::connection::diagnostics as probes;
     use app::services::team_directory::approval::inspection::{TRACE_READERS, TraceReaders};
@@ -1984,4 +2019,59 @@ fn subscribe_process_events() {
         bridge::n8n::subscribe();
         app::orchestration::work::scheduled_admission::subscribe();
     });
+}
+
+#[cfg(test)]
+use app::work::control_wakeup as browser_control_wakeup;
+
+impl app::browser::ports::Control for app::work::Control {
+    fn changed(&mut self) -> core::events::Reply<'_, ()> {
+        Box::pin(self.changed())
+    }
+}
+
+fn bind_browser_adapters() {
+    use app::{browser::{BrowserError, ports}, file_share::managed, messenger::requests, work};
+    ports::SUBSCRIBE.set(|pool, id| Box::new(work::Control::subscribe(pool, id)))
+        .expect("Browser controls already bound");
+    ports::ACTIVE.subscribe(|(pool, owners)| Box::pin(work::active_browser_owners(pool, owners)))
+        .expect("Browser owners already bound");
+    ports::LANGUAGE.subscribe(|(db, id)| Box::pin(work::browser_search_language(db, id)))
+        .expect("Browser search language already bound");
+    ports::DECISIONS.subscribe(|(tx, agent, manager, keys)| {
+        Box::pin(requests::decisions(tx, agent, manager, keys))
+    }).expect("Browser decisions already bound");
+    ports::ASK.subscribe(|(tx, permission)| {
+        Box::pin(requests::request_permission(tx, requests::Request {
+            agent: permission.agent,
+            manager: permission.manager,
+            key: permission.key,
+            language: permission.language,
+            question: permission.question,
+            always: permission.always,
+        }))
+    }).expect("Browser permission requests already bound");
+    ports::STORE_CAPTURE.subscribe(|(tx, capture)| Box::pin(async move {
+        let root = core::storage::configured_file_root().ok_or(BrowserError::Storage)?;
+        managed::create(tx, &root, managed::Create {
+            id: capture.id,
+            agent_id: capture.agent_id,
+            name: capture.name,
+            media_type: capture.media_type,
+            content: capture.content,
+        }).await.map_err(|_| BrowserError::Storage)
+    })).expect("Browser capture storage already bound");
+}
+
+impl From<app::browser::BrowserError> for app::inference::contracts::InferenceError {
+    fn from(error: app::browser::BrowserError) -> Self {
+        use app::browser::BrowserError;
+        match error {
+            BrowserError::InvalidRequest(detail) => Self::InvalidRequest(detail),
+            BrowserError::Forbidden => Self::Forbidden,
+            BrowserError::Unavailable(detail) => Self::Unavailable(detail),
+            BrowserError::Protocol(detail) => Self::Protocol(detail),
+            BrowserError::Storage => Self::Storage,
+        }
+    }
 }

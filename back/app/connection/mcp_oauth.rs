@@ -10,7 +10,7 @@ use sqlx::{PgConnection, PgPool};
 mod refresh;
 pub(super) use refresh::request_grant;
 #[derive(Clone)]
-pub(crate) struct Lease {
+pub struct Lease {
     connection: i32,
     agent: i32,
     service: i32,
@@ -28,15 +28,15 @@ impl PartialEq for Lease {
 impl Eq for Lease {}
 
 impl Lease {
-    pub(crate) fn fingerprint(&self) -> [u8; 32] {
+    pub fn fingerprint(&self) -> [u8; 32] {
         Sha256::digest(self.saved.as_bytes()).into()
     }
 
-    pub(crate) fn live(&self) -> bool {
+    pub fn live(&self) -> bool {
         self.expires_at
             .is_none_or(|expires| expires > chrono::Utc::now().timestamp() as f64 + 30.0)
     }
-    pub(crate) async fn valid(&self, pool: &PgPool) -> bool {
+    pub async fn valid(&self, pool: &PgPool) -> bool {
         self.live()
             && sqlx::query_scalar(
                 "SELECT EXISTS(SELECT FROM public.connection_oauth o
@@ -52,7 +52,7 @@ impl Lease {
             .await
             .unwrap_or(false)
     }
-    pub(crate) async fn invalidate(&self, pool: &PgPool) {
+    pub async fn invalidate(&self, pool: &PgPool) {
         if sqlx::query("UPDATE public.connection_oauth SET \"grant\"=$3 WHERE connection_id=$1 AND \"grant\"=$2")
             .bind(self.connection).bind(&self.saved).bind(&self.invalidated).execute(pool).await.is_err(){
             tracing::warn!("Failed to invalidate rejected MCP authorization");
@@ -60,7 +60,7 @@ impl Lease {
     }
 }
 
-pub(crate) async fn load(
+pub async fn load(
     db: &mut PgConnection,
     key: &Encryption,
     connection: i32,
