@@ -180,3 +180,26 @@ pub(crate) async fn authorize_project_report(
     .await.map_err(|_| InferenceError::Storage)?;
     (rows.len() == ids.len()).then_some(()).ok_or(InferenceError::Forbidden)
 }
+
+/// Only the newly admitted draft may enter the initial Work queue. The worker
+/// sees the request and its project attribution together after commit.
+pub(crate) async fn enqueue_project_work(
+    db: &mut PgConnection,
+    launch: crate::app::project::work::Launch,
+) -> Result<(), sqlx::Error> {
+    sqlx::query_scalar::<_, Uuid>(
+        "UPDATE public.work
+         SET data = jsonb_set(data, '{native_initial}', $4)
+         WHERE id=$1 AND project_task_id=$2 AND requester_user_id=$3
+           AND status='CREATE' AND NOT paused AND attempt_count=0
+           AND NOT (data ? 'native_initial')
+         RETURNING id",
+    )
+    .bind(launch.work)
+    .bind(launch.task)
+    .bind(launch.user)
+    .bind(json!({"user":launch.user, "role":launch.role}))
+    .fetch_one(db)
+    .await?;
+    Ok(())
+}

@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::{share, orchestration::work};
+use crate::app::share;
 
 /// A visible task can still be read-only. Determine both the write right
 /// and inherited project from one current graph, without loading the task.
@@ -178,7 +178,7 @@ pub(super) async fn tasks(
         Value::Null
     };
     target.insert("sharing".into(), sharing);
-    let report = work::project_report(db, a.user, a.agent, id, a.work_read, a.global).await?;
+    let report = work::report(db, a, id).await?;
     target.insert("report".into(), report);
     Ok(task)
 }

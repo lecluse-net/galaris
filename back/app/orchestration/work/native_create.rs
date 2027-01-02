@@ -291,7 +291,7 @@ pub(super) async fn create_in(
     }
     if body.paused {
         data["pause_reasons"] = json!(["user"]);
-    } else {
+    } else if task.is_none() {
         // Only direct, unpaused native submissions opt into automatic launch.
         // A selected role must not acquire permissions from a different role.
         data["native_initial"] = json!({"user":user_id,"role":role_id});
@@ -320,6 +320,10 @@ pub(super) async fn create_in(
     .bind(initial_effort)
     .execute(&mut **tx)
     .await?;
+    if let Some(task) = task.filter(|_| !body.paused) {
+        use crate::app::project::work::{Launch, launch};
+        launch(tx, Launch { task, work: id, user: user_id, role: role_id }).await?;
+    }
     crate::core::websocket::notify(tx, "task.create", None, json!({"id":id})).await?;
     Ok(id)
 }

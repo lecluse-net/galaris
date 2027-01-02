@@ -41,7 +41,7 @@ mod native_timing;
 pub(crate) use native_timing::round_timings;
 pub(crate) mod progress;
 mod project;
-pub(crate) use project::{attach_project, authorize_project_report, project_report};
+pub(crate) use project::{attach_project, authorize_project_report, enqueue_project_work, project_report};
 
 pub(crate) use native_read::{
     MemoryCapture, inspect_workflow_work_items, lock_execution_evidence, memory_capture,

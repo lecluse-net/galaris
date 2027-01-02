@@ -2310,6 +2310,20 @@ fn bind_pdf_reader() {
 }
 
 fn bind_project_and_repository_events() {
+    use app::{orchestration::work, project::work as project};
+
+    project::LAUNCH.subscribe(|(db, launch)| Box::pin(work::enqueue_project_work(db, launch)))
+        .expect("project Work launch already bound");
+    project::ATTACH.subscribe(|(db, scope, id)| Box::pin(work::attach_project(
+        db, scope.user, scope.agent, scope.task, id, scope.allowed, scope.global,
+    ))).expect("project Work attachment already bound");
+    project::REPORT.subscribe(|(db, scope)| Box::pin(work::project_report(
+        db, scope.user, scope.agent, scope.task, scope.allowed, scope.global,
+    ))).expect("project Work report already bound");
+    project::AUTHORIZE_REPORT.subscribe(|(db, agent, task, ids)| {
+        Box::pin(work::authorize_project_report(db, agent, task, ids))
+    }).expect("project Work report authorization already bound");
+
     app::code::presentation::CURRENT_FOR_DISPLAY.subscribe(|(tx, round, room, user)| {
         Box::pin(app::conversation::current_for_display(tx, round, room, user))
     }).expect("repository display authorization already bound");

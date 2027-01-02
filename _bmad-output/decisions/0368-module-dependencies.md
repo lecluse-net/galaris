@@ -582,6 +582,19 @@ Le bridge Hugging Face vérifie les types concrets et le refus des requêtes
 sans jeton. Le serveur raccorde les adresses locales des tests d’embeddings
 et assemble le scénario de fournisseur signé qui vérifie aussi Onboarding.
 
+## Lancement de Work depuis Project et accès croisés — 1er janvier 2027
+
+Pour une nouvelle soumission liée à une tâche, Project vérifie les droits sur
+la tâche et émet `project.launch_work` si le Work doit démarrer. Orchestration
+inscrit la demande dans la file durable existante avec le demandeur et le rôle
+sélectionné. La création, le lien et la mise en file utilisent la même transaction.
+Le worker ne voit la demande qu’après validation de cette transaction.
+Un brouillon en pause et un simple rattachement ne lancent rien.
+
+Project demande séparément le rattachement, le rapport et la vérification des
+droits sur les Works cités dans le rapport. Le serveur raccorde chaque demande
+à un seul répondant. Les autorisations et les calculs restent chez leur propriétaire.
+
 Console partage le décodage des chemins avec Code et File Share. Avant
 l’affichage d’un dépôt, Code demande à Conversation de vérifier le tour courant.
 Conversation demande à Topic de verrouiller le sujet avant de verrouiller le tour.

@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    app::{share, topic, orchestration::work},
+    app::{share, topic},
     core::editorial::fragment::{Profile, normalize_fragment},
 };
 
@@ -472,16 +472,7 @@ pub(super) async fn mutate(
                 }
             }
             "work" => {
-                work::attach_project(
-                    db,
-                    a.user,
-                    a.agent,
-                    id,
-                    required(&p["work_id"])?,
-                    a.work_edit,
-                    a.global,
-                )
-                .await?
+                work::attach(db, a, id, required(&p["work_id"])?).await?
             }
             _ => return Err(invalid()),
         }

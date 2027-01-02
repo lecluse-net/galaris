@@ -190,6 +190,7 @@ Pour les commandes du Chat, voir le [contrat de relance](../../../../back/app/or
 | Réf. | Dates | Statut | Consigne |
 |---|---|---|---|
 | R056 | 07/12 | Adaptée | Nommer l’unité d’exécution Work. Conserver les contrats de compatibilité et le nom des tâches métier de Project. |
+| R208 | 01/01/2027 | Active | Project émet une demande de lancement pour un Work soumis depuis une tâche. Orchestration inscrit le lancement dans la file durable, sans dépendance de Project vers Orchestration. Un rattachement de Work existant ne déclenche pas de lancement. |
 | R054 | 05/07 · 23/12 · 29/12 · 01/01/2027 | Adaptée | Lors d’une reprise, utiliser le point durable si le pilote le permet. Distinguer levée de pause, attente automatique et relance explicite (R141). Ne pas relancer indistinctement les descendants. |
 | R055 | 22/08 | Active | Ne jamais relancer spontanément un Work terminé, même après un redémarrage ou un événement tardif. |
 | R141 | 29/12 | Active | À la demande explicite de l’utilisateur, poursuivre le Work ou le round s’il est en pause et lancer une nouvelle tentative dans tout autre état, même après un succès ou des actions abouties. Conserver droits et historique. Pour la reprise automatique, voir R055. |

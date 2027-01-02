@@ -57,6 +57,7 @@ async fn postgres_project_directory_rechecks_agent_grants_and_each_action()
     ).bind(&title).bind(user).bind(project).fetch_all(&mut *tx).await?;
     ids.sort_unstable();
     let id = ids[0];
+    check_existing_work_link(&mut tx, user, agent, id).await?;
 
     // Ownership by the manager does not grant the agent access.
     assert!(agent_projects(&mut tx, agent, None, &title, 0, 2).await.unwrap().is_empty());
@@ -169,4 +170,32 @@ async fn postgres_project_directory_rechecks_agent_grants_and_each_action()
         ));
     }
     tx.rollback().await
+}
+
+async fn check_existing_work_link(
+    tx: &mut Tx<'_>, user: i32, agent: i32, task: i32,
+) -> Result<(), sqlx::Error> {
+    use crate::app::project::work;
+
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.work(id,label,agent_id,requester_user_id,ai,cost,status,data)
+         VALUES ($1,'Existing draft',$2,$3,false,0,'CREATE','{}')",
+    ).bind(id).bind(agent).bind(user).execute(&mut **tx).await?;
+    let mut caller = Caller { user: Some(user), ..Default::default() };
+    assert!(work::attach(tx, &caller, task, id).await.is_err());
+    caller.work_edit = true;
+    work::attach(tx, &caller, task, id).await.unwrap();
+    assert!(work::attach(tx, &caller, task, id).await.is_err());
+    let data: Value = sqlx::query_scalar("SELECT data FROM public.work WHERE id=$1")
+        .bind(id).fetch_one(&mut **tx).await?;
+    assert!(data.get("native_initial").is_none());
+    let hidden = work::report(tx, &caller, task).await.unwrap();
+    assert!(hidden["works"].as_array().unwrap().is_empty());
+    caller.work_read = true;
+    let visible = work::report(tx, &caller, task).await.unwrap();
+    assert_eq!(visible["works"][0]["id"], id.to_string());
+    assert!(matches!(work::authorize_project_report(tx, agent, task, &[id]).await,
+        Err(InferenceError::Forbidden)));
+    Ok(())
 }

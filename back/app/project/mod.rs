@@ -24,6 +24,7 @@ mod router;
 #[cfg(test)]
 mod tests;
 mod write;
+pub(crate) mod work;
 
 pub(crate) use read::{attach_work, chat_readers, lock_editable_task};
 pub(crate) use router::{EVENTS, routes};
