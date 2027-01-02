@@ -1,6 +1,11 @@
 use crate::modules::Module;
 
 pub(crate) mod activity;
+type TopicUpdate<'a> = (&'a mut sqlx::PgConnection, uuid::Uuid, &'a [uuid::Uuid], i32, i32, uuid::Uuid);
+pub(crate) static LINKED_WORK_TOPIC: crate::core::events::Request<
+    for<'a> fn(TopicUpdate<'a>) -> crate::core::events::Reply<'a, Result<(), sqlx::Error>>,
+> = crate::core::events::Request::new("conversation.linked_work_topic");
+
 mod inspection;
 pub(crate) use inspection::inspect_round;
 pub(crate) mod approval_wait;
@@ -16,7 +21,7 @@ mod models;
 mod monitoring;
 mod rounds;
 pub(crate) use rounds::{
-    apply_live_topic, current_for_display, delete_round_in, interrupt_voice_rounds,
+    LOCK_TOPIC, apply_live_topic, current_for_display, delete_round_in, interrupt_voice_rounds,
     lock_voice_rounds, memory_scope, message_rounds, move_topic_items,
     reassign_retired_topic, replace_contact_reference, round_requester, round_sources,
     subscribe_to_process, voice_rounds, work_rounds,

@@ -1,3 +1,4 @@
+pub(crate) mod adapters;
 pub(crate) mod mail;
 pub(crate) mod mail_tools;
 use crate::modules::Module;
@@ -201,7 +202,7 @@ pub(crate) async fn retained_chat_files(
 }
 
 pub(crate) fn webhook_routes() -> axum::Router<crate::core::http::AppState> {
-    use crate::bridge::{one_bot, whatsapp};
+    use adapters::{one_bot, whatsapp};
 
     axum::Router::new()
         .route("/api/whatsapp/webhook", whatsapp::global_webhook())

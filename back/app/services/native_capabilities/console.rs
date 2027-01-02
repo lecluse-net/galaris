@@ -59,5 +59,20 @@ pub(crate) async fn probe(
     agent: i32,
 ) -> Result<crate::app::console::Probe, InferenceError> {
     let account = status_account(tx, agent).await?;
-    crate::app::console::Probe::from_account(tx, key, agent, account).await
+    crate::app::console::Probe::from_account(tx, key, agent, account).await.map_err(command_error)
+}
+
+pub(crate) fn command_error(error: crate::app::console::CommandError) -> InferenceError {
+    use crate::app::console::CommandError;
+    match error {
+        CommandError::Forbidden => InferenceError::Forbidden,
+        CommandError::InvalidArguments => InferenceError::InvalidRequest(
+            "Invalid Console command or session arguments.",
+        ),
+        CommandError::OutcomeUnknown => InferenceError::Unavailable(
+            "SSH command outcome unknown. Inspect the original operation before retrying.",
+        ),
+        CommandError::Storage => InferenceError::Storage,
+        CommandError::Cancelled => InferenceError::Cancelled,
+    }
 }

@@ -179,7 +179,7 @@ pub(crate) fn owns(
         })
 }
 
-pub(crate) async fn authorize(
+pub(crate) async fn lock_input(
     tx: &mut Tx<'_>,
     id: Uuid,
     request: &InferenceRequest,

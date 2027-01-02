@@ -5,7 +5,6 @@ use crate::app::{
         AIMessage, AIResult, AgentEvent, AgentStream, InferenceError, PromptMessage, PromptRole,
         Usage, UsageQuality,
     },
-    harnesses::configuration::ExecutionPolicy,
     inference::transport::provider_transport,
 };
 use serde_json::{Value, json};
@@ -55,6 +54,17 @@ pub(crate) struct WorkIdentity {
     pub work: uuid::Uuid,
     pub run: uuid::Uuid,
 }
+/// Only the wire limits and deadlines used by this transport.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ExecutionPolicy {
+    pub stream_close_timeout_seconds: f64,
+    pub execution_timeout_seconds: Option<f64>,
+    pub idle_timeout_seconds: Option<f64>,
+    pub max_message_bytes: u64,
+    pub max_result_bytes: u64,
+    pub max_stream_bytes: u64,
+}
+
 pub(crate) struct Transport {
     pub work_identity: Option<WorkIdentity>,
     pub base: String,

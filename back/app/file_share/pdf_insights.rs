@@ -1,7 +1,7 @@
 //! Content-only PDF derivatives. A receipt does not authorize either publication
 //! or retrieval. Text and pixels stay in the local managed-file domain.
 use super::ManagedDownload;
-use crate::app::image::pdf;
+use super::pdf_reader as pdf;
 use crate::core::{http::ApiError, storage};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};

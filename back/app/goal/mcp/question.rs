@@ -6,7 +6,7 @@ use crate::app::{
         self,
         process_choices::{Participant, Recipient},
     },
-    services::native_capabilities as caps,
+    goal::access::access,
     orchestration::work::scheduled_admission::referrer,
 };
 use serde_json::Map;
@@ -83,7 +83,7 @@ impl Question {
           AND w.data->'native_goal_admission'=jsonb_build_object('schema_version','galaris.goal-work-admission/v1','goal_id',g.id,'cycle_id',c.id)
         FOR SHARE OF a,c FOR NO KEY UPDATE OF g,w")
             .bind(work).bind(agent).bind(executing).bind(referrer::OWNER).bind(number).bind(external::PROTOCOLS).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
-        let grant = caps::referrer_account(tx, agent).await?;
+        let grant = (access().referrer)(tx, agent).await?;
         let recipient = if scope.platform != "internal" {
             Destination::External(external::Route::lock(tx, agent, work, external::Recipient {
                 account: scope.account, peer: &scope.peer, platform: &scope.platform, user: scope.user,

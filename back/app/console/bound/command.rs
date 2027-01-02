@@ -4,11 +4,7 @@
 
 use super::{BoundConsole, ConsoleError, sftp};
 use crate::{
-    app::{
-        console::{native, transport},
-        inference::contracts::InferenceError,
-        console::tools::Operation,
-    },
+    app::console::{native, tools::Operation, transport},
     core::crypto::Encryption,
 };
 use serde::Deserialize;
@@ -29,12 +25,15 @@ mod standard;
 mod tests;
 use sftp::ReadError;
 
-const DENIED: InferenceError = InferenceError::Forbidden;
-const INVALID: InferenceError =
-    InferenceError::InvalidRequest("Invalid Console command or session arguments.");
-const UNKNOWN: InferenceError = InferenceError::Unavailable(
-    "SSH command outcome unknown. Inspect the original operation before retrying.",
-);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommandError {
+    Forbidden,
+    InvalidArguments,
+    OutcomeUnknown,
+    Storage,
+    Cancelled,
+}
+
 #[derive(Clone)]
 pub(crate) enum CommandRequest {
     Launch {
@@ -57,24 +56,24 @@ pub(crate) enum CommandRequest {
 }
 
 impl CommandRequest {
-    pub(crate) fn parse(op: Operation, input: &Value) -> Result<Self, InferenceError> {
-        let args = input.as_object().ok_or(INVALID)?;
+    pub(crate) fn parse(op: Operation, input: &Value) -> Result<Self, CommandError> {
+        let args = input.as_object().ok_or(CommandError::InvalidArguments)?;
         let schema = op.schema();
         if args
             .keys()
             .any(|key| schema["properties"].get(key).is_none())
         {
-            return Err(INVALID);
+            return Err(CommandError::InvalidArguments);
         }
-        let text = |name: &str| input[name].as_str().ok_or(INVALID);
-        let target = || text("run_id")?.trim().parse::<Uuid>().map_err(|_| INVALID);
+        let text = |name: &str| input[name].as_str().ok_or(CommandError::InvalidArguments);
+        let target = || text("run_id")?.trim().parse::<Uuid>().map_err(|_| CommandError::InvalidArguments);
         Ok(match op {
             Operation::Exec | Operation::Start => {
                 let command = text("command")?;
                 let cwd = match &input["cwd"] {
                     Value::Null => ".".to_owned(),
                     value => {
-                        let path = value.as_str().ok_or(INVALID)?;
+                        let path = value.as_str().ok_or(CommandError::InvalidArguments)?;
                         if path.trim().is_empty() {
                             ".".to_owned()
                         } else {
@@ -89,7 +88,7 @@ impl CommandRequest {
                         .components()
                         .any(|part| part == Component::ParentDir)
                 {
-                    return Err(INVALID);
+                    return Err(CommandError::InvalidArguments);
                 }
                 let timeout = match &input["timeout_s"] {
                     Value::Null => None,
@@ -98,7 +97,7 @@ impl CommandRequest {
                             .as_f64()
                             .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
                             .filter(|t| !t.is_zero())
-                            .ok_or(INVALID)?,
+                            .ok_or(CommandError::InvalidArguments)?,
                     ),
                 };
                 Self::Launch {
@@ -115,7 +114,7 @@ impl CommandRequest {
                     Some(Value::Null) => 0,
                     Some(value) if value.is_i64() || value.is_u64() => value.as_u64().unwrap_or(0),
                     Some(value) => {
-                        value.as_f64().filter(|n| n.fract() == 0.0).ok_or(INVALID)? as u64
+                        value.as_f64().filter(|n| n.fract() == 0.0).ok_or(CommandError::InvalidArguments)? as u64
                     }
                 },
             },
@@ -152,29 +151,29 @@ impl CommandPlan {
         work: Uuid,
         operation: Uuid,
         request: CommandRequest,
-    ) -> Result<Self, InferenceError> {
+    ) -> Result<Self, CommandError> {
         if work.is_nil() || operation.is_nil() {
-            return Err(DENIED);
+            return Err(CommandError::Forbidden);
         }
         let account = BoundConsole::resolve(db, connection, agent, key)
             .await
             .map_err(|error| {
                 if error == ConsoleError::Storage {
-                    InferenceError::Storage
+                    CommandError::Storage
                 } else {
-                    DENIED
+                    CommandError::Forbidden
                 }
             })?;
         // A release belonging to a former host/pin must never turn a signed
         // command into a plain SSH command on the replacement machine.
         let installation = native::StoredKey::active(db, connection)
             .await
-            .map_err(|_| InferenceError::Storage)?
+            .map_err(|_| CommandError::Storage)?
             .map(|release| {
                 if release.connection_scope != native::scope(connection, &account.credentials) {
-                    return Err(DENIED);
+                    return Err(CommandError::Forbidden);
                 }
-                release.decrypt(key).ok_or(InferenceError::Storage)
+                release.decrypt(key).ok_or(CommandError::Storage)
             })
             .transpose()?;
         Ok(Self {
@@ -189,7 +188,7 @@ impl CommandPlan {
     pub(crate) async fn execute(
         self,
         shutdown: &CancellationToken,
-    ) -> Result<Value, InferenceError> {
+    ) -> Result<Value, CommandError> {
         let cancelled = shutdown.child_token();
         let _cancel_on_drop = cancelled.clone().drop_guard();
         let timeout = match self.request {
@@ -237,7 +236,7 @@ impl CommandPlan {
         .await
         .unwrap_or(Err(ReadError::Transport));
         if shutdown.is_cancelled() {
-            return Err(InferenceError::Cancelled);
+            return Err(CommandError::Cancelled);
         }
         match result {
             Ok(value) if value["status"] != "outcome_unknown" => Ok(value),
@@ -245,7 +244,7 @@ impl CommandPlan {
                 ReadError::HostKeyMismatch
                 | ReadError::Authentication
                 | ReadError::InvalidConfiguration,
-            ) => Err(DENIED),
+            ) => Err(CommandError::Forbidden),
             _ => {
                 // A failed reply is never permission to send the command again.
                 // Recover a terminal receipt by SFTP only, even after a timeout.
@@ -257,7 +256,7 @@ impl CommandPlan {
                 {
                     return Ok(json!(receipt));
                 }
-                Err(UNKNOWN)
+                Err(CommandError::OutcomeUnknown)
             }
         }
     }

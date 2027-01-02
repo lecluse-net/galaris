@@ -3,7 +3,7 @@
 use super::{configuration, create, edit, mcp, store};
 use crate::app::{
     inference::contracts::InferenceError,
-    services::native_capabilities::{LabChange as Op, LabRead},
+    lab::tools::{LabChange as Op, LabRead},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

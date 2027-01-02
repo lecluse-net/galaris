@@ -163,3 +163,11 @@ pub const fn action(name: &'static str, description: &'static str, conversation:
         conversation,
     }
 }
+
+/// Discovery can mark a binding as requiring a decision. This never grants
+/// permission to dispatch it. Other callers only accept enabled functions.
+#[derive(Default)]
+pub struct ConversationApproval {
+    pub available: bool,
+    pub required: bool,
+}

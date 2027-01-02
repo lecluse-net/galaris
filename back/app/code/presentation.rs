@@ -14,6 +14,12 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 type Tx<'a> = Transaction<'a, Postgres>;
+
+type DisplayCheck = for<'a, 'db> fn((&'a mut Tx<'db>, Uuid, Uuid, i32))
+    -> crate::core::events::Reply<'a, Result<Option<bool>, sqlx::Error>>;
+pub(crate) static CURRENT_FOR_DISPLAY: crate::core::events::Request<DisplayCheck> =
+    crate::core::events::Request::new("code.current_for_display");
+
 const DENIED: InferenceError = InferenceError::Forbidden;
 const BAD: InferenceError =
     InferenceError::InvalidRequest("Use galaris://code/<uuid> or a console:// directory and a relative file name.");
@@ -178,8 +184,11 @@ impl Scope {
             }
             return Ok(prior.clone());
         }
-        let current = crate::app::conversation::current_for_display(tx, self.round, self.room, self.user)
-            .await.map_err(storage)?.ok_or(DENIED)?;
+        #[cfg(test)]
+        crate::bind_domain_adapters();
+        let current = CURRENT_FOR_DISPLAY.emit((&mut *tx, self.round, self.room, self.user))
+            .await.map_err(|_| InferenceError::Storage)?
+            .map_err(storage)?.ok_or(DENIED)?;
         if !current && self.work.is_none() {
             return Err(DENIED);
         }

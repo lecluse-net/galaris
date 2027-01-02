@@ -6,9 +6,10 @@ pub(crate) fn process_administration_sql() -> &'static str {
     include_str!("process_administration.sql")
 }
 
+pub(crate) mod round_requests;
 mod administration;
-pub(crate) mod process_requests;
 pub(crate) mod connection_source;
+pub(crate) mod process_requests;
 pub(crate) mod process_commands;
 pub(crate) mod agent_management;
 pub(crate) use administration::catalogue::{
@@ -42,6 +43,7 @@ pub(crate) mod deferred;
 mod definition_update;
 pub(crate) use definition_update::RECONCILE_TITLES;
 mod desktop_mcp;
+pub(crate) use desktop_mcp::socket as desktop_session;
 pub(crate) use desktop_mcp::serve_desktop_mcp_expiry;
 mod mcp_preview;
 mod agent_capabilities;

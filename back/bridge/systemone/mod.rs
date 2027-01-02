@@ -7,7 +7,8 @@ use rig_reqwest::ReqwestClient;
 use serde::Serialize;
 use url::Url;
 
-use crate::app::inference::decision::{
+pub(crate) mod wire;
+use wire::{
     DecisionQuestions, DecisionRequest, DecisionUsage, DecisionValidationError,
     ProviderDecisionResponse,
 };

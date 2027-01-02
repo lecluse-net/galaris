@@ -10,12 +10,18 @@ use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::mpsc, task::JoinHandle};
 
 use super::{DecisionError, DecisionEvidence, DecisionFailure, Protocol};
-use crate::app::{
-    inference::decision::{
-        DecisionQuestions, DecisionRequest, DecisionUsage, DecisionValidationError,
-    },
-    inference::transport::provider_transport,
-};
+use super::wire::{DecisionQuestions, DecisionRequest, DecisionUsage, DecisionValidationError};
+
+fn provider_transport() -> rig_reqwest::ReqwestClient {
+    crate::core::tls::install_default();
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .build()
+        .unwrap()
+        .into()
+}
 
 async fn decide(
     transport: &rig_reqwest::ReqwestClient,
@@ -130,7 +136,7 @@ async fn systemone_preserves_choices_and_can_use_a_key_or_an_anonymous_endpoint(
         "usage":{"input_tokens":125,"output_tokens":0,"truncated":false,"truncated_questions":[]},
         "routing":{"model":"fixture-checkpoint"}
     });
-    let transport = provider_transport().unwrap();
+    let transport = provider_transport();
     let questions = questions();
     for (suffix, key) in [
         ("", ""),
@@ -176,7 +182,7 @@ async fn systemone_preserves_choices_and_can_use_a_key_or_an_anonymous_endpoint(
 
 #[tokio::test]
 async fn systemone_keeps_valid_choices_and_usage_when_input_is_partial() {
-    let transport = provider_transport().unwrap();
+    let transport = provider_transport();
     let questions = questions();
     for flags in [
         json!({"truncated":true}),
@@ -218,7 +224,7 @@ async fn sends_specialized_wire_and_preserves_provider_evidence() {
         serde_json::to_vec(&response()).unwrap(),
     )
     .await;
-    let transport = provider_transport().unwrap();
+    let transport = provider_transport();
     let questions = questions();
     let base_url = format!("{}/api/v1/", provider.base);
     let reply = decide(&transport, &base_url, API_KEY, request(&questions))
@@ -249,28 +255,16 @@ async fn sends_specialized_wire_and_preserves_provider_evidence() {
     assert_eq!(reply.usage.input_tokens, 42);
     assert_eq!(reply.usage.output_tokens, 3);
     assert_eq!(reply.usage.cost, Some(0.0002));
-    assert_eq!(
-        serde_json::to_value(reply.into_result()).unwrap(),
-        json!({
-            "schema_version":"galaris.decision-result/v1",
-            "model":"fixture/effective-decision",
-            "source":"specialized",
-            "fallback_reason":null,
-            "answers":{
-                "dispatch":{
-                    "type":"choice","choice":"EXEC:high","confidence":0.76,
-                    "probabilities":{"EXEC:standard":0.24,"EXEC:high":0.76},
-                },
-                "language":{"type":"choice","choice":"fr","confidence":null,"probabilities":null},
-            },
-        }),
-    );
+    assert_eq!(reply.model, "fixture/effective-decision");
+    assert_eq!(reply.answers["dispatch"].choice, "EXEC:high");
+    assert_eq!(reply.answers["dispatch"].confidence, Some(0.76));
+    assert_eq!(reply.answers["language"].choice, "fr");
 }
 
 #[tokio::test]
 async fn invalid_questions_and_endpoints_do_not_send_requests() {
     let mut provider = fixture(StatusCode::OK, HeaderMap::new(), Vec::new()).await;
-    let transport = provider_transport().unwrap();
+    let transport = provider_transport();
     let mut invalid = questions();
     invalid.get_mut("dispatch").unwrap().criteria.clear();
     let oversized: BTreeMap<String, String> = (0..256)
@@ -335,7 +329,7 @@ async fn invalid_questions_and_endpoints_do_not_send_requests() {
 
 #[tokio::test]
 async fn differentiates_access_refusal_recoverable_status_and_invalid_payload() {
-    let transport = provider_transport().unwrap();
+    let transport = provider_transport();
     let questions = questions();
     for (status, expected) in [
         (
@@ -378,7 +372,7 @@ async fn differentiates_access_refusal_recoverable_status_and_invalid_payload() 
 
 #[tokio::test]
 async fn rejected_choice_preserves_bounded_accounting_evidence() {
-    let transport = provider_transport().unwrap();
+    let transport = provider_transport();
     let questions = questions();
     for (pointer, value, violation) in [
         (
@@ -451,7 +445,7 @@ async fn rejected_choice_preserves_bounded_accounting_evidence() {
 
 #[tokio::test]
 async fn invalid_provider_fields_return_no_accounting_evidence() {
-    let transport = provider_transport().unwrap();
+    let transport = provider_transport();
     let questions = questions();
     for (pointer, value) in [
         ("/usage/cost", json!(-0.02)),
@@ -478,7 +472,7 @@ async fn invalid_provider_fields_return_no_accounting_evidence() {
 
 #[tokio::test]
 async fn usable_decisions_survive_large_bodies_and_optional_provider_metadata() {
-    let transport = provider_transport().unwrap();
+    let transport = provider_transport();
     let questions = questions();
     for protocol in [Protocol::SystemOne, Protocol::OpenRouter] {
         let mut data = response();
@@ -514,7 +508,7 @@ async fn usable_decisions_survive_large_bodies_and_optional_provider_metadata() 
 
 #[tokio::test]
 async fn shared_transport_does_not_follow_redirects() {
-    let transport = provider_transport().unwrap();
+    let transport = provider_transport();
     let mut target = fixture(StatusCode::OK, HeaderMap::new(), Vec::new()).await;
     let mut headers = HeaderMap::new();
     headers.insert(

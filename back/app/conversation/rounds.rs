@@ -16,7 +16,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    app::{inference::contracts::InferenceError, topic, orchestration::work},
+    app::{inference::contracts::InferenceError, orchestration::work},
     core::{
         authorize,
         http::{ApiError, AppState, localized},
@@ -78,6 +78,10 @@ pub(crate) fn routes() -> Router<AppState> {
 }
 
 type Tx = Transaction<'static, Postgres>;
+
+pub(crate) static LOCK_TOPIC: crate::core::events::Request<
+    for<'a> fn((&'a mut Tx, Uuid)) -> crate::core::events::Reply<'a, Result<bool, sqlx::Error>>,
+> = crate::core::events::Request::new("conversation.lock_topic");
 type RoundPath = Result<Path<Uuid>, PathRejection>;
 const READ: &[&str] = &["CONVERSATION_ACCESS", "CONVERSATION_CONTROL"];
 
@@ -306,7 +310,9 @@ async fn assign_topic(
         // Check the caller's scope before disclosing whether a topic exists.
         // Lock the topic before the round, as in bulk reclassification.
         target(tx, id, owner, headers, false).await?;
-        if !topic::lock_existing(tx, topic).await? {
+        #[cfg(test)]
+        crate::bind_domain_adapters();
+        if !LOCK_TOPIC.emit((&mut *tx, topic)).await.map_err(|_| ApiError::internal())?? {
             return Err(ApiError::new(
                 StatusCode::NOT_FOUND,
                 localized(headers, ["Topic not found.", "Sujet introuvable.", "未找到主题。"]),

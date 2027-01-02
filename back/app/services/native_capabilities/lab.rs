@@ -4,35 +4,7 @@ type Tx<'a> = Transaction<'a, Postgres>;
 
 pub(crate) use crate::app::lab::tools::{LabChange, LabRead};
 
-impl LabRead {
-    pub(crate) async fn account(
-        self,
-        db: &mut Tx<'_>,
-        agent: i32,
-    ) -> Result<(i32, i32), InferenceError> {
-        lock_active_manager(db, agent).await?;
-        lock_internal_execute(db).await?;
-        let (service, connection) = lock_native_account(db, agent, "lab").await?;
-        require_enabled(db, service, connection, self.tool()).await?;
-        if self.requires_sources() {
-            Self::inspect(db, agent).await?
-        }
-        Ok((service, connection))
-    }
-
-    pub(crate) async fn inspect(db: &mut Tx<'_>, agent: i32) -> Result<(), InferenceError> {
-        source_access(db, agent, false).await
-    }
-    pub(crate) async fn sources(db: &mut Tx<'_>, agent: i32) -> Result<bool, InferenceError> {
-        match source_access(db, agent, true).await {
-            Ok(()) => Ok(true),
-            Err(InferenceError::Forbidden) => Ok(false),
-            Err(e) => Err(e),
-        }
-    }
-}
-
-async fn source_access(db: &mut Tx<'_>, agent: i32, discovery: bool) -> Result<(), InferenceError> {
+pub(crate) async fn source_access(db: &mut Tx<'_>, agent: i32, discovery: bool) -> Result<(), InferenceError> {
     let (_, admin) = lock_native_account(db, agent, "service").await?;
     if local_management_scope(db, admin).await?.as_deref() != Some("all") {
         return Err(InferenceError::Forbidden);

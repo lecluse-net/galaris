@@ -1,6 +1,7 @@
 use crate::modules::Module;
 
 pub(crate) mod arguments;
+pub(crate) mod round_requests;
 mod credentials;
 pub(crate) mod documentation;
 mod file_directory;

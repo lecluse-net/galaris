@@ -23,8 +23,12 @@ async fn console_requires_login_before_executor_access_ssh_or_configuration_chan
         shutdown: tokio_util::sync::CancellationToken::new(),
     });
     let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let transport = crate::app::inference::transport::provider_transport().unwrap();
-    let client = transport.inner().unwrap();
+    crate::core::tls::install_default();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .build().unwrap();
     use reqwest::Method;
     for (method, path, expected) in [
         (Method::GET, "executor/status", StatusCode::UNAUTHORIZED),

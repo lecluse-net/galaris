@@ -11,25 +11,26 @@ pub(crate) struct VerifiedArchive {
     bot: String,
 }
 
+impl crate::app::messenger::adapters::ArchiveProof<str> for VerifiedArchive {
+    fn scope(&self) -> Scope { self.scope }
+
+    fn matches_account(&self, scope: Scope, fingerprint: &[u8; 32], bot: Option<&str>) -> bool {
+        self.scope == scope && bool::from(fingerprint.ct_eq(&self.fingerprint))
+            && bot.is_none_or(|bot| bot == self.bot)
+    }
+}
+
 impl VerifiedArchive {
     /// Each reopened repeatable-read snapshot must independently prove that
     /// the request is still about this same account and bound polling identity.
-    pub(crate) async fn current(
-        &self,
-        db: &mut PgConnection,
-        agent: i32,
-        key: &Encryption,
-    ) -> Result<Option<i32>, sqlx::Error> {
-        Ok(Self::current_many(db, agent, key, &[self]).await?.pop())
-    }
 
     pub(crate) async fn current_many(
         db: &mut PgConnection,
         agent: i32,
         key: &Encryption,
-        proofs: &[&Self],
+        proofs: &[&crate::app::messenger::adapters::telegram::Proof],
     ) -> Result<Vec<i32>, sqlx::Error> {
-        let accounts = proofs.iter().map(|proof| proof.scope)
+        let accounts = proofs.iter().map(|proof| proof.scope())
             .filter(|scope| scope.agent_id == agent)
             .map(|scope| (scope.connection_id, scope.service_id, agent))
             .collect::<Vec<_>>();
@@ -42,11 +43,10 @@ impl VerifiedArchive {
         let ids = values.keys().copied().collect::<Vec<_>>();
         let bots = crate::app::messenger::listeners::telegram_bots(db, &ids).await?;
         Ok(proofs.iter().filter_map(|proof| {
-            let id = proof.scope.connection_id;
+            let id = proof.scope().connection_id;
             let current = values.get(&id)?.fingerprint(key).ok()?;
-            (proof.scope.agent_id == agent
-                && bool::from(current.ct_eq(&proof.fingerprint))
-                && bots.get(&id).is_none_or(|bot| bot == &proof.bot))
+            (proof.scope().agent_id == agent
+                && proof.matches_account(proof.scope(), &current, bots.get(&id).map(String::as_str)))
                 .then_some(id)
         }).collect())
     }

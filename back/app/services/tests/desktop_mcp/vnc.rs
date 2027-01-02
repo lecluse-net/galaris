@@ -330,7 +330,7 @@ async fn desktop_scenario(fail_after_control: bool) -> Result<(), Box<dyn std::e
         shutdown: CancellationToken::new(),
     };
     let app = routes().merge(mcp::routes("http://localhost", Snapshots::new(false)))
-        .merge(crate::app::chat::message_router::routes())
+        .merge(crate::desktop_chat_test_routes())
         .with_state(state.clone());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     crate::core::tls::install_default();

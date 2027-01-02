@@ -2,6 +2,7 @@
 //! protocol traffic so silence and blocked remote servers cannot hide revocation.
 pub(crate) mod outgoing;
 mod session;
+pub(crate) mod matrix;
 #[cfg(room_polling)]
 use crate::bridge::room_polling::voice as room_voice;
 pub(super) const PROTOCOLS: [&str; 1 + cfg!(room_polling) as usize] = ["matrix", #[cfg(room_polling)] room_voice::PROTOCOL];
@@ -12,7 +13,6 @@ use crate::{
         connection::messenger_account::matches_protocol,
         messenger::{external_ingress::Scope, remote::Account},
     },
-    bridge::matrix,
     core::http::AppState,
 };
 pub(crate) use session::Call;
@@ -84,7 +84,10 @@ async fn monitor(state: AppState, scope: Scope, stop: CancellationToken) {
     let token = stop.child_token();
     let listener = async {
         if scope.protocol == "matrix" {
-            matrix::voice::listen(state.clone(), scope, account.clone(), token.clone()).await;
+            #[cfg(test)]
+            crate::bind_domain_adapters();
+            matrix::LISTEN.emit((state.clone(), scope, account.clone(), token.clone()))
+                .await.expect("Matrix listener registered");
         } else {
             #[cfg(room_polling)]
             room_voice::listen::<Call>(state.clone(), scope, account.clone(), token.clone()).await;

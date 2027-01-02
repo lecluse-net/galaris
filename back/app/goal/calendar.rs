@@ -285,7 +285,7 @@ pub(super) async fn cycle_requester(
     if !goal.review_mode() {
         return Ok(None);
     }
-    use crate::app::services::native_capabilities::ReviewOperation;
+    use crate::app::goal::mcp::review::ReviewOperation;
     match ReviewOperation::cycle_account(tx, goal.agent_id).await {
         Ok(_) => Ok(Some(goal.manager_user_id)),
         Err(crate::app::inference::contracts::InferenceError::Storage) => {

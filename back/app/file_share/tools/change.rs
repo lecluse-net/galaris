@@ -6,7 +6,7 @@ use crate::app::file_share::{
 };
 use crate::app::file_share::locator::Entry;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use caps::FileChange as Op;
+use super::FileChange as Op;
 
 pub(crate) fn connected_change(args: &Value) -> bool {
     args.get("uri")

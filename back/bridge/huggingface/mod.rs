@@ -57,3 +57,6 @@ pub(crate) mod catalog;
 pub(crate) mod llm_audio;
 
 pub(crate) mod llm_embeddings;
+
+#[cfg(test)]
+mod tests;

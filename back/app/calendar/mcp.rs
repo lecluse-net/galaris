@@ -4,8 +4,10 @@ use super::{event_read, event_store, feeds};
 use crate::app::{
     agent::directory::active_team_agent_ids,
     inference::contracts::InferenceError,
-    calendar::connection::{self as calendar, CalendarConnection, CalendarConnectionError, ManagementScope},
-    services::native_capabilities::calendar as grants,
+    calendar::{
+        connection::{self as calendar, CalendarConnection, CalendarConnectionError, ManagementScope},
+        access as grants,
+    },
 };
 use crate::core::{http::ApiError, crypto::Encryption};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -154,7 +156,7 @@ impl Permit {
             };
         }
         let memory = if matches!(op, Operation::List | Operation::Events) {
-            crate::app::services::native_capabilities::memory_account(tx, agent).await?
+            (grants::access().memory)(tx, agent).await?
         } else {
             None
         };

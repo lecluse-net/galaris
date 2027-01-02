@@ -1,5 +1,3 @@
-#[cfg(galaris_server)]
-use futures_util::stream;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -8,14 +6,6 @@ use super::plan::{
     Recovery,
 };
 use super::*;
-#[cfg(galaris_server)]
-use crate::app::inference::{
-    contracts::{
-        Output, Completion, DriverEvent, DriverStream, InferenceDriver, InferenceOrigin, InferenceRequest,
-        ModelParameters,
-    },
-    facade::InferenceFacade,
-};
 
 fn internal() -> RoutingCapabilities {
     RoutingCapabilities { use_planner: true, supports_high_effort: true, uses_llm_calls: true }
@@ -64,23 +54,7 @@ fn driver_declarations_set_the_route_and_effort_matrix() {
 #[cfg(galaris_server)]
 #[test]
 fn work_execution_projects_only_a_choice_permitted_by_its_dispatcher() {
-    let selection = inferred(work_dispatch(internal(), WorkConstraints::default()).unwrap());
-    let mut frozen = json!({
-        "purpose":"agent.dispatch", "output":crate::app::orchestration::dispatch_output::output(&selection).unwrap(),
-        "work_dispatch_choices":selection.choices(),
-    });
-    let plan = json!({"route":"PLAN","effort":"high","organization":"direct"});
-    assert_eq!(
-        work_model_route(&frozen, &plan),
-        Some(json!({"route":"plan","effort":"high","source":"model"}))
-    );
-    for rejected in [DispatchChoice::END_STANDARD, DispatchChoice { route: Route::Plan, effort: Effort::Standard }] {
-        assert!(work_model_route(&frozen, &json!(rejected)).is_none());
-    }
-    frozen["work_dispatch_choices"] = json!([DispatchChoice::EXEC_STANDARD]);
-    assert!(work_model_route(&frozen, &plan).is_none());
-    frozen["purpose"] = json!("agent.exec");
-    assert!(work_model_route(&frozen, &json!(DispatchChoice::EXEC_STANDARD)).is_none());
+    crate::dispatch_integration::work_execution_projects_only_a_choice_permitted_by_its_dispatcher();
 }
 
 #[test]
@@ -291,43 +265,9 @@ fn conversation_reply_gate_preserves_peer_policy_and_human_directness() {
 }
 
 #[cfg(galaris_server)]
-struct ScriptedDecision;
-
-#[cfg(galaris_server)]
-impl InferenceDriver for ScriptedDecision {
-    fn stream(&self, request: InferenceRequest) -> DriverStream {
-        assert!(matches!(request.output, Output::ToolJson { .. }));
-        Box::pin(stream::iter([Ok(DriverEvent::Completed(Completion {
-            structured_output: Some(json!({"route":"PLAN","effort":"standard","language":"fr"})),
-            finish_reason: Some("tool_calls".to_owned()),
-            ..Default::default()
-        }))]))
-    }
-}
-
-#[cfg(galaris_server)]
 #[tokio::test]
 async fn typed_routing_runs_through_the_model_neutral_facade() {
-    let selection = inferred(work_dispatch(internal(), WorkConstraints::default()).unwrap());
-    let request = InferenceRequest {
-        run_id: Uuid::new_v4(),
-        llm_id: 1,
-        origin: InferenceOrigin::Standalone,
-        prompt: "Choisis une route pour trois dossiers indépendants".into(),
-        system_prompt: String::new(),
-        history: Vec::new(),
-        parameters: ModelParameters::default(),
-        output: crate::app::orchestration::dispatch_output::output(&selection).unwrap(),
-        purpose: "agent_dispatch".into(),
-        deadline_seconds: None,
-    };
-    let result = InferenceFacade::run(&ScriptedDecision, request).await;
-    assert!(result.success);
-    let route = selection
-        .resolve_model_output(result.structured_output.unwrap())
-        .unwrap();
-    assert_eq!(route.choice, DispatchChoice::PLAN_HIGH);
-    assert_eq!(route.language, Language::Fr);
+    crate::dispatch_integration::typed_routing_runs_through_the_model_neutral_facade().await;
 }
 
 fn leaf() -> Value {

@@ -9,7 +9,7 @@ use super::{
     mcp::source_import::executor,
 };
 use crate::{
-    app::{conversation, inference::contracts::InferenceError, voice},
+    app::{lab::round_requests, inference::contracts::InferenceError, voice},
     core::{
         http::{ApiError, AppState},
         user::Actor,
@@ -126,7 +126,7 @@ async fn import(
                 // session and turn bound together through case creation.
                 Box::pin(voice::inspect_locked_turn(&mut tx, owner, id)).await
             } else {
-                Box::pin(conversation::inspect_round(&mut tx, owner, None, id)).await
+                Box::pin(round_requests::inspect_round(&mut tx, owner, None, id)).await
             }
             .map_err(failure)?;
             let snapshot: Value = serde_json::from_str(&raw).map_err(|_| invalid())?;

@@ -324,7 +324,7 @@ async fn transfer(
     }
     for (ids, voice) in [(&rounds, false), (&turns, true)] {
         if !ids.is_empty()
-            && crate::app::conversation::move_topic_items(tx, source, target, agent, ids, voice)
+            && crate::app::topic::round_requests::move_topic_items(tx, source, target, agent, ids, voice)
                 .await.map_err(storage)? != ids.len() as u64
         {
             return Err(InferenceError::Forbidden);

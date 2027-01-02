@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        conversation::approval_wait::{
+        services::round_requests::{
             cancel_parked_for, cancellation_matches_for, history_matches_for, parked_proposal_for,
         },
         inference::contracts::InferenceError,
@@ -385,7 +385,7 @@ impl StoredApproval {
         for_update: bool,
     ) -> Result<Option<(DirectoryApprovalProposal, Option<ApprovalProof>)>, InferenceError> {
         if let Some((session,submission)) = deep_context(&self.context_key) {
-            let proposal = match Box::pin(crate::app::conversation::deep_tools::native::recover(
+            let proposal = match Box::pin(crate::app::services::round_requests::recover(
                 db, encryption, session, submission, self.id,
             )).await {
                 Ok(value) => value,
@@ -972,7 +972,7 @@ async fn decide(
     let Some((session_id, submission_id)) = deep_context(&request.context_key) else {
         return Ok(None);
     };
-    crate::app::conversation::approval_wait::answer_parked_for(
+    crate::app::services::round_requests::answer_parked_for(
         db,
         encryption,
         actor,

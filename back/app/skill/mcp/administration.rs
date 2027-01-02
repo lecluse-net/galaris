@@ -39,7 +39,7 @@ impl Scope {
             return Ok(None);
         }
         let global = privileges.contains("AGENT_MANAGE_ALL");
-        let level = caps::local_management_scope(tx, connection)
+        let level = (access().scope)(tx, connection)
             .await?
             .unwrap_or_else(|| "personal".into());
         if !matches!(level.as_str(), "personal" | "team" | "all") {
@@ -135,7 +135,7 @@ impl Scope {
         };
         let visibility = if let Some(id) = target {
             self.lock(tx, id).await?;
-            let docs = match caps::documentation_access(tx, id, caps::DocumentationTool::Catalogue)
+            let docs = match (access().documentation)(tx, id)
                 .await
             {
                 Ok(()) => true,

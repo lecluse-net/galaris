@@ -111,3 +111,29 @@ fn an_unready_claude_is_unavailable_without_changing_the_default() {
         assert_eq!(claude.reason, reason);
     }
 }
+
+#[test]
+fn messages_transport_preserves_unset_deadlines_and_configured_limits() {
+    use crate::bridge::openai_messages::ExecutionPolicy as TransportPolicy;
+
+    let defaults = TransportPolicy::from(ExecutionPolicy::default());
+    assert_eq!(defaults.execution_timeout_seconds, None);
+    assert_eq!(defaults.idle_timeout_seconds, None);
+
+    let policy = ExecutionPolicy {
+        execution_timeout_seconds: Some(90.5),
+        idle_timeout_seconds: Some(11.25),
+        stream_close_timeout_seconds: 7.5,
+        max_message_bytes: 123_456,
+        max_result_bytes: 345_678,
+        max_stream_bytes: 876_543,
+        ..Default::default()
+    };
+    let transport = TransportPolicy::from(policy.clone());
+    assert_eq!(transport.execution_timeout_seconds, policy.execution_timeout_seconds);
+    assert_eq!(transport.idle_timeout_seconds, policy.idle_timeout_seconds);
+    assert_eq!(transport.stream_close_timeout_seconds, policy.stream_close_timeout_seconds);
+    assert_eq!(transport.max_message_bytes, policy.max_message_bytes);
+    assert_eq!(transport.max_result_bytes, policy.max_result_bytes);
+    assert_eq!(transport.max_stream_bytes, policy.max_stream_bytes);
+}

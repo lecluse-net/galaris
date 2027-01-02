@@ -15,7 +15,7 @@ use super::{
     router::{begin, invalid, missing, page_size},
 };
 use crate::{
-    app::services::management_read::is_sealed_connection_value,
+    app::calendar::access::is_sealed_connection_value,
     core::{
         http::{ApiError, AppState},
         crypto::Encryption,

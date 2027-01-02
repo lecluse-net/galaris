@@ -17,7 +17,13 @@ enum Command {
 }
 
 impl Observation {
-    pub(crate) async fn receive(
+    fn ids(&self) -> Vec<Uuid> {
+        self.tabs.keys().copied().collect()
+    }
+}
+
+impl crate::app::services::desktop_session::Observation for Observation {
+    async fn receive(
         &mut self, state: &AppState, actor: &Actor, data: Value,
     ) -> Result<Option<Value>, ApiError> {
         let command = serde_json::from_value(data).map_err(|_| denied())?;
@@ -57,7 +63,7 @@ impl Observation {
         Ok(None)
     }
 
-    pub(crate) async fn renew(&self, state: &AppState, actor: &Actor) -> Result<(), ApiError> {
+    async fn renew(&self, state: &AppState, actor: &Actor) -> Result<(), ApiError> {
         if self.tabs.is_empty() { return Ok(()); }
         let mut tx = state.pool.begin().await?;
         check_grant(&mut tx, actor).await?;
@@ -66,17 +72,13 @@ impl Observation {
         Ok(())
     }
 
-    pub(crate) async fn next(&self, state: &AppState, actor: &Actor) -> Result<Option<Value>, ApiError> {
+    async fn next(&self, state: &AppState, actor: &Actor) -> Result<Option<Value>, ApiError> {
         if self.tabs.is_empty() { return Ok(None); }
         Ok(session::claim(&state.pool, actor, &self.ids()).await?.map(|request|
             json!({"capture":request.id,"key":self.tabs[&request.session_id]})))
     }
 
-    fn ids(&self) -> Vec<Uuid> {
-        self.tabs.keys().copied().collect()
-    }
-
-    pub(crate) async fn release(&self, state: &AppState) -> Result<(), ApiError> {
+    async fn release(&self, state: &AppState) -> Result<(), ApiError> {
         if !self.tabs.is_empty() {
             session::release(&state.pool, &self.ids(), session::Owner::Observation).await?;
         }

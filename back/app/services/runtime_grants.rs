@@ -2,7 +2,7 @@
 //! assignment, principal and owning context. Keep all locks through dispatch.
 use crate::{
     app::{
-        conversation::inference::runtime_snapshot, harnesses::configuration,
+        services::round_requests as runtime_snapshot, harnesses::configuration,
         orchestration::work::inference::tool_effects,
     },
     core::crypto::Encryption,
@@ -396,7 +396,7 @@ async fn find_grant(
         )
         .await?;
         if legacy.is_none() && g.context_key.starts_with("deep:") && g.attempt_key.is_none() {
-            crate::app::conversation::execution::managed_deep_snapshot(
+            crate::app::services::round_requests::managed_deep_snapshot(
                 tx,
                 key,
                 agent,
@@ -491,7 +491,7 @@ pub(crate) async fn issue_deep(
     if changed.rows_affected() != 1 {
         return Ok(None);
     }
-    let Some(snapshot) = crate::app::conversation::execution::managed_deep_snapshot(
+    let Some(snapshot) = crate::app::services::round_requests::managed_deep_snapshot(
         tx, key, agent, &context, run, id, token,
     )
     .await?

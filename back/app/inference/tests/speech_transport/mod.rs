@@ -18,7 +18,8 @@ fn huggingface_speech_uses_only_the_pinned_audio_origin() {
     };
     assert!(driver("voice").is_err());
     let audio = driver("model").unwrap();
-    assert_eq!(audio.wire.type_id(), std::any::TypeId::of::<crate::bridge::huggingface::llm_audio::Playback>());
+    let registered = adapters::by_code(Some("huggingface")).speech.unwrap();
+    assert_eq!(audio.wire.type_id(), registered.type_id());
     assert_eq!(audio.endpoint.as_str(), "https://router.huggingface.co/v1");
 }
 

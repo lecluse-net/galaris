@@ -97,9 +97,6 @@ impl DispatchChoice {
     }
 }
 
-#[cfg(all(test, galaris_server))]
-include!("tests/work_model_route.rs");
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DispatchDecision {
     #[serde(flatten)]

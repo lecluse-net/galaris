@@ -375,7 +375,7 @@ async fn reassign_relations(
     let work_items = crate::app::work::reassign_retired_topic(db, source, replacement).await?;
     let messages = crate::app::messenger::reassign_retired_topic(db, source, replacement).await?;
     let conversation_rounds =
-        crate::app::conversation::reassign_retired_topic(db, source, replacement).await?;
+        crate::app::topic::round_requests::reassign_retired_topic(db, source, replacement).await?;
     Ok(Reassigned {
         work_items,
         messages,

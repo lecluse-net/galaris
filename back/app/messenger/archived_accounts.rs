@@ -51,7 +51,7 @@ pub(crate) async fn archived_accounts(
                         connection_id: *id, service_id: *service, agent_id: agent, protocol,
                     };
                     received.as_ref().is_none_or(|identity| base.as_deref().is_some_and(|platform|
-                        crate::bridge::one_bot::archive_identity(scope, platform, &user) == *identity
+                        (super::adapters::routes().archive_identity)(scope, platform, &user) == *identity
                     ))
                 }
                 #[cfg(not(room_polling))]
@@ -88,10 +88,10 @@ pub(crate) async fn verified_archives(
                 VerifiedArchive::WhatsApp(proof) => whatsapp.push(proof),
             }
         }
-        admitted.extend(crate::bridge::telegram::live::archive::VerifiedArchive::current_many(
+        admitted.extend(super::adapters::telegram::current_many(
             db, agent, key, &telegram,
         ).await?);
-        admitted.extend(crate::bridge::whatsapp::archive::VerifiedArchive::current_many(
+        admitted.extend(super::adapters::whatsapp::current_many(
             db, agent, key, &whatsapp,
         ).await?);
     }
@@ -118,8 +118,8 @@ pub(crate) async fn remote_archives(db: &mut PgConnection, agent: i32) -> Result
 }
 
 pub(crate) enum VerifiedArchive {
-    Telegram(crate::bridge::telegram::live::archive::VerifiedArchive),
-    WhatsApp(crate::bridge::whatsapp::archive::VerifiedArchive),
+    Telegram(super::adapters::telegram::Proof),
+    WhatsApp(super::adapters::whatsapp::Proof),
 }
 
 pub(crate) async fn verify_archive(
@@ -136,10 +136,10 @@ pub(crate) async fn verify_archive(
         protocol,
     };
     match protocol {
-        "telegram" => crate::bridge::telegram::live::archive::verify_archive(state, scope("telegram"))
+        "telegram" => super::adapters::telegram::verify_archive(state, scope("telegram"))
             .await
             .map(VerifiedArchive::Telegram),
-        "whatsapp" => crate::bridge::whatsapp::archive::verify_archive(state, scope("whatsapp"))
+        "whatsapp" => super::adapters::whatsapp::verify_archive(state, scope("whatsapp"))
             .await
             .map(VerifiedArchive::WhatsApp),
         _ => None,

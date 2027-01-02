@@ -1,5 +1,6 @@
 use crate::modules::Module;
 
+pub(crate) mod round_requests;
 mod catalogue;
 mod datasets;
 mod from_execution;
@@ -39,3 +40,5 @@ pub(crate) const MODULE: Module = Module {
 
 pub(crate) mod tools;
 pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");
+
+pub(crate) mod access;

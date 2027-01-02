@@ -1,5 +1,9 @@
-use crate::{bridge::mail, core::http::AppState};
+use super::adapters::mail;
+pub(crate) use mail::answer_approval;
+use crate::core::http::AppState;
 use axum::Router;
+
+pub(crate) mod approval;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) async fn test_connection(
@@ -17,15 +21,15 @@ pub(crate) async fn test_connection(
 }
 
 pub(crate) async fn serve_scheduled(state: AppState, shutdown: CancellationToken) {
-    mail::serve_scheduled(state, shutdown).await
+    (mail::handlers().serve_scheduled)(state, shutdown).await
 }
 
 pub(crate) async fn serve_inboxes(state: AppState, shutdown: CancellationToken) {
-    mail::serve_inboxes(state, shutdown).await
+    (mail::handlers().serve_inboxes)(state, shutdown).await
 }
 
 pub(crate) async fn serve_approval_notifications(pool: sqlx::PgPool, shutdown: CancellationToken) {
-    mail::serve_approval_notifications(pool, shutdown).await
+    (mail::handlers().serve_approval_notifications)(pool, shutdown).await
 }
 
 pub(crate) fn routes() -> Router<AppState> {

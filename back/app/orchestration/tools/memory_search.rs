@@ -22,7 +22,7 @@ impl PendingBatch {
             Context::Conversation { .. } | Context::Deep { .. } => {
                 // This is a continuation of the paid turn. Recheck its exact
                 // directory without charging a new generation to the round.
-                let scope = Box::pin(conversation::execution::authorize_bound_call(
+                let scope = Box::pin(round_requests::authorize_bound_call(
                     tx,
                     id,
                     request,

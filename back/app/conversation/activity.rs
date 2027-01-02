@@ -866,10 +866,10 @@ pub(crate) async fn notify(
 
 /// Resolve exact Document references in the loaded Chat window. The caller
 /// must still apply current Document rights to every returned identifier.
-pub(crate) fn room_documents_sql() -> String {
+pub(crate) fn room_documents_sql(tree: &str) -> String {
     include_str!("activity/room_documents.sql").replace(
         "/* room tree */",
-        &crate::app::work::room_tree_sql().replace("$2", "$8"),
+        &tree.replace("$2", "$8"),
     )
 }
 

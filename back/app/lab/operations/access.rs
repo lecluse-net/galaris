@@ -6,10 +6,11 @@ use crate::{
     app::{
         connection::capabilities::{self, Capability, Kind, State},
         inference::contracts::InferenceError,
-        lab::{datasets::runs, privileges::read_privileges},
-        services::{
-            deferred,
-            native_capabilities::{LabRead, lock_internal_execute},
+        lab::{
+            access::{Permit, Step, access},
+            datasets::runs,
+            privileges::read_privileges,
+            tools::LabRead,
         },
     },
     core::{authorize, crypto::Encryption},
@@ -35,22 +36,6 @@ fn permit(row: &Operation) -> Option<Uuid> {
     row.dispatch["authorization_permit"].as_str()?.parse().ok()
 }
 
-fn function(name: &str) -> deferred::Function<'_> {
-    deferred::Function {
-        service: "lab",
-        name,
-        default_mode: "ask",
-    }
-}
-
-fn checked(result: Result<(), deferred::Error>) -> Result<bool, sqlx::Error> {
-    match result {
-        Ok(()) => Ok(true),
-        Err(deferred::Error::Storage(error)) => Err(error),
-        Err(_) => Ok(false),
-    }
-}
-
 // Settling an existing authorization is independent from permission to perform
 // a new effect. Invalid evidence never marks the local receipt as settled.
 pub(super) async fn settle(
@@ -66,40 +51,18 @@ pub(super) async fn settle(
     else {
         return Ok(false);
     };
-    let Some(context_key) = deferred::lock_context_key(tx, id, row.agent_id, name).await?
+    let Some(context_key) = (access().context_key)(tx, id, row.agent_id, name).await?
     else {
         return Ok(false);
     };
-    let context = deferred::Context {
-        context_key: &context_key,
-        runtime,
-        runtime_grant: None,
-        configuration: &Value::Null,
-    };
-    let scope = deferred::Scope {
-        agent: row.agent_id,
-        function: function(name),
-        context: &context,
-    };
     let receipt =
         json!({"status":row.status,"operation_id":row.id,"error":row.error,"output":row.output});
-    let outcome = if row.status == "success" {
-        deferred::Outcome::Completed
-    } else {
-        deferred::Outcome::Failed
-    };
-    checked(
-        deferred::finish_in(
-            tx,
-            key,
-            id,
-            scope,
-            &json!({"input":row.input}),
-            &receipt,
-            outcome,
-        )
-        .await,
-    )
+    (access().verify)(
+        tx, key,
+        Permit { id, agent: row.agent_id, name, context_key: &context_key,
+            runtime, configuration: &Value::Null, input: &row.input },
+        Step::Finish { receipt: &receipt, success: row.status == "success" },
+    ).await
 }
 
 fn granted(result: Result<(), InferenceError>) -> Result<bool, sqlx::Error> {
@@ -193,7 +156,7 @@ async fn proof(
         || row.dispatch["input"] != row.input
         || (name == "lab_work_analyze") != (mechanism == "work_analysis")
         || !authorize::lock_any(tx, user, None, &[edit]).await?
-        || !granted(lock_internal_execute(tx).await)?
+        || !granted((access().execute)(tx).await)?
     {
         return Ok(None);
     }
@@ -257,25 +220,13 @@ async fn proof(
             return Ok(None);
         };
         if let Some(key) = key {
-            let context = deferred::Context {
-                context_key: &context_key,
-                runtime: "internal",
-                runtime_grant: None,
-                configuration: &configuration,
-            };
-            let scope = deferred::Scope {
-                agent: row.agent_id,
-                function: function(name),
-                context: &context,
-            };
-            let phase = if starting {
-                deferred::Phase::Dispatch
-            } else {
-                deferred::Phase::Continue
-            };
-            if !checked(
-                deferred::check_in(tx, key, id, scope, &json!({"input":row.input}), phase).await,
-            )? {
+            let step = if starting { Step::Dispatch } else { Step::Continue };
+            if !(access().verify)(
+                tx, key,
+                Permit { id, agent: row.agent_id, name, context_key: &context_key,
+                    runtime: "internal", configuration: &configuration, input: &row.input },
+                step,
+            ).await? {
                 return Ok(None);
             }
         }

@@ -1,7 +1,7 @@
 //! Deliver prepared Mail decisions to private Chat. A notification never
 //! prepares a message, opens SMTP or changes the delivery state.
 use crate::{
-    app::messenger::{choices, process_choices::Recipient},
+    app::messenger::{choices, process_choices::Recipient, questions},
     core::authorize,
 };
 use chrono::{DateTime, Utc};
@@ -156,10 +156,19 @@ async fn deliver(
         return Ok(false);
     };
     let (language, title, body, options) = preview.render();
-    recipient
-        .ask_mail(tx, id, title, &body, language, options)
-        .await
-        .map_err(|_| sqlx::Error::Protocol("Private Mail approval unavailable".into()))?;
+    questions::publish(
+        tx,
+        questions::Prompt::MailApproval {
+            recipient: &recipient,
+            delivery: id,
+            title,
+            body: &body,
+            language,
+            options,
+        },
+    )
+    .await
+    .map_err(|_| sqlx::Error::Protocol("Private Mail approval unavailable".into()))?;
     sqlx::query("UPDATE public.mail_outbound_deliveries SET approval_notified_at=clock_timestamp(),
         approval_notification_after=clock_timestamp()+interval '60 seconds',updated_at=clock_timestamp()
         WHERE id=$1").bind(id).execute(&mut **tx).await?;

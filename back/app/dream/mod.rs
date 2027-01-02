@@ -3,6 +3,7 @@ use crate::modules::Module;
 use futures_util::future::BoxFuture;
 use sqlx::PgPool;
 
+pub(crate) mod round_requests;
 mod actions;
 mod findings;
 mod manual;

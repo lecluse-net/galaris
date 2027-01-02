@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::bridge::openai_messages::Transport;
+use crate::bridge::openai_messages::{ExecutionPolicy, Transport};
 
 use super::{
     configuration::{self, ReadError},
@@ -181,7 +181,7 @@ pub(crate) async fn resolve(
             base,
             model,
             token,
-            policy,
+            policy: policy.into(),
         },
     }))
 }
@@ -198,4 +198,17 @@ pub(crate) async fn selected(
     .fetch_optional(&mut **tx)
     .await?
     .unwrap_or(false))
+}
+
+impl From<configuration::ExecutionPolicy> for ExecutionPolicy {
+    fn from(policy: configuration::ExecutionPolicy) -> Self {
+        Self {
+            stream_close_timeout_seconds: policy.stream_close_timeout_seconds,
+            execution_timeout_seconds: policy.execution_timeout_seconds,
+            idle_timeout_seconds: policy.idle_timeout_seconds,
+            max_message_bytes: policy.max_message_bytes,
+            max_result_bytes: policy.max_result_bytes,
+            max_stream_bytes: policy.max_stream_bytes,
+        }
+    }
 }

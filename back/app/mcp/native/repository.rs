@@ -20,7 +20,7 @@ pub(super) async fn scope(
         }
         Context::Work { claim, .. } => {
             let user = access.work_owner()?;
-            let row = crate::app::conversation::inference::lock_repository_origin(
+            let row = crate::app::mcp::round_requests::lock_repository_origin(
                 tx, claim.work_id, claim.agent_id, user,
             )
             .await?;

@@ -1,5 +1,6 @@
 mod fireworks;
 mod together;
+mod systemone;
 use super::*;
 
 #[test]
@@ -151,7 +152,7 @@ async fn discovery_versions_explicit_perplexity_only_and_preserves_nvidia_and_xa
     assert_eq!(models[0]["id"], "sonar-custom");
     for (profile, endpoint) in [
         (
-            &bridge::nvidia::PROVIDER_PROFILE,
+            provider_catalog::by_code("nvidia").unwrap(),
             "https://integrate.api.nvidia.com/v1",
         ),
         (&bridge::xai::PROVIDER_PROFILE, "https://api.x.ai/v1"),

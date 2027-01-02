@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::{
     agent::directory::{active_team_agent_ids, profile},
-    contact, conversation,
+    contact, file_share::round_requests,
     services::native_capabilities::lock_local_scope,
     voice,
 };
@@ -57,7 +57,7 @@ pub(super) async fn fetch(
         }
         "text" | "voice" => {
             let scope = owners(tx, agent, "service").await?;
-            Ok(conversation::browse_rounds(
+            Ok(round_requests::browse_rounds(
                 tx, scope.as_deref(), kind == "voice", id, query, offset, limit,
             ).await?)
         }
@@ -109,7 +109,7 @@ pub(super) async fn content(
             let turn = id.parse().map_err(|_| invalid())?;
             let members = owners(tx, agent, "service").await?;
             let encoded = if kind == "text" {
-                conversation::inspect_round(tx, None, members.as_deref(), turn).await
+                round_requests::inspect_round(tx, None, members.as_deref(), turn).await
             } else {
                 voice::inspect_turn(tx, None, members.as_deref(), turn).await
             }

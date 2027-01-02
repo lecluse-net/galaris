@@ -15,8 +15,7 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        console::{BoundConsole, ConsoleError},
-        file_share,
+        console::{self, BoundConsole, ConsoleError},
         inference::contracts::InferenceError,
     },
     core::{
@@ -150,7 +149,7 @@ pub(super) fn console_directory(reference: &str) -> Option<String> {
     if locator.split('/').next()?.contains('@') {
         return None;
     }
-    file_share::console_path(reference)
+    console::uri::path(reference)
 }
 
 /// A Chat request can register the owner's checkout using the same operation

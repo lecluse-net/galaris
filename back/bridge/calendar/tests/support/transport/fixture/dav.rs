@@ -91,6 +91,7 @@ async fn icloud_authorizes_only_approved_shards_and_reloads_incremental_changes(
                 username: "user",
                 password: Some("pass"),
             },
+            &crate::CALENDAR_TEST_CODEC,
         )
         .unwrap();
         let calendars = cloud
@@ -156,7 +157,7 @@ async fn dav_writes_require_fresh_tags_and_never_repeat_after_redirect_or_confli
             }
         },
         async {
-            let dav = Provider::new("caldav", Authorization::Bearer("synthetic")).unwrap();
+            let dav = Provider::new("caldav", Authorization::Bearer("synthetic"), &crate::CALENDAR_TEST_CODEC).unwrap();
             let url = parse_https("https://private.example.test/calendar/new.ics").unwrap();
             dav.put(&url, ICS.as_bytes(), None).await.unwrap();
             assert!(matches!(

@@ -85,4 +85,5 @@ pub(crate) mod websocket;
 pub(crate) use galaris_core_websocket as websocket;
 
 pub(crate) use buffers::allocation_capacity;
+#[cfg(any(test, galaris_coverage))]
 pub(crate) use editorial::decimal_digit;

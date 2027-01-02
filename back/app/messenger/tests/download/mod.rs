@@ -221,7 +221,7 @@ async fn postgres_archived_download_follows_the_original_account_and_drops_revok
             );
         }
         let download = |limit| {
-            telegram::live::archive::ARCHIVE_PEER.scope(
+            crate::bridge::telegram::live::archive::ARCHIVE_PEER.scope(
                 base.clone(),
                 download_archive(&state, agent, connection, &uri, limit),
             )

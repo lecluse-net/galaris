@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use url::Url;
 use uuid::Uuid;
 
-use crate::app::calendar::provider_codec::{self as codec, GRAPH_PROPERTY};
+use super::Codec;
 
 use super::monitor::{Event, report};
 use super::{
@@ -26,12 +26,13 @@ const GRAPH_FIELDS: &str = "id,iCalUId,subject,body,location,start,end,isAllDay,
 
 pub(crate) struct Provider<'a> {
     google: bool,
+    codec: &'static Codec,
     bearer: &'a str,
 }
 
 impl<'a> Provider<'a> {
-    pub(super) fn new(google: bool, bearer: &'a str) -> Self {
-        Self { google, bearer }
+    pub(super) fn new(google: bool, bearer: &'a str, codec: &'static Codec) -> Self {
+        Self { google, bearer, codec }
     }
 
     fn root(&self) -> Url {
@@ -229,7 +230,7 @@ impl<'a> Provider<'a> {
             .append_pair("$select", GRAPH_FIELDS)
             .append_pair(
                 "$expand",
-                &format!("{expand}singleValueExtendedProperties($filter=id eq '{GRAPH_PROPERTY}')"),
+                &format!("{expand}singleValueExtendedProperties($filter=id eq '{}')", self.codec.graph_property),
             );
         url
     }
@@ -295,7 +296,7 @@ impl<'a> Provider<'a> {
                     .unwrap_or_default()
             };
             let content =
-                codec::decode(&value, self.google, &related).map_err(|_| Error::InvalidResponse)?;
+                (self.codec.decode)(&value, self.google, &related).map_err(|_| Error::InvalidResponse)?;
             changes.push(Change {
                 href,
                 etag: Some(self.etag(&value)?.into()),
@@ -404,7 +405,7 @@ impl<'a> Provider<'a> {
         );
         response.final_url = found;
         response.content =
-            codec::decode(&event, self.google, &exceptions).map_err(|_| Error::InvalidResponse)?;
+            (self.codec.decode)(&event, self.google, &exceptions).map_err(|_| Error::InvalidResponse)?;
         Ok(Some(response))
     }
 
@@ -415,7 +416,7 @@ impl<'a> Provider<'a> {
         etag: Option<&str>,
     ) -> Result<Response, Error> {
         let mut payload =
-            codec::encode(content, self.google).map_err(|_| Error::InvalidResponse)?;
+            (self.codec.encode)(content, self.google).map_err(|_| Error::InvalidResponse)?;
         let (base, found, local) = self.resolve_local(url).await?;
         let mut response = if let Some(tag) = etag {
             let mut found = found.ok_or(Error::Conflict)?;
@@ -428,12 +429,12 @@ impl<'a> Provider<'a> {
                 return Err(Error::Conflict);
             }
             let mut before =
-                codec::projection(&current, self.google).map_err(|_| Error::InvalidResponse)?;
+                (self.codec.projection)(&current, self.google).map_err(|_| Error::InvalidResponse)?;
             if !before["recurrence"].is_null() {
                 return Err(Error::InvalidResponse);
             }
             let after =
-                codec::projection(&payload, self.google).map_err(|_| Error::InvalidResponse)?;
+                (self.codec.projection)(&payload, self.google).map_err(|_| Error::InvalidResponse)?;
             if self.google
                 && let Some(previous) = current["extendedProperties"]["private"].as_object()
                 && let Some(parts) = payload["extendedProperties"]["private"].as_object_mut()
@@ -453,9 +454,9 @@ impl<'a> Provider<'a> {
             // Compare reminders as the editor received them. Calendar defaults
             // have no VALARM in iCalendar and must survive unrelated edits.
             if before["reminders"] != after["reminders"] {
-                let mut imported = codec::decode(&current, self.google, &[])
-                    .and_then(|bytes| codec::encode(&bytes, self.google))
-                    .and_then(|payload| codec::projection(&payload, self.google))
+                let mut imported = (self.codec.decode)(&current, self.google, &[])
+                    .and_then(|bytes| (self.codec.encode)(&bytes, self.google))
+                    .and_then(|payload| (self.codec.projection)(&payload, self.google))
                     .map_err(|_| Error::InvalidResponse)?;
                 before["reminders"] = imported["reminders"].take();
             }

@@ -164,3 +164,17 @@ pub(crate) async fn completed_costs(pool: &PgPool, model: i32) -> Vec<(i32, f64,
          FROM public.llm_calls WHERE llm_id=$1 AND status='completed' ORDER BY started_at"
     ).bind(model).fetch_all(pool).await.unwrap()
 }
+
+/// Route the real provider through the local Hub and inference endpoints.
+pub(crate) fn huggingface_route(
+    origin: &url::Url,
+    model: &str,
+    token: &str,
+) -> impl crate::app::inference::embedding::EmbeddingRoute + use<> {
+    crate::bridge::huggingface::HuggingFaceEmbeddings::fixture(
+        model.into(),
+        token,
+        crate::app::inference::transport::provider_transport().unwrap(),
+        origin,
+    )
+}

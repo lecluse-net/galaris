@@ -15,6 +15,7 @@ use crate::core::http::AppState;
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_chat_room_work_reads_external_history_under_live_membership()
 -> Result<(), Box<dyn std::error::Error>> {
+    crate::subscribe_process_events();
     let pool = test_pool().await;
     let room = Uuid::new_v4();
     let code = format!("external-{}", room.simple());

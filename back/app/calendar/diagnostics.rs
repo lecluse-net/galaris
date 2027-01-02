@@ -112,7 +112,7 @@ async fn probe(state: &AppState, id: i32, agent: Option<i32>, user: Option<i32>)
                 return None;
             }
         } else {
-            Provider::new(&source.kind, auth)
+            Provider::new(&source.kind, auth, &super::provider_codec::CODEC)
                 .ok()?
                 .discover(&url)
                 .await

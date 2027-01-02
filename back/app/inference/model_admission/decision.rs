@@ -23,6 +23,29 @@ use crate::{
 };
 
 use crate::app::llm::profile_selection::effective_goal_profile_id;
+
+use super::super::store::InferenceAuthority;
+
+/// Private message inputs stay bound to the original source through queued
+/// retries. Both checks are local and never open an interactive approval.
+pub(crate) struct MessageSource {
+    pub owns: fn(Uuid, &InferenceRequest, &InferenceAuthority, &DecisionProfileBinding) -> bool,
+    pub lock_input: for<'a, 't> fn(
+        &'a mut sqlx::Transaction<'t, sqlx::Postgres>,
+        Uuid,
+        &'a InferenceRequest,
+        &'a InferenceAuthority,
+        &'a DecisionProfileBinding,
+    ) -> crate::core::events::Reply<'a, Result<(), InferenceError>>,
+}
+
+pub(crate) static MESSAGE_SOURCE: std::sync::OnceLock<MessageSource> = std::sync::OnceLock::new();
+
+pub(crate) fn message_source() -> &'static MessageSource {
+    #[cfg(test)]
+    crate::bind_domain_adapters();
+    MESSAGE_SOURCE.get().expect("message source bound at startup")
+}
 use super::super::{ store::Claim};
 use super::{
     AdmissionError, AdmittedModel, CodexAdmission, ConfiguredModel, ModelAccess,

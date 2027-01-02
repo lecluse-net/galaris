@@ -933,7 +933,7 @@ impl PendingCall {
                     .await?;
                 }
                 InferenceOrigin::Deep { submission_id, .. } => {
-                    crate::app::conversation::deep_tools::accounting::propose(
+                    crate::app::inference::round_requests::propose(
                         &pool,
                         &key,
                         call.id(),

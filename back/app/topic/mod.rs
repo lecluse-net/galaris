@@ -1,5 +1,6 @@
 use crate::modules::Module;
 
+pub(crate) mod round_requests;
 mod catalogue;
 pub(crate) mod change;
 mod content;

@@ -3,7 +3,7 @@
 use super::analysis_read;
 use crate::{
     app::{
-        conversation::{self, work_command::queue as chat_work_queue},
+        orchestration::round_requests,
         inference::{store::InferenceStore, worker},
         signals,
     },
@@ -100,7 +100,7 @@ async fn coordinate(
                 }
             }
             _ = conversations.tick() => {
-                match conversation::execution::recover_terminal(&pool, &store, encryption.as_deref()).await {
+                match round_requests::recover_terminal(&pool, &store, encryption.as_deref()).await {
                     Ok(true) => conversations.retry(),
                     Ok(false) => {}
                     Err(error) => {
@@ -114,7 +114,7 @@ async fn coordinate(
             _ = chat_work.tick(), if admissions.is_empty() => {
                 let (pool, store, key) = (pool.clone(), store.clone(), encryption.clone());
                 admissions.spawn(async move {
-                    chat_work_queue::drain(&pool, &store, key.as_deref(), queued_work_items).await
+                    round_requests::drain(&pool, &store, key.as_deref(), queued_work_items).await
                 });
             }
             Some(result) = admissions.join_next(), if !admissions.is_empty() => {

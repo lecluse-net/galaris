@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::external_ingress::Scope;
 use crate::{
-    bridge::{matrix, telegram},
+    app::messenger::adapters::{matrix, telegram},
     core::{http::AppState, crypto::Encryption},
 };
 
@@ -213,10 +213,10 @@ async fn reconcile(
 async fn receive(state: AppState, scope: Scope) {
     match scope.protocol {
         "telegram" => {
-            let _ = telegram::live::receive_connection(&state, scope).await;
+            telegram::receive_connection(&state, scope).await;
         }
         "matrix" => {
-            let _ = matrix::receive_connection(&state, scope).await;
+            matrix::receive_connection(&state, scope).await;
         }
         _ => {}
     }

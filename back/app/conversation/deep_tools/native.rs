@@ -324,7 +324,8 @@ impl DeepTools {
                     })) => value?,
                 }
             } else {
-                Box::pin(command.ok_or(DENIED)?.execute(&self.cancellation)).await?
+                Box::pin(command.ok_or(DENIED)?.execute(&self.cancellation)).await
+                    .map_err(crate::app::services::native_capabilities::console::command_error)?
             };
             let tx = Box::pin(self.resume(&proposed, &budget, Some(&sealed))).await?;
             (tx, result, false, None)

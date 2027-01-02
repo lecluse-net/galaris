@@ -19,7 +19,7 @@ mod privileges;
 mod smtp;
 
 pub(crate) use administration::{
-    Transport, browser_message, connection_test, mailbox_list, test_saved_connection,
+    browser_message, connection_test, mailbox_list, test_saved_connection,
 };
 pub(crate) use admission::admit_message;
 pub(crate) use journal::{

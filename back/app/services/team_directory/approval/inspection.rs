@@ -38,7 +38,7 @@ impl Grant {
     pub(crate) async fn authorize_observation(
         self, db: &mut Tx<'_>, op: Inspection, args: Value, result: &Value,
     ) -> Result<(), InferenceError> {
-        use crate::app::{conversation, inference, multimedia};
+        use crate::app::{services::round_requests, inference, multimedia};
         let denied = InferenceError::Forbidden;
         let id = |field: &str| serde_json::from_value::<Uuid>(args[field].clone()).map_err(|_| denied);
         match op {
@@ -50,7 +50,7 @@ impl Grant {
             Inspection::Round | Inspection::Voice => {
                 let voice = op == Inspection::Voice;
                 let round = id(if voice { "turn_id" } else { "round_id" })?;
-                Box::pin(conversation::resources::Observation::authorize_inspection(
+                Box::pin(round_requests::authorize_inspection(
                     db, self.owner, self.members.as_deref(), round, voice, result,
                 )).await
             }

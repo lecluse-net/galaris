@@ -11,7 +11,7 @@ use crate::app::{
         decision_execution::{owns_lab_decision, text_request},
         model_admission::{
             AdmissionError, WorkSource,
-            decision::{DecisionPermit, DecisionProfileBinding, lock_decision_admission},
+            decision::{DecisionPermit, DecisionProfileBinding, lock_decision_admission, message_source},
         },
     },
 };
@@ -99,7 +99,7 @@ impl InferenceStore {
             )
             .await?;
         } else if preview_binding.dream_agent().is_some() {
-            crate::app::dream::live::authorize(
+            (message_source().lock_input)(
                 transaction,
                 lease.inference_id,
                 &original_scope.request,
@@ -482,7 +482,7 @@ fn decision_scope(
         }
         InferenceOrigin::Standalone if binding.dream_agent().is_some() => {
             let agent = binding.dream_agent().ok_or_else(invalid)?;
-            if !crate::app::dream::live::owns(operation.id, &original, &authority, &binding)
+            if !(message_source().owns)(operation.id, &original, &authority, &binding)
                 || request["agent_id"].as_i64() != Some(i64::from(agent))
             {
                 return Err(invalid());

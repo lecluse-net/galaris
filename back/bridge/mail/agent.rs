@@ -20,7 +20,7 @@ pub(super) use outbound::{Attachment, Message, attachment_limit};
 pub(crate) mod fixture;
 mod read;
 pub(super) use read::Receipt as LockedReceipt;
-pub(crate) use approval::Proposal;
+pub(crate) use approval::{Proposal, subscribe as subscribe_approvals};
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct Plan {

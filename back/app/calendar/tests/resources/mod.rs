@@ -97,7 +97,7 @@ async fn postgres_calendar_directory_rechecks_delegation_and_hides_provider_data
     ).bind(reader).fetch_one(&mut *tx).await?;
     assert_eq!(fetch(&mut tx, reader, target).await.unwrap(), feed);
     // Membership alone must not extend another service's personal scope.
-    assert_eq!(resource_owners(&mut tx, reader, "goal").await.unwrap(), Some(vec![reader]));
+    assert_eq!((access().owners)(&mut tx, reader, "goal").await.unwrap(), Some(vec![reader]));
     sqlx::query("UPDATE agent_groups SET deleted_at=now() WHERE id=$1")
         .bind(team).execute(&mut *tx).await?;
     assert_eq!(fetch(&mut tx, reader, target).await, Err(InferenceError::Forbidden));

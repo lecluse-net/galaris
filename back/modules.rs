@@ -554,3 +554,134 @@ pub(crate) const CONTACT_CASES: &[&str] = &[
     #[cfg(room_polling)]
     bridge::room_polling::CONTACT_CASE,
 ];
+
+// All reads use the caller's transaction, including revalidation after approval.
+pub(crate) fn bind_tool_access() {
+    use app::{calendar, document, goal, lab, services, skill};
+    use services::native_capabilities::{self as caps, catalogue::Candidates};
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        document::access::ACCESS.get_or_init(|| document::access::Access {
+            offer: |tx, agent, tool, approval| Box::pin(
+                caps::document_offer_with_manager(tx, agent, tool, approval)
+            ),
+            policies: |tx, service, connection, tools| Box::pin(
+                caps::tool_policies(tx, service, Some(connection), tools)
+            ),
+            scope: |tx, agent| Box::pin(caps::lock_local_scope(tx, agent, "document")),
+            source: |tx, agent| Box::pin(async move {
+                let (service, connection) = caps::file_delivery_access(tx, agent).await?;
+                caps::require_enabled(tx, service, connection, &caps::FILE_INFO).await
+            }),
+        });
+        goal::access::ACCESS.get_or_init(|| goal::access::Access {
+            owners: |tx, agent| Box::pin(caps::resource_owners(tx, agent, "goal")),
+            referrer: |tx, agent| Box::pin(caps::authorized_account(
+                tx, agent, "goal", &goal::access::ASK_REFERRER,
+            )),
+            review: |tx, agent, tools| Box::pin(async move {
+                caps::lock_active_manager(tx, agent).await?;
+                caps::lock_internal_execute(tx).await?;
+                let (service, connection) = caps::lock_native_account(tx, agent, "goal").await?;
+                caps::require_all(tx, service, connection, tools).await?;
+                Ok((service, connection))
+            }),
+        });
+        skill::access::ACCESS.get_or_init(|| skill::access::Access {
+            owners: |tx, agent| Box::pin(caps::resource_owners(tx, agent, "skills")),
+            scope: |tx, id| Box::pin(caps::local_management_scope(tx, id)),
+            read: |tx, agent, tool| Box::pin(caps::skill_service_access(tx, agent, tool)),
+            documentation: |tx, agent| Box::pin(caps::documentation_access(
+                tx, agent, caps::DocumentationTool::Catalogue,
+            )),
+            source: |tx, agent| Box::pin(caps::documentation_source_access(tx, agent)),
+        });
+        calendar::access::ACCESS.get_or_init(|| calendar::access::Access {
+            owners: |tx, agent, code| Box::pin(caps::resource_owners(tx, agent, code)),
+            memory: |tx, agent| Box::pin(caps::memory_account(tx, agent)),
+            sealed: services::management_read::is_sealed_connection_value,
+            editable: services::management_read::can_edit_service,
+            authorize: |tx, agent| Box::pin(async move {
+                caps::lock_active_manager(tx, agent).await?;
+                caps::lock_internal_execute(tx).await
+            }),
+            empty: |tx, agent| Candidates::Calendar.empty(tx, agent),
+            remember_empty: |tx, agent| Candidates::Calendar.remember_empty(tx, agent),
+            states: |tx, pairs, tool| Box::pin(caps::account_states(tx, pairs, tool)),
+        });
+        lab::access::ACCESS.get_or_init(|| lab::access::Access {
+            read: |tx, agent, tool| Box::pin(caps::authorized_account(tx, agent, "lab", tool)),
+            sources: |tx, agent, discovery| Box::pin(caps::lab_source_access(tx, agent, discovery)),
+            execute: |tx| Box::pin(caps::lock_internal_execute(tx)),
+            cancel: |tx, agent| Box::pin(async move {
+                let op = caps::ServiceChange::Process(caps::ProcessChange::Cancel);
+                let grant = services::service_change::grant(tx, agent, op).await?;
+                Ok(lab::access::Cancellation { manager: grant.manager, hash: grant.hash })
+            }),
+            catalogue: |tx, state, agent, driver| Box::pin(
+                services::inventory_router::agent_tools::local_catalog(tx, state, agent, driver)
+            ),
+            approval: |tx, id, agent, user, name| Box::pin(
+                services::deferred::lock_lab_approval(tx, id, agent, user, name)
+            ),
+            context_key: |tx, id, agent, name| Box::pin(
+                services::deferred::lock_context_key(tx, id, agent, name)
+            ),
+            verify: |tx, key, permit, step| Box::pin(verify_lab_permit(tx, key, permit, step)),
+        });
+    });
+}
+
+async fn verify_lab_permit(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    key: &core::crypto::Encryption,
+    permit: app::lab::access::Permit<'_>,
+    step: app::lab::access::Step<'_>,
+) -> Result<bool, sqlx::Error> {
+    use app::{lab::access::Step, services::deferred};
+    let context = deferred::Context {
+        context_key: permit.context_key,
+        runtime: permit.runtime,
+        runtime_grant: None,
+        configuration: permit.configuration,
+    };
+    let scope = deferred::Scope {
+        agent: permit.agent,
+        function: deferred::Function { service: "lab", name: permit.name, default_mode: "ask" },
+        context: &context,
+    };
+    let payload = serde_json::json!({"input": permit.input});
+    let result = match step {
+        Step::Finish { receipt, success } => {
+            let outcome = if success { deferred::Outcome::Completed } else { deferred::Outcome::Failed };
+            deferred::finish_in(tx, key, permit.id, scope, &payload, receipt, outcome).await
+        }
+        Step::Dispatch | Step::Continue => {
+            let phase = if matches!(step, Step::Dispatch) {
+                deferred::Phase::Dispatch
+            } else {
+                deferred::Phase::Continue
+            };
+            deferred::check_in(tx, key, permit.id, scope, &payload, phase).await
+        }
+    };
+    match result {
+        Ok(()) => Ok(true),
+        Err(deferred::Error::Storage(error)) => Err(error),
+        Err(_) => Ok(false),
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn answer_skill_test_approval(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    key: Option<&core::crypto::Encryption>,
+    viewer: i32,
+    actor: &user::Actor,
+    ticket: uuid::Uuid,
+    approved: bool,
+    remember: bool,
+) -> Result<Option<bool>, app::inference::contracts::InferenceError> {
+    use app::services::authorization_read::{answer, Scope};
+    answer(tx, key, Scope { viewer, manage_all: false }, actor, ticket, approved, remember).await
+}

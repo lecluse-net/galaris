@@ -2,11 +2,8 @@
 //! unsupported stop rolls back the complete operation, including queued cases.
 use super::*;
 use crate::app::{
-    process::mcp::change,
-    services::{
-        native_capabilities::{ProcessChange, ServiceChange},
-        service_change,
-    },
+    process::mcp::{change, Change},
+    lab::access::access,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -48,16 +45,13 @@ pub(super) async fn snapshot(
         if !pending.is_empty() {
             // The grant pins one agent, manager and service policy for
             // this transaction. Every run still needs its own live proof.
-            let grant = service_change::grant(
-                tx, agent, ServiceChange::Process(ProcessChange::Cancel),
-            )
-            .await?;
+            let grant = (access().cancel)(tx, agent).await?;
             for (case, run) in pending {
                 let proof = Box::pin(change::snapshot(
                     tx,
                     agent,
                     "personal",
-                    ProcessChange::Cancel.into(),
+                    Change::Cancel,
                     &json!({"run_id":run}),
                     case,
                     None,
@@ -91,17 +85,14 @@ pub(super) async fn cancel(
         .await
         .map_err(storage)?;
         if !runs.is_empty() {
-            let grant = service_change::grant(
-                tx, agent, ServiceChange::Process(ProcessChange::Cancel),
-            )
-            .await?;
+            let grant = (access().cancel)(tx, agent).await?;
             for (case, run) in runs {
                 let input = json!({"run_id":run});
                 let proof = Box::pin(change::snapshot(
                     tx,
                     agent,
                     "personal",
-                    ProcessChange::Cancel.into(),
+                    Change::Cancel,
                     &input,
                     case,
                     None,
@@ -113,7 +104,7 @@ pub(super) async fn cancel(
                 let result = Box::pin(change::apply(
                     tx,
                     grant.manager,
-                    ProcessChange::Cancel.into(),
+                    Change::Cancel,
                     &input,
                     &proof,
                     None,

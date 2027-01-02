@@ -2,7 +2,7 @@
 //! the caller's transaction, including during receipt revalidation.
 use super::read;
 use crate::app::{
-    inference::contracts::InferenceError, services::native_capabilities::resource_owners,
+    inference::contracts::InferenceError, goal::access::access,
 };
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
@@ -72,7 +72,7 @@ pub(crate) async fn fetch(
     id: Uuid,
     turn: Option<Uuid>,
 ) -> Result<Value> {
-    let scope = resource_owners(tx, agent, "goal").await?;
+    let scope = (access().owners)(tx, agent).await?;
     match kind {
         "goal" => goal(tx, scope.as_deref(), agent, id, turn).await,
         "goal_cycle" => cycles(tx, scope.as_deref(), None, Some(id), false, 0, 1)
@@ -90,7 +90,7 @@ pub(crate) async fn list(
     offset: i64,
     limit: i64,
 ) -> Result<Vec<Value>> {
-    let scope = resource_owners(tx, agent, "goal").await?;
+    let scope = (access().owners)(tx, agent).await?;
     if let Some(goal) = goal {
         return cycles(tx, scope.as_deref(), Some(goal), None, false, offset, limit).await;
     }
@@ -108,7 +108,7 @@ pub(crate) async fn matching(
     offset: i64,
     limit: i64,
 ) -> Result<Vec<Value>> {
-    let scope = resource_owners(tx, agent, "goal").await?;
+    let scope = (access().owners)(tx, agent).await?;
     if !cycles {
         if goal.is_some() {
             return Err(InferenceError::Forbidden);
@@ -204,7 +204,7 @@ pub(crate) async fn recent_cycles(
     offset: i64,
     limit: i64,
 ) -> Result<Vec<Value>> {
-    let scope = resource_owners(tx, agent, "goal").await?;
+    let scope = (access().owners)(tx, agent).await?;
     cycles(tx, scope.as_deref(), Some(goal), None, true, offset, limit).await
 }
 
@@ -252,14 +252,14 @@ async fn goal(
 pub(crate) async fn authorize_parent(
     tx: &mut Tx<'_>, agent: i32, id: Uuid,
 ) -> Result<()> {
-    let scope = resource_owners(tx, agent, "goal").await?;
+    let scope = (access().owners)(tx, agent).await?;
     lock_parent(tx, scope.as_deref(), Some(id), None).await.map(drop)
 }
 
 pub(crate) async fn authorize_observation(
     tx: &mut Tx<'_>, agent: i32, goals: &[Uuid], cycles: &[Uuid], directory: bool, parent: Option<Uuid>,
 ) -> Result<()> {
-    let scope = resource_owners(tx, agent, "goal").await?;
+    let scope = (access().owners)(tx, agent).await?;
     if !goals.is_empty() {
         let visible = sqlx::query_scalar::<_, Uuid>(
             "SELECT g.id FROM public.goals g

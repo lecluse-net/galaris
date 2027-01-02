@@ -2,6 +2,7 @@
 pub(crate) use crate::bridge::rig;
 use crate::modules::Module;
 pub(crate) mod adapters;
+pub(crate) mod round_requests;
 mod chat_journal;
 pub(crate) mod turns;
 pub(crate) mod preparation;

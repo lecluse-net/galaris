@@ -104,7 +104,7 @@ async fn native_calendars_reconcile_creations_preserve_remote_fields_and_fence_e
         ("microsoft", "https://graph.microsoft.com/v1.0/me/"),
     ] {
         exercise(peer(kind == "google"), async {
-            let provider = Provider::new(kind, Authorization::Bearer("synthetic")).unwrap();
+            let provider = Provider::new(kind, Authorization::Bearer("synthetic"), &crate::CALENDAR_TEST_CODEC).unwrap();
             let calendars = provider
                 .discover(&parse_https(root).unwrap())
                 .await
@@ -160,7 +160,7 @@ async fn native_calendars_reconcile_creations_preserve_remote_fields_and_fence_e
 #[tokio::test]
 async fn pagination_stays_in_the_admitted_collection_and_never_accepts_partial_data() {
     let root = parse_https("https://graph.microsoft.com/v1.0/me/").unwrap();
-    let provider = Provider::new("microsoft", Authorization::Bearer("synthetic")).unwrap();
+    let provider = Provider::new("microsoft", Authorization::Bearer("synthetic"), &crate::CALENDAR_TEST_CODEC).unwrap();
     for target in [
         "https://untrusted.example.test/capture",
         "https://graph.microsoft.com/v1.0/me/other",
@@ -231,7 +231,7 @@ async fn renaming_an_imported_google_event_keeps_calendar_default_reminders() {
                 "https://www.googleapis.com/calendar/v3/calendars/test/events/external",
             )
             .unwrap();
-            let api = Provider::new("google", Authorization::Bearer("synthetic")).unwrap();
+            let api = Provider::new("google", Authorization::Bearer("synthetic"), &crate::CALENDAR_TEST_CODEC).unwrap();
             api.put(&item, ICS.as_bytes(), Some("v1")).await.unwrap();
         },
     )

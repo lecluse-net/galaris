@@ -182,7 +182,7 @@ impl FileOrigin {
                 crate::app::work::file_memory_scope(tx, agent, id, user, private_file).await
             }
             Self::Deep(id) | Self::Round(id) | Self::RoundContext(id) => {
-                crate::app::conversation::memory_scope(
+                crate::app::memory::round_requests::memory_scope(
                     tx,
                     agent,
                     id,

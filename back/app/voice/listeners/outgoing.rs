@@ -138,7 +138,7 @@ async fn target(
         return Err(DENIED);
     }
     if protocol == "matrix" {
-        crate::bridge::matrix::admitted_binding(tx, scope, key, &room, remote, local).await?;
+        crate::app::messenger::adapters::matrix::admitted_binding(tx, scope, key, &room, remote, local).await?;
     }
     let proof = serde_json::to_vec(&(
         id,
@@ -403,18 +403,12 @@ async fn run(state: AppState, id: Uuid) {
     let failed = {
         let transport = async {
             if scope.protocol == "matrix" {
-                return crate::bridge::matrix::voice::dial(
-                    &state,
-                    scope,
-                    account.clone(),
-                    &stop,
-                    &dial.target.room,
-                    &dial.target.local,
-                    &dial.target.remote,
-                    &dial,
-                    &mut call,
-                )
-                .await;
+                #[cfg(test)]
+                crate::bind_domain_adapters();
+                return super::matrix::DIAL.emit((
+                    &state, scope, account.clone(), &stop, &dial.target.room,
+                    &dial.target.local, &dial.target.remote, &dial, &mut call,
+                )).await.expect("Matrix dialer registered");
             }
             #[cfg(not(room_polling))]
             return true;

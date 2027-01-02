@@ -240,6 +240,9 @@ struct JournalMessage {
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_chat_prepared_work_admission_replays_acknowledgement_and_terminal_notification() {
+    // The Work catalogue resolves Process assignments and pending questions.
+    crate::subscribe_process_events();
+    crate::subscribe_response_events();
     let pool = PgPoolOptions::new()
         .max_connections(12)
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())

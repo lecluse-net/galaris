@@ -1,0 +1,203 @@
+//! Closed-choice wire contract shared by System One and OpenRouter.
+
+use std::{collections::BTreeMap, error::Error, fmt, time::Duration};
+
+use serde::{Deserialize, Serialize};
+
+pub(crate) type DecisionQuestions = BTreeMap<String, ChoiceQuestion>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ChoiceQuestion {
+    #[serde(rename = "type", default)]
+    kind: ChoiceKind,
+    pub instructions: String,
+    pub criteria: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ChoiceKind {
+    #[default]
+    Choice,
+}
+
+impl ChoiceQuestion {
+    pub(crate) fn new(instructions: String, criteria: BTreeMap<String, String>) -> Self {
+        Self { kind: ChoiceKind::Choice, instructions, criteria }
+    }
+
+    pub fn validate(&self) -> Result<(), DecisionValidationError> {
+        if self.instructions.is_empty() || self.criteria.is_empty() {
+            return Err(DecisionValidationError::InvalidQuestion);
+        }
+        Ok(())
+    }
+
+    pub fn allows(&self, choice: &str) -> bool {
+        self.criteria.contains_key(choice)
+    }
+}
+
+pub(crate) struct DecisionRequest<'a> {
+    pub model: &'a str,
+    pub system_prompt: &'a str,
+    pub prompt: &'a str,
+    pub questions: &'a DecisionQuestions,
+    pub timeout: Option<Duration>,
+}
+
+impl DecisionRequest<'_> {
+    pub fn validate(&self) -> Result<(), DecisionValidationError> {
+        validate_questions(self.questions)?;
+        if self.timeout.is_some_and(|duration| duration.is_zero()) {
+            return Err(DecisionValidationError::InvalidTimeout);
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn validate_questions(
+    questions: &DecisionQuestions,
+) -> Result<(), DecisionValidationError> {
+    if questions.is_empty() {
+        return Err(DecisionValidationError::MissingQuestions);
+    }
+    questions.values().try_for_each(ChoiceQuestion::validate)
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub(crate) struct ChoiceAnswer {
+    #[serde(rename = "type", default)]
+    kind: ChoiceKind,
+    pub choice: String,
+    #[serde(default, deserialize_with = "probabilities")]
+    pub probabilities: Option<BTreeMap<String, f64>>,
+    #[serde(default, deserialize_with = "confidence")]
+    pub confidence: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub(crate) struct DecisionUsage {
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    pub cost: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub(crate) struct ProviderDecisionResponse {
+    pub model: String,
+    pub answers: BTreeMap<String, ChoiceAnswer>,
+    #[serde(default)]
+    pub usage: DecisionUsage,
+    pub id: Option<String>,
+}
+
+impl ProviderDecisionResponse {
+    /// Validate provider fields before accepting any accounting evidence.
+    pub fn validate_wire(&self) -> Result<(), DecisionValidationError> {
+        if self
+            .usage
+            .cost
+            .is_some_and(|cost| !cost.is_finite() || cost < 0.0)
+        {
+            return Err(DecisionValidationError::InvalidCost);
+        }
+        // The journal stores both counts and their sum in PostgreSQL integers.
+        if self
+            .usage
+            .input_tokens
+            .saturating_add(self.usage.output_tokens)
+            > i32::MAX as u64
+        {
+            return Err(DecisionValidationError::InvalidTokenCounts);
+        }
+        Ok(())
+    }
+
+    pub fn validate_questions(
+        &self,
+        questions: &DecisionQuestions,
+    ) -> Result<(), DecisionValidationError> {
+        validate_answers(&self.answers, questions)
+    }
+}
+
+pub(crate) fn validate_answers(
+    answers: &BTreeMap<String, ChoiceAnswer>,
+    questions: &DecisionQuestions,
+) -> Result<(), DecisionValidationError> {
+    if !answers.keys().eq(questions.keys()) {
+        return Err(DecisionValidationError::QuestionMismatch);
+    }
+    for (key, answer) in answers {
+        let question = &questions[key];
+        if !question.allows(&answer.choice) {
+            return Err(DecisionValidationError::UnavailableChoice);
+        }
+    }
+    Ok(())
+}
+
+// Provider scores are optional metadata. Keep usable entries even when the
+// provider rounds, omits alternatives or returns a malformed score.
+fn confidence<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<f64>, D::Error> {
+    Ok(serde_json::Value::deserialize(input)?
+        .as_f64()
+        .filter(|v| (0.0..=1.0).contains(v)))
+}
+
+fn probabilities<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<BTreeMap<String, f64>>, D::Error> {
+    let serde_json::Value::Object(values) = serde_json::Value::deserialize(input)? else {
+        return Ok(None);
+    };
+    let scores: BTreeMap<_, _> = values
+        .into_iter()
+        .filter_map(|(key, value)| {
+            value
+                .as_f64()
+                .filter(|v| (0.0..=1.0).contains(v))
+                .map(|score| (key, score))
+        })
+        .collect();
+    Ok((!scores.is_empty()).then_some(scores))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DecisionValidationError {
+    MissingQuestions,
+    InvalidQuestion,
+    InvalidTimeout,
+    QuestionMismatch,
+    UnavailableChoice,
+    InvalidCost,
+    InvalidTokenCounts,
+}
+
+impl fmt::Display for DecisionValidationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::MissingQuestions => "A decision requires at least one question.",
+            Self::InvalidQuestion => {
+                "A choice question requires instructions and at least one criterion."
+            }
+            Self::InvalidTimeout => "The decision timeout must be greater than zero.",
+            Self::QuestionMismatch => "Decision response questions do not match the request.",
+            Self::UnavailableChoice => "Decision response selected an unavailable option.",
+            Self::InvalidCost => "Invalid decision provider cost.",
+            Self::InvalidTokenCounts => "Invalid decision provider token counts.",
+        })
+    }
+}
+
+impl Error for DecisionValidationError {}
+
+impl ChoiceAnswer {
+    pub(crate) fn unscored(choice: String) -> Self {
+        Self { kind: ChoiceKind::Choice, choice, probabilities: None, confidence: None }
+    }
+}

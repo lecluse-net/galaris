@@ -73,7 +73,8 @@ fn huggingface_transcription_ignores_the_saved_chat_origin() {
         "synthetic-only".into(),
     )
     .unwrap();
-    assert_eq!(driver.protocol.type_id(), std::any::TypeId::of::<crate::bridge::huggingface::llm_audio::Transcribe>());
+    let registered = adapters::by_code(Some("huggingface")).transcription.unwrap();
+    assert_eq!(driver.protocol.type_id(), registered.type_id());
     assert_eq!(driver.endpoint.as_str(), "https://router.huggingface.co/v1");
 }
 

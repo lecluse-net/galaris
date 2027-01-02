@@ -190,7 +190,7 @@ impl Probe {
                 Ok(Value::String(result.to_string()))
             }
             Self::Console(probe) => Ok(probe.inspect().await),
-            Self::Command(plan) => plan.execute(shutdown).await,
+            Self::Command(plan) => plan.execute(shutdown).await.map_err(caps::console::command_error),
             Self::Search(plan) => return Ok(match plan.outcome().await {
                 Ok(value) => Outcome::Completed(value),
                 Err(message) => Outcome::Rejected(message),

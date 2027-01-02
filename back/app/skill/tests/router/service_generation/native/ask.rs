@@ -2,7 +2,6 @@ use crate::{
     app::{
         orchestration::checkpoint::effects::EffectCall,
         mcp::native::{self, Context, Outcome},
-        services::authorization_read::{self, Scope},
         orchestration::work::execution::WaitingTool,
     },
     core::{
@@ -143,13 +142,10 @@ pub(super) async fn exercise(
     for remember in [false, true] {
         let mut tx = pool.begin().await?;
         assert_eq!(
-            Box::pin(authorization_read::answer(
+            Box::pin(crate::modules::answer_skill_test_approval(
                 &mut tx,
                 Some(key),
-                Scope {
-                    viewer: owner,
-                    manage_all: false
-                },
+                owner,
                 &actor,
                 ticket,
                 true,

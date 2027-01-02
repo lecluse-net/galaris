@@ -1,10 +1,7 @@
 //! A diagnostic owns a single account snapshot and uses no database handle
 //! during SSH. The caller must compare a fresh binding before exposing it.
 use super::*;
-use crate::app::{
-    console::{native, transport},
-    inference::contracts::InferenceError,
-};
+use crate::app::console::{native, transport};
 use sqlx::{Postgres, Transaction};
 
 pub(crate) struct Probe {
@@ -19,20 +16,20 @@ impl Probe {
         key: &Encryption,
         agent: i32,
         (service, connection): (i32, i32),
-    ) -> Result<Self, InferenceError> {
+    ) -> Result<Self, CommandError> {
         let account = BoundConsole::resolve(tx, connection, agent, key)
             .await
             .map_err(|error| match error {
-                ConsoleError::Storage => InferenceError::Storage,
-                _ => InferenceError::Forbidden,
+                ConsoleError::Storage => CommandError::Storage,
+                _ => CommandError::Forbidden,
             })?;
         let installation = native::active_in(tx, connection, &account.credentials, Some(key))
             .await
-            .map_err(|_| InferenceError::Storage)?;
+            .map_err(|_| CommandError::Storage)?;
         let identity = installation.as_ref().map(native::Installation::identity);
         let scope =
             serde_json::to_vec(&(agent, service, connection, &account.fingerprint, identity))
-                .map_err(|_| InferenceError::Storage)?;
+                .map_err(|_| CommandError::Storage)?;
         Ok(Self {
             account,
             installation,

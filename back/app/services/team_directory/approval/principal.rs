@@ -81,11 +81,11 @@ pub(crate) async fn propose(
 ) -> Result<DirectoryApprovalProposal, InferenceError> {
     let context = lock_token(db, agent, token, None).await?;
     if matches!(action,Action::MailProcess|Action::MailChange(_)) {
-        let mail:crate::bridge::mail::agent::Proposal=serde_json::from_value(input).map_err(|_|InferenceError::Forbidden)?;
+        let mail:crate::app::messenger::mail::approval::Proposal=serde_json::from_value(input).map_err(|_|InferenceError::Forbidden)?;
         if mail.operation().tool().name!=action.name(){return Err(InferenceError::Forbidden)}
         return Ok(DirectoryApprovalProposal{
             agent_id:agent,operation_id,context,
-            scope:PolicyScope{connection_id:mail.account,service_id:mail.service},
+            scope:PolicyScope{connection_id:mail.account(),service_id:mail.service()},
             arguments:DirectoryApprovalInput::Mail(mail)
         })
     }

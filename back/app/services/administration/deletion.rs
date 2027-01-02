@@ -2,7 +2,7 @@
 //! of quoted, declared schema identifiers. Values are bound as typed records.
 use super::{management, not_found};
 use crate::app::connection::capabilities::lock_service_policy_write;
-use crate::app::{conversation, messenger, orchestration::work::service_deleted as work};
+use crate::app::{services::round_requests, messenger, orchestration::work::service_deleted as work};
 use crate::core::{
     authorize,
     http::{ApiError, AppState, query_flag},
@@ -357,7 +357,7 @@ impl Plan {
             {
                 work::release_approval(tx, agent, id).await?
             } else {
-                conversation::approval_wait::service_deleted::release(
+                round_requests::release(
                     tx, agent, request, &context, key,
                 )
                 .await?

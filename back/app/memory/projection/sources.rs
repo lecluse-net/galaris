@@ -152,8 +152,10 @@ pub(in crate::app::memory) async fn sync(db: &mut PgConnection, payload: &Value,
 }
 
 async fn sync_goal(db: &mut PgConnection, id: Uuid, recreate: bool) -> Result<(), ProjectionError> {
-    use crate::app::goal::memory_source as goals;
-    let Some((owner, pointer, retired, data)) = goals::detail(db, id).await? else {
+    #[cfg(test)]
+    crate::bind_goal_source();
+    let goals = crate::app::memory::goal_source::GOALS.get().expect("Goal source bound at startup");
+    let Some((owner, pointer, retired, data)) = (goals.detail)(db, id).await? else {
         return Ok(());
     };
     let source = Source {
@@ -174,10 +176,10 @@ async fn sync_goal(db: &mut PgConnection, id: Uuid, recreate: bool) -> Result<()
     let keep = if retired {
         Vec::new()
     } else {
-        goals::cycle_ids(db, id).await?
+        (goals.cycle_ids)(db, id).await?
     };
     loop {
-        let rows = goals::outside(db, id, &keep).await?;
+        let rows = (goals.outside)(db, id, &keep).await?;
         if rows.is_empty() {
             break;
         }
@@ -187,17 +189,17 @@ async fn sync_goal(db: &mut PgConnection, id: Uuid, recreate: bool) -> Result<()
     }
     if retired {
         source.retire(db).await?;
-        goals::attach(db, id, None).await?;
+        (goals.attach)(db, id, None).await?;
         return Ok(());
     }
     let parent = source.persist(db, render::goal(owner, &data)?, recreate).await?;
-    goals::attach(db, id, Some(parent)).await?;
+    (goals.attach)(db, id, Some(parent)).await?;
     // Reports can contain large summaries. Retain a small batch while each
     // item is reconciled, then persist only the resulting identifiers.
     let mut pointers = Vec::new();
     let mut children = Vec::with_capacity(keep.len());
-    for batch in keep.rchunks(goals::CYCLE_BATCH_SIZE) {
-        let reports = goals::cycles(db, id, batch, owner).await?;
+    for batch in keep.rchunks(goals.cycle_batch_size) {
+        let reports = (goals.cycles)(db, id, batch, owner).await?;
         for (cycle, pointer, report) in reports {
             let child = cycle_source(cycle, pointer)
                 .persist(db, render::cycle(owner, &data, &report)?, recreate)
@@ -209,7 +211,7 @@ async fn sync_goal(db: &mut PgConnection, id: Uuid, recreate: bool) -> Result<()
         }
     }
     if !pointers.is_empty() {
-        goals::attach_cycles(db, id, &pointers).await?;
+        (goals.attach_cycles)(db, id, &pointers).await?;
     }
     if !children.is_empty() {
         // Remove retired relations first. A soft-deleted pair can share the

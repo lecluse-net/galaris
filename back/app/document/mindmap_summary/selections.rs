@@ -21,7 +21,7 @@ pub(in crate::app::document) async fn scope(
     agent: i32,
     document: Uuid,
 ) -> Result<()> {
-    let scope = crate::app::services::native_capabilities::lock_local_scope(tx, agent, "document")
+    let scope = (crate::app::document::access::access().scope)(tx, agent)
         .await
         .map_err(|_| InferenceError::Storage)?
         .filter(|s| matches!(s.as_str(), "personal" | "team" | "all"))

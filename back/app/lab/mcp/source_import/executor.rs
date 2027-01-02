@@ -111,7 +111,7 @@ pub(super) async fn load(tx: &mut Tx<'_>, key: &str, id: Uuid) -> Result<Value, 
     let raw = if voice {
         Box::pin(crate::app::voice::inspect_turn(tx, None, None, id)).await?
     } else {
-        Box::pin(crate::app::conversation::inspect_round(tx, None, None, id)).await?
+        Box::pin(crate::app::lab::round_requests::inspect_round(tx, None, None, id)).await?
     };
     let snapshot: Value = serde_json::from_str(&raw).map_err(|_| INVALID)?;
     conversation(&snapshot, voice, id)

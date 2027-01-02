@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     app::inference::contracts::InferenceError,
-    bridge::{matrix, one_bot, telegram::live as telegram, whatsapp},
+    app::messenger::adapters::{matrix, one_bot, telegram, whatsapp},
     core::{crypto::Encryption, http::AppState},
 };
 
@@ -32,10 +32,7 @@ pub(crate) async fn observed_binding(
     key: &Encryption,
     row: &input::ExternalInput,
 ) -> Result<[u8; 32], InferenceError> {
-    telegram::observed_binding(tx, scope, key, row).await.map_err(|error| match error {
-        crate::bridge::telegram::polling::Error::Journal => InferenceError::Storage,
-        _ => DENIED,
-    })
+    telegram::observed_binding(tx, scope, key, row).await
 }
 
 pub(crate) async fn account_binding(
@@ -113,15 +110,15 @@ pub(crate) async fn send(
     target: Target,
 ) -> Option<Vec<Uuid>> {
     match (scope.protocol, target) {
-        ("one_bot", Target::Referrer) => one_bot::reply(state, scope, source, delivery, text, proof).await.ok(),
-        ("one_bot", Target::Admitted) => one_bot::reply_to_admitted(state, scope, source, delivery, text, proof).await.ok(),
+        ("one_bot", Target::Referrer) => one_bot::reply(state, scope, source, delivery, text, proof).await,
+        ("one_bot", Target::Admitted) => one_bot::reply_to_admitted(state, scope, source, delivery, text, proof).await,
         #[cfg(room_polling)]
         (polling::PROTOCOL, Target::Referrer) => polling::reply(state, scope, source, delivery, text, proof).await.ok(),
         #[cfg(room_polling)]
         (polling::PROTOCOL, Target::Admitted) => polling::reply_to_admitted(state, scope, source, delivery, text, proof).await.ok(),
-        ("whatsapp", _) => whatsapp::reply_to_admitted(state, scope, source, delivery, text, proof).await.ok(),
-        ("telegram", _) => telegram::reply_to_admitted(state, scope, source, delivery, text, Some(proof)).await.ok(),
-        ("matrix", _) => matrix::reply_to_admitted(state, scope, source, delivery, text, proof).await.ok(),
+        ("whatsapp", _) => whatsapp::reply_to_admitted(state, scope, source, delivery, text, proof).await,
+        ("telegram", _) => telegram::reply_to_admitted(state, scope, source, delivery, text, proof).await,
+        ("matrix", _) => matrix::reply_to_admitted(state, scope, source, delivery, text, proof).await,
         _ => None,
     }
 }

@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::{
     app::{
         inference::media::cancel_voice_calls_in,
-        conversation,
+        voice::round_requests,
         inference::store::StoreError,
         services::revoke_contexts_in,
     },
@@ -93,7 +93,7 @@ pub(super) async fn close_locked(
     status: &str,
     error: Option<&str>,
 ) -> Result<Option<Fenced>, StoreError> {
-    let rounds = conversation::lock_voice_rounds(db, session.id).await?;
+    let rounds = round_requests::lock_voice_rounds(db, session.id).await?;
     if turn.is_some_and(|id| !rounds.iter().any(|&(round, _)| round == id)) {
         return Ok(None);
     }
@@ -122,7 +122,7 @@ pub(super) async fn close_locked(
         })
         .collect();
     revoke_contexts_in(db, session.agent_id, &contexts).await?;
-    let interrupted = conversation::interrupt_voice_rounds(db, session.id, turn.is_some()).await?;
+    let interrupted = round_requests::interrupt_voice_rounds(db, session.id, turn.is_some()).await?;
     let ids: Vec<_> = rounds.iter().map(|&(id, _)| id).collect();
     cancel_voice_calls_in(db, session.agent_id, session.id, &ids).await?;
 

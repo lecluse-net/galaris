@@ -2,7 +2,7 @@
 //! catalogue before opening a file beneath its pinned package directory.
 mod generated;
 use super::runtime;
-use crate::{app::services::native_capabilities as caps, core::http::ApiError};
+use crate::{app::skill::access::{access, lock_skill_account}, core::http::ApiError};
 use axum::http::StatusCode;
 pub(crate) use generated::{
     authorize_service_skill, stage_service_skill, validate_service_skill, verify_service_skill,
@@ -47,8 +47,8 @@ pub(crate) async fn catalogue(
         return Err(unavailable());
     }
     runtime::read_catalogue(tx).await?;
-    let scope = match caps::lock_skill_account(tx, agent).await? {
-        Some(id) => caps::local_management_scope(tx, id)
+    let scope = match lock_skill_account(tx, agent).await? {
+        Some(id) => (access().scope)(tx, id)
             .await
             .map_err(|_| unavailable())?
             .unwrap_or_else(|| "personal".into()),
@@ -57,7 +57,7 @@ pub(crate) async fn catalogue(
     let admin = matches!(scope.as_str(), "team" | "all");
     let owners = match scope.as_str() {
         "personal" => vec![agent],
-        "team" => caps::resource_owners(tx, agent, "skills")
+        "team" => (access().owners)(tx, agent)
             .await
             .map_err(|_| unavailable())?
             .ok_or_else(unavailable)?,
@@ -67,7 +67,7 @@ pub(crate) async fn catalogue(
         // All packages are already selected by the live management scope.
         runtime::Visibility::shared(agent, false)
     } else {
-        let docs = caps::documentation_source_access(tx, agent).await.is_ok();
+        let docs = (access().source)(tx, agent).await.is_ok();
         if package.is_some() && direct_owner.is_none() {
             runtime::Visibility::shared(agent, docs)
         } else {

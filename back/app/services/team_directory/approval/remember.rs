@@ -32,7 +32,7 @@ pub(super) async fn supports_remember(
     let super::DirectoryApprovalInput::Mail(mail) = &proposal.arguments else {
         return Ok(true);
     };
-    if mail.delegate.is_some() {
+    if mail.delegate().is_some() {
         return Ok(false);
     }
     sqlx::query_scalar(

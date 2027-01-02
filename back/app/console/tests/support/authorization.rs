@@ -3,7 +3,7 @@ use super::{
     CommandPlan, CommandRequest, ReleaseTarget, accounts::shares_legacy_helper, credentials::Releases,
     native::{self, StoredKey}, transport,
 };
-use crate::{app::{connection, inference::contracts::InferenceError}, core::crypto::Encryption};
+use crate::{app::{connection, console::CommandError}, core::crypto::Encryption};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -19,7 +19,7 @@ pub(crate) async fn check_release_authorization(
         ).await
     };
     // A changed target must not fall through to a plain SSH command.
-    assert!(matches!(prepare(&mut tx).await, Err(InferenceError::Forbidden)));
+    assert!(matches!(prepare(&mut tx).await, Err(CommandError::Forbidden)));
     let values = connection::runtime::values_for_active_console(&mut tx, first, agent)
         .await?.unwrap();
     let ssh = transport::credentials(&values, Some(key)).unwrap();
@@ -29,7 +29,7 @@ pub(crate) async fn check_release_authorization(
         encrypted_signing_key: key.encrypt(&"2".repeat(64)),
     };
     pending.stage(&mut tx, first).await?;
-    assert!(matches!(prepare(&mut tx).await, Err(InferenceError::Forbidden)));
+    assert!(matches!(prepare(&mut tx).await, Err(CommandError::Forbidden)));
     let releases = Releases::lock(&mut tx, first).await?;
     assert_eq!(releases.active.unwrap().id, target.active.unwrap());
     assert_eq!(releases.staged.unwrap().id, pending.id);

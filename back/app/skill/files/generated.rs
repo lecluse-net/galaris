@@ -3,7 +3,7 @@
 //! package validation, publication and the assignment matrix.
 use crate::app::{
     inference::contracts::InferenceError,
-    services::native_capabilities::{local_management_scope, lock_skill_account},
+    skill::access::{access, lock_skill_account},
     skill::{archives::Files, change::files::Pending, metadata, runtime, service, storage},
 };
 use serde_json::{Value, json};
@@ -35,7 +35,7 @@ pub(crate) async fn authorize_service_skill(
     agent: i32,
 ) -> Result<i32, InferenceError> {
     let connection = lock_skill_account(tx, agent).await.map_err(db)?.ok_or(DENIED)?;
-    if local_management_scope(tx, connection).await?.as_deref() != Some("all") {
+    if (access().scope)(tx, connection).await?.as_deref() != Some("all") {
         return Err(DENIED);
     }
     Ok(connection)

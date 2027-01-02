@@ -208,3 +208,9 @@ impl<'a> Users<'a> {
 #[cfg(test)]
 #[path = "tests/directory/mod.rs"]
 mod tests;
+
+impl crate::app::messenger::adapters::Session for SessionProof {
+    fn current<'a>(&'a self, tx: &'a mut Tx<'_>, key: &'a Encryption) -> crate::core::events::Reply<'a, bool> {
+        Box::pin(self.current(tx, key))
+    }
+}

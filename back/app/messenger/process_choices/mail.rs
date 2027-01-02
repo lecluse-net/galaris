@@ -37,7 +37,7 @@ impl Recipient {
             .ok_or(DENIED)
     }
 
-    pub(crate) async fn ask_mail(
+    pub(in crate::app::messenger) async fn ask_mail(
         &self,
         tx: &mut Tx<'_>,
         delivery: Uuid,
@@ -45,7 +45,7 @@ impl Recipient {
         body: &str,
         language: &str,
         options: Value,
-    ) -> Result<(), InferenceError> {
+    ) -> Result<Uuid, InferenceError> {
         let (_, service, connection) = self.identity();
         let locator = format!("mail-approval:{delivery}");
         let external = format!("user:{}", self.user);
@@ -64,7 +64,7 @@ impl Recipient {
                 return Err(DENIED);
             }
             if !row.needs_prompt {
-                return Ok(());
+                return Ok(row.id);
             }
             let bound = row
                 .room_id
@@ -122,6 +122,7 @@ impl Recipient {
             .map_err(db)?;
         super::super::notify_message(tx, room, message, true)
             .await
-            .map_err(db)
+            .map_err(db)?;
+        Ok(id)
     }
 }

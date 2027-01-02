@@ -4,7 +4,7 @@ use super::{
     mcp_reads::{Permit, Tx, storage},
     work_files,
 };
-use crate::app::{inference::contracts::InferenceError, services::native_capabilities as caps};
+use crate::app::{inference::contracts::InferenceError, document::access::access, file_share::tools as files};
 use serde_json::{Value, json};
 
 mod data;
@@ -26,12 +26,12 @@ async fn capabilities(
 ) -> Result<Vec<&'static str>, InferenceError> {
     use crate::app::connection::capabilities::State;
     let tools = [
-        &caps::FILE_INFO,
-        &caps::FILE_READ,
-        &caps::FILE_LIST,
-        caps::DocumentRead::Search.tool(),
+        &files::FILE_INFO,
+        &files::FILE_READ,
+        &files::FILE_LIST,
+        &files::FILE_SEARCH,
     ];
-    let policies = caps::tool_policies(tx, permit.service, Some(permit.connection), &tools).await?;
+    let policies = (access().policies)(tx, permit.service, permit.connection, &tools).await?;
     Ok(["info", "read", "list", "search"]
         .into_iter()
         .zip(policies)
@@ -142,16 +142,16 @@ async fn change_grants(
     let mut create = false;
     let mut changes = Vec::new();
     if permit.file_tools {
-        use caps::FileChange::{Append, Edit, Rename, Write};
+        use files::FileChange::{Append, Edit, Rename, Write};
         let tools = [
-            &caps::FILE_CREATE,
+            &files::FILE_CREATE,
             Edit.tool(),
             Write.tool(),
             Append.tool(),
             Rename.tool(),
         ];
         let grants =
-            caps::tool_policies(tx, permit.service, Some(permit.connection), &tools).await?;
+            (access().policies)(tx, permit.service, permit.connection, &tools).await?;
         for (tool, grant) in tools.iter().zip(grants) {
             if matches!(grant.effective_state, State::Enabled | State::Ask) {
                 if tool.name == "file_create" {

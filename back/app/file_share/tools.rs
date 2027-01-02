@@ -24,6 +24,9 @@ async fn allowed(tx: &mut Tx<'_>, agent: i32, user: i32) -> Result<bool, Inferen
             .map_err(|_| STORAGE)?)
 }
 
+mod declarations;
+pub(crate) use declarations::*;
+
 mod change;
 pub(crate) use change::{
     Change, change_schema, connected_change, connected_creation, connected_path,
@@ -35,18 +38,18 @@ async fn operations(
     account: (i32, i32),
 ) -> Result<Vec<&'static str>, InferenceError> {
     use crate::app::connection::capabilities::State;
-    use caps::FileChange::*;
+    use self::FileChange::*;
     let edit = authorize::lock_any(tx, user, None, &["FILE_EDIT"])
         .await
         .map_err(|_| STORAGE)?;
     let reads = [
-        &caps::FILE_INFO,
-        &caps::FILE_READ,
-        &caps::FILE_LIST,
-        caps::DocumentRead::Search.tool(),
+        &FILE_INFO,
+        &FILE_READ,
+        &FILE_LIST,
+        &FILE_SEARCH,
     ];
     let writes = [
-        &caps::FILE_CREATE,
+        &FILE_CREATE,
         Write.tool(),
         Append.tool(),
         Edit.tool(),

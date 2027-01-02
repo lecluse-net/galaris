@@ -185,7 +185,7 @@ async fn render(
         .await
         .map_err(|_| InferenceError::Unavailable("Document rendering failed"))?
     };
-    let pages = crate::app::image::pdf::page_count(&pdf)
+    let pages = super::pdf_reader::page_count(&pdf)
         .await
         .map_err(|_| INVALID)?;
     Ok((pdf, pages as usize))

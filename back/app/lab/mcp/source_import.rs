@@ -130,7 +130,7 @@ pub(super) async fn snapshot(
             None
         }
         Some("conversation_round") => {
-            Box::pin(crate::app::conversation::inspect_round(tx, None, None, target)).await?;
+            Box::pin(crate::app::lab::round_requests::inspect_round(tx, None, None, target)).await?;
             None
         }
         _ => return Err(INVALID),

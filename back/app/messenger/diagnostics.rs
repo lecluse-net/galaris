@@ -151,9 +151,9 @@ async fn probe(
     let attempt = async {
         Ok(match kind {
             "whatsapp" => whatsapp(state, account).await?.map(|id| (id.clone(), id)),
-            "telegram" => crate::bridge::telegram::check_connection(state, scope).await,
-            "mail" => crate::bridge::mail::check_connection(state, scope).await,
-            "one_bot" => crate::bridge::one_bot::directory(state, scope, None)
+            "telegram" => super::adapters::telegram::check_connection(state, scope).await,
+            "mail" => super::adapters::mail::check_connection(state, scope).await,
+            "one_bot" => super::adapters::one_bot::directory(state, scope, None)
                 .await
                 .map(|(id, label, _)| (id, label)),
             protocol if protocol == "matrix" || Some(protocol) == crate::modules::ROOM_PROTOCOL => {
@@ -205,7 +205,7 @@ async fn whatsapp(state: &AppState, account: &Account) -> Result<Option<String>,
     if external_ingress::lock_scope(&mut db, scope).await.is_err() {
         return Ok(None);
     }
-    let identity = proof.current_number(&mut db, scope, key).await?;
+    let identity = super::adapters::whatsapp::current_number(&mut db, scope, key, &proof).await?;
     db.commit().await?;
     Ok(identity)
 }

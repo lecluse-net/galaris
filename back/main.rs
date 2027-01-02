@@ -83,14 +83,24 @@ mod parameter_routes;
 #[path = "tests/backend/provider_fixtures.rs"]
 mod provider_fixtures;
 #[cfg(test)]
+#[path = "tests/backend/signed_provider.rs"]
+mod signed_provider;
+#[cfg(test)]
 #[path = "tests/backend/workspace_fixtures.rs"]
 mod workspace_fixtures;
+#[cfg(test)]
+#[path = "tests/backend/dispatch.rs"]
+mod dispatch_integration;
+#[cfg(test)]
+#[path = "tests/backend/plugin_documents.rs"]
+mod plugin_documents;
 
 #[tokio::main]
 async fn main() -> Result<ExitCode, Box<dyn Error>> {
     #[cfg(composed_parameters)]
     params::definitions::install_catalogue(PARAMETER_CATALOGUE);
     bind_connection_sources();
+    modules::bind_tool_access();
     let arguments: Vec<String> = env::args().skip(1).collect();
     if arguments == ["build-dbadmin-reference"] {
         modules::database::build_reference().await?;
@@ -515,6 +525,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             .merge(app::chat::room_router::routes())
             .merge(app::chat::deep_router::routes())
             .merge(app::services::routes())
+            .merge(desktop_socket_routes())
             .merge(app::connection::routes())
             .merge(app::connection::metadata_routes(settings.app_host.clone()))
             .merge(app::contact::routes())
@@ -692,11 +703,44 @@ fn project_team_access(
     })
 }
 
+
+mod conversation_bindings;
+
+#[cfg(test)]
+use app::calendar::provider_codec::CODEC as CALENDAR_TEST_CODEC;
+
+fn bind_goal_source() {
+    use app::goal::memory_source as goals;
+    use app::memory::goal_source::{GOALS, GoalSource};
+    GOALS.get_or_init(|| GoalSource {
+        detail: |db, id| Box::pin(goals::detail(db, id)),
+        attach: |db, id, item| Box::pin(goals::attach(db, id, item)),
+        cycle_ids: |db, id| Box::pin(goals::cycle_ids(db, id)),
+        outside: |db, id, keep| Box::pin(goals::outside(db, id, keep)),
+        cycles: |db, id, ids, owner| Box::pin(goals::cycles(db, id, ids, owner)),
+        attach_cycles: |db, id, links| Box::pin(goals::attach_cycles(db, id, links)),
+        cycle_batch_size: goals::CYCLE_BATCH_SIZE,
+    });
+}
+
 fn bind_domain_adapters() {
     static BIND: std::sync::Once = std::sync::Once::new();
     BIND.call_once(|| {
         use app::{contact::reference::on_replacement, image::native as image, multimedia::provider as media};
+        bind_messaging_adapters();
         bind_browser_adapters();
+        bind_project_and_repository_events();
+        use app::inference::model_admission::decision::{MESSAGE_SOURCE, MessageSource};
+        MESSAGE_SOURCE.set(MessageSource {
+            owns: app::dream::live::owns,
+            lock_input: |tx, id, request, authority, binding| {
+                Box::pin(app::dream::live::lock_input(tx, id, request, authority, binding))
+            },
+        }).unwrap_or_else(|_| panic!("message source already bound"));
+        conversation_bindings::bind();
+        bind_goal_source();
+        #[cfg(target_os = "linux")]
+        bind_pdf_reader();
         app::plugin::SERVICE_CATALOGUE.set(app::plugin::ServiceCatalogue {
             parse: app::services::parse_catalogue_yaml,
             preset: app::services::catalogue_preset,
@@ -722,6 +766,9 @@ fn bind_domain_adapters() {
             .subscribe(|(pool, ids, user)| Box::pin(app::goal::observe_document_updates(pool, ids, user)))
             .expect("document observer already bound");
         app::memory::topic_projection::subscribe();
+        app::conversation::LINKED_WORK_TOPIC.subscribe(|(db, message, rounds, agent, requester, topic)| {
+            Box::pin(app::work::apply_live_topic(db, message, rounds, agent, requester, topic))
+        }).expect("unique linked Work topic responder");
         on_replacement(|db, from, to, counts| Box::pin(async move {
             counts.insert("messages", app::messenger::replace_contact_reference(db, from, to).await?);
             Ok(())
@@ -825,6 +872,16 @@ fn subscribe_agent_events() {
     app::connection::subscribe_to_accounts_and_agents();
     app::agent::lifecycle::subscribe_to_users();
     app::console::subscribe_to_agents();
+}
+
+fn desktop_socket_routes() -> axum::Router<AppState> {
+    use app::chat::desktop_screen::{Control, Observation};
+    app::services::desktop_session::desktop_socket::<Control, Observation>()
+}
+
+#[cfg(test)]
+fn desktop_chat_test_routes() -> axum::Router<AppState> {
+    desktop_socket_routes().merge(app::chat::message_router::routes())
 }
 
 fn agent_avatar_routes() -> axum::Router<AppState> {
@@ -1054,6 +1111,7 @@ async fn command(
             Ok(ExitCode::SUCCESS)
         }
         ["memory", "rebuild-source-memory" | "rebuild-memory-index" | "rebuild-memory-links", ..] => {
+            bind_goal_source();
             let result = app::memory::rebuild(pool, &arguments[1..]).await?;
             println!("{result}");
             Ok(ExitCode::SUCCESS)
@@ -2012,6 +2070,12 @@ fn subscribe_process_events() {
         app::process_runner::subscribe();
         app::lab::process_retention::subscribe();
         app::work::scheduled_status::subscribe_process_links();
+        app::process::capabilities::work::ROOM_LINKS.subscribe(|(db, room, anchor)| {
+            static TREE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+                app::work::room_tree_sql(app::conversation::activity::ROOM_ROUNDS)
+            });
+            Box::pin(app::work::scheduled_status::room_links(db, room, anchor, &TREE))
+        }).expect("unique room links responder");
         app::file_share::process_requests::subscribe();
         app::services::rest_access::subscribe();
         app::services::process_requests::subscribe();
@@ -2019,6 +2083,156 @@ fn subscribe_process_events() {
         bridge::n8n::subscribe();
         app::orchestration::work::scheduled_admission::subscribe();
     });
+}
+
+fn bind_messaging_adapters() {
+    use app::{messenger::adapters as ports, voice::listeners::matrix as voice};
+    use bridge::{mail, one_bot, telegram, whatsapp, matrix};
+    use ports::Session;
+
+    voice::LISTEN.subscribe(|(state, scope, account, stop)| {
+        Box::pin(matrix::voice::listen(state, scope, account, stop))
+    }).expect("unique Matrix listener");
+    voice::DIAL.subscribe(|(state, scope, account, stop, room, local, remote, dial, call)| {
+        Box::pin(matrix::voice::dial(state, scope, account, stop, room, local, remote, dial, call))
+    }).expect("unique Matrix dialer");
+    ports::matrix::RECEIVE_CONNECTION.subscribe(|(state, scope)| {
+        Box::pin(async move { let _ = matrix::receive_connection(state, scope).await; })
+    }).expect("unique matrix receive_connection responder");
+    ports::matrix::QUERY.subscribe(|(account, query)| {
+        Box::pin(matrix::query(account, query))
+    }).expect("unique matrix query responder");
+    ports::matrix::DOWNLOAD.subscribe(|(account, content)| {
+        Box::pin(matrix::download(account, content))
+    }).expect("unique matrix download responder");
+    ports::matrix::ADMITTED_ROOM_BINDING.subscribe(|(tx, scope, key, room, sender, bot, direct)| {
+        Box::pin(matrix::admitted_room_binding(tx, scope, key, room, sender, bot, direct))
+    }).expect("unique matrix admitted_room_binding responder");
+    ports::matrix::ADMITTED_BINDING.subscribe(|(tx, scope, key, room, sender, bot)| {
+        Box::pin(matrix::admitted_binding(tx, scope, key, room, sender, bot))
+    }).expect("unique matrix admitted_binding responder");
+    ports::matrix::REPLY_TO_ADMITTED.subscribe(|(state, scope, source, delivery, text, proof)| {
+        Box::pin(async move { matrix::reply_to_admitted(state, scope, source, delivery, text, proof).await.ok() })
+    }).expect("unique matrix reply_to_admitted responder");
+    ports::telegram::RECEIVE_CONNECTION.subscribe(|(state, scope)| {
+        Box::pin(async move { let _ = telegram::live::receive_connection(state, scope).await; })
+    }).expect("unique telegram receive_connection responder");
+    ports::telegram::CHECK_CONNECTION.subscribe(|(state, scope)| {
+        Box::pin(async move {  telegram::check_connection(state, scope).await })
+    }).expect("unique telegram check_connection responder");
+    ports::telegram::OBSERVED_BINDING.subscribe(|(tx, scope, key, row)| {
+        Box::pin(async move { telegram::live::observed_binding(tx, scope, key, row).await.map_err(|error| {
+            use app::inference::contracts::InferenceError;
+            match error {
+                telegram::polling::Error::Journal => InferenceError::Storage,
+                _ => InferenceError::Forbidden,
+            }
+        }) })
+    }).expect("unique telegram observed_binding responder");
+    ports::telegram::ADMITTED_BINDING.subscribe(|(tx, scope, key, room, sender, bot)| {
+        Box::pin(async move { telegram::live::admitted_binding(tx, scope, key, room, sender, bot).await.map_err(|_| app::inference::contracts::InferenceError::Forbidden) })
+    }).expect("unique telegram admitted_binding responder");
+    ports::telegram::REPLY_TO_ADMITTED.subscribe(|(state, scope, source, delivery, text, proof)| {
+        Box::pin(async move { telegram::live::reply_to_admitted(state, scope, source, delivery, text, Some(proof)).await.ok() })
+    }).expect("unique telegram reply_to_admitted responder");
+    ports::telegram::VERIFY_ARCHIVE.subscribe(|(state, scope)| {
+        Box::pin(async move { telegram::live::archive::verify_archive(state, scope).await.map(|proof| Box::new(proof) as ports::telegram::Proof) })
+    }).expect("unique telegram verify_archive responder");
+    ports::telegram::DOWNLOAD.subscribe(|(state, scope, id, limit)| {
+        Box::pin(async move { telegram::live::archive::download(state, scope, id, limit).await.map(|(proof, body)| (Box::new(proof) as ports::telegram::Proof, body)) })
+    }).expect("unique telegram download responder");
+    ports::telegram::CURRENT_MANY.subscribe(|(db, agent, key, proofs)| {
+        Box::pin(async move {
+            telegram::live::archive::VerifiedArchive::current_many(db, agent, key, proofs).await
+         })
+    }).expect("unique telegram current_many responder");
+    ports::whatsapp::ADMITTED_BINDING.subscribe(|(tx, scope, key, room, sender, bot)| {
+        Box::pin(whatsapp::admitted_binding(tx, scope, key, room, sender, bot))
+    }).expect("unique whatsapp admitted_binding responder");
+    ports::whatsapp::REPLY_TO_ADMITTED.subscribe(|(state, scope, source, delivery, text, proof)| {
+        Box::pin(async move { whatsapp::reply_to_admitted(state, scope, source, delivery, text, proof).await.ok() })
+    }).expect("unique whatsapp reply_to_admitted responder");
+    ports::whatsapp::VERIFY_ARCHIVE.subscribe(|(state, scope)| {
+        Box::pin(async move { whatsapp::archive::verify_archive(state, scope).await.map(|proof| Box::new(proof) as ports::whatsapp::Proof) })
+    }).expect("unique whatsapp verify_archive responder");
+    ports::whatsapp::DOWNLOAD.subscribe(|(state, scope, id, limit)| {
+        Box::pin(async move { whatsapp::archive::download(state, scope, id, limit).await.map(|(proof, body)| (Box::new(proof) as ports::whatsapp::Proof, body)) })
+    }).expect("unique whatsapp download responder");
+    ports::whatsapp::CURRENT_MANY.subscribe(|(db, agent, key, proofs)| {
+        Box::pin(async move {
+            whatsapp::archive::VerifiedArchive::current_many(db, agent, key, proofs).await
+         })
+    }).expect("unique whatsapp current_many responder");
+    ports::whatsapp::CURRENT_NUMBER.subscribe(|(db, scope, key, proof)| {
+        Box::pin(async move { whatsapp::archive::VerifiedArchive::current_number(proof, db, scope, key).await })
+    }).expect("unique whatsapp current_number responder");
+    ports::one_bot::ADMITTED_BINDING.subscribe(|(tx, scope, key, room, sender, bot, direct)| {
+        Box::pin(one_bot::admitted_binding(tx, scope, key, room, sender, bot, direct))
+    }).expect("unique one_bot admitted_binding responder");
+    ports::one_bot::REPLY_TO_ADMITTED.subscribe(|(state, scope, source, delivery, text, proof)| {
+        Box::pin(async move { one_bot::reply_to_admitted(state, scope, source, delivery, text, proof).await.ok() })
+    }).expect("unique one_bot reply_to_admitted responder");
+    ports::one_bot::REPLY.subscribe(|(state, scope, source, delivery, text, proof)| {
+        Box::pin(async move { one_bot::reply(state, scope, source, delivery, text, proof).await.ok() })
+    }).expect("unique one_bot reply responder");
+    ports::one_bot::PROOF.subscribe(|(tx, scope, key, platform, anchor)| {
+        Box::pin(one_bot::proof(tx, scope, key, platform, anchor))
+    }).expect("unique one_bot proof responder");
+    ports::one_bot::DIRECTORY_WITH_PROOF.subscribe(|(state, scope, query)| {
+        Box::pin(async move { one_bot::directory_with_proof(state, scope, query).await.map(|(proof, entries)| (Box::new(proof) as Box<dyn Session>, entries)) })
+    }).expect("unique one_bot directory_with_proof responder");
+    ports::one_bot::DIRECTORY.subscribe(|(state, scope, query)| {
+        Box::pin(one_bot::directory(state, scope, query))
+    }).expect("unique one_bot directory responder");
+    ports::one_bot::DOWNLOAD.subscribe(|(state, scope, identity, id, limit)| {
+        Box::pin(async move { one_bot::download(state, scope, identity, id, limit).await.map(|(proof, file)| (Box::new(proof) as Box<dyn Session>, file)) })
+    }).expect("unique one_bot download responder");
+    mail::agent::subscribe_approvals();
+    ports::mail::ANSWER_APPROVAL.subscribe(|(state, actor, headers, agent, id, claim, option)| {
+        Box::pin(mail::answer_approval(state, actor, headers, agent, id, claim.token, &claim.metadata, option))
+    }).expect("unique mail approval responder");
+    ports::mail::CHECK_CONNECTION.subscribe(|(state, scope)| {
+        Box::pin(async move {  mail::check_connection(state, scope).await })
+    }).expect("unique mail check_connection responder");
+    ports::mail::TEST_PERSONAL.subscribe(|(state, id, user)| Box::pin(mail::test_personal(state, id, user)))
+        .expect("unique personal mail test responder");
+    ports::mail::TEST_SAVED_CONNECTION.subscribe(|(state, actor, headers, id)| {
+        Box::pin(mail::test_saved_connection(state, actor, headers, id))
+    }).expect("unique agent mail test responder");
+    ports::mail::HANDLERS.set(ports::mail::Handlers {
+        browser_message: mail::browser_message,
+        connection_test: mail::connection_test,
+        mailbox_list: mail::mailbox_list,
+        journal_status: mail::journal_status,
+        operations_list: mail::operations_list,
+        inbound_list: mail::inbound_list,
+        inbound_detail: mail::inbound_detail,
+        outbound_list: mail::outbound_list,
+        outbound_agents: mail::outbound_agents,
+        outbound_detail: mail::outbound_detail,
+        approval_users: mail::approval_users,
+        approve_delivery: mail::approve_delivery,
+        reject_delivery: mail::reject_delivery,
+        account_list: mail::account_list,
+        preferences: mail::preferences,
+        activity: mail::activity,
+        folders_change: mail::folders_change,
+        mailbox: mail::mailbox,
+        attachment_download: mail::attachment_download,
+        submit_message: mail::submit_message,
+        draft_list: mail::draft_list,
+        draft_detail: mail::draft_detail,
+        admit_message: mail::admit_message,
+        serve_scheduled: |state, stop| Box::pin(mail::serve_scheduled(state, stop)),
+        serve_inboxes: |state, stop| Box::pin(mail::serve_inboxes(state, stop)),
+        serve_approval_notifications: |pool, stop| Box::pin(mail::serve_approval_notifications(pool, stop)),
+    }).unwrap_or_else(|_| panic!("mail handlers already bound"));
+    ports::ROUTES.set(ports::Routes {
+        archive_identity: one_bot::archive_identity,
+        global_webhook: whatsapp::global_webhook,
+        service_webhook: whatsapp::service_webhook,
+        reverse_socket: one_bot::reverse_socket,
+    }).unwrap_or_else(|_| panic!("messaging routes already bound"));
 }
 
 #[cfg(test)]
@@ -2074,4 +2288,32 @@ impl From<app::browser::BrowserError> for app::inference::contracts::InferenceEr
             BrowserError::Storage => Self::Storage,
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn bind_pdf_reader() {
+    use app::{file_share::pdf_reader, image::pdf};
+
+    fn translate(error: pdf::Error) -> pdf_reader::Error {
+        match error {
+            pdf::Error::InvalidPdf => pdf_reader::Error::InvalidPdf,
+            _ => pdf_reader::Error::Unavailable,
+        }
+    }
+
+    pdf_reader::COUNT.subscribe(|bytes| Box::pin(async move {
+        pdf::page_count(bytes).await.map_err(translate)
+    })).expect("PDF page counter already bound");
+    pdf_reader::EXTRACT.subscribe(|(bytes, cancel)| Box::pin(async move {
+        pdf::extract_text(bytes, cancel).await.map_err(translate)
+    })).expect("PDF text extractor already bound");
+}
+
+fn bind_project_and_repository_events() {
+    app::code::presentation::CURRENT_FOR_DISPLAY.subscribe(|(tx, round, room, user)| {
+        Box::pin(app::conversation::current_for_display(tx, round, room, user))
+    }).expect("repository display authorization already bound");
+    app::conversation::LOCK_TOPIC.subscribe(|(tx, topic)| {
+        Box::pin(app::topic::lock_existing(tx, topic))
+    }).expect("conversation topic lock already bound");
 }

@@ -40,6 +40,7 @@ mod link_card;
 mod live_acl;
 pub(crate) mod work_files;
 pub(crate) mod mcp_reads;
+pub(crate) mod tools;
 mod chart;
 mod data_query;
 pub(crate) mod mcp_share;
@@ -238,3 +239,5 @@ pub(crate) fn subscribe_to_agents() {
 }
 
 pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");
+
+pub(crate) mod access;

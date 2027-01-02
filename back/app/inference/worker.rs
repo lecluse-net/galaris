@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::{
     app::{
         conversation::{self, work_command::worker as work_preparation},
+        inference::round_requests,
         inference::{
             contracts::{
                 AIResult, InferenceError, InferenceOrigin, InferenceRequest, Output, UsageQuality,
@@ -650,7 +651,7 @@ async fn prepare_conversation_image(
         "The Chat file store is unavailable",
     ))?;
     check_origin(pool, encryption, claim, request).await?;
-    let max_bytes = conversation::image_input::input_budget(pool).await?;
+    let max_bytes = round_requests::input_budget(pool).await?;
     let mut db = pool.acquire().await.map_err(|_| InferenceError::Storage)?;
     let bytes = storage::read_immutable_image(&mut db, &root, image.binding.file_id, max_bytes)
         .await
@@ -1286,7 +1287,7 @@ async fn admit_call(
                     InferenceError::Forbidden,
                 )));
             }
-            let scope = work_preparation::authorize_call_in(
+            let scope = round_requests::authorize_preparation(
                 &mut transaction,
                 claim.lease.inference_id,
                 request,
@@ -1305,7 +1306,7 @@ async fn admit_call(
         }
         InferenceOrigin::Conversation { .. } | InferenceOrigin::Deep { .. } => {
             let scope = if original.is_some() && matches!(next_call, Some(NextCall::Profile(..))) {
-                conversation::execution::authorize_profile_follow_up(
+                round_requests::authorize_profile_follow_up(
                     &mut transaction,
                     claim.lease.inference_id,
                     origin_request,
@@ -1314,7 +1315,7 @@ async fn admit_call(
                 )
                 .await
             } else {
-                conversation::execution::authorize_call(
+                round_requests::authorize_call(
                     &mut transaction,
                     claim.lease.inference_id,
                     origin_request,
@@ -2214,7 +2215,7 @@ pub(crate) async fn check_origin(
         }
         InferenceOrigin::Conversation { .. } | InferenceOrigin::Deep { .. } => {
             let original = original_source_request(claim, request)?;
-            conversation::execution::renew_call(
+            round_requests::renew_call(
                 pool,
                 claim.lease.inference_id,
                 original.as_ref().unwrap_or(request),
@@ -2247,7 +2248,7 @@ async fn project_origin(
                 .map_err(|_| InferenceError::Storage)?;
         }
         InferenceOrigin::Conversation { .. } | InferenceOrigin::Deep { .. } => {
-            conversation::execution::project_terminal(pool, store, id, encryption).await?;
+            round_requests::project_terminal(pool, store, id, encryption).await?;
         }
     }
     Ok(())
@@ -2301,7 +2302,7 @@ async fn finish_without_call(
         request.origin,
         InferenceOrigin::Conversation { .. } | InferenceOrigin::Deep { .. }
     ) && let Err(error) =
-        conversation::execution::project_terminal(pool, store, claim.lease.inference_id, encryption)
+        round_requests::project_terminal(pool, store, claim.lease.inference_id, encryption)
             .await
     {
         tracing::warn!(

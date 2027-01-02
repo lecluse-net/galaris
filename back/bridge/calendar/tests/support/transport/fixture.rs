@@ -83,7 +83,7 @@ fn content(request: &Outgoing) -> &[u8] {
 #[tokio::test]
 async fn distinct_redirects_continue_until_completion_or_a_cycle() {
     let source = parse_https("https://private.example.test/0").unwrap();
-    let provider = Provider::new("ical", Authorization::None).unwrap();
+    let provider = Provider::new("ical", Authorization::None, &crate::CALENDAR_TEST_CODEC).unwrap();
     for cycle in [false, true] {
         let mut n = 0;
         exercise(
@@ -137,7 +137,7 @@ async fn subscriptions_recheck_every_dns_answer_and_never_redirect_credentials()
         },
         async {
             let url = parse_https("https://private.example.test/feed.ics").unwrap();
-            let provider = Provider::new("ical", Authorization::Bearer("synthetic")).unwrap();
+            let provider = Provider::new("ical", Authorization::Bearer("synthetic"), &crate::CALENDAR_TEST_CODEC).unwrap();
             let feed = provider.fetch(&url).await.unwrap().unwrap();
             assert_eq!(feed.content, ICS.as_bytes());
             assert_eq!(feed.final_url.host_str(), Some("other.example.test"));

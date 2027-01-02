@@ -170,7 +170,8 @@ async fn deepseek_v4_forced_output_and_thinking_follow_the_selected_endpoint() {
     let mut automatic = chat.completion_request(input.clone(), None, None).unwrap();
     assert!(!automatic.tools.is_empty());
     automatic.tool_choice = Some(ToolChoice::Auto);
-    crate::bridge::deepseek::adapt(
+    let prepare = text_options(chat.protocol).prepare;
+    prepare(
         Some("deepseek-v4-pro"),
         false,
         &mut automatic,
@@ -182,7 +183,7 @@ async fn deepseek_v4_forced_output_and_thinking_follow_the_selected_endpoint() {
         function_names: vec![ToolName::new("final_result".to_owned()).unwrap()],
     });
     assert!(
-        crate::bridge::deepseek::adapt(
+        prepare(
             Some("deepseek-v4-pro"),
             false,
             &mut automatic,

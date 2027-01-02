@@ -43,6 +43,7 @@ pub(crate) async fn chat_readers(
 }
 
 pub(crate) async fn room_documents(
+    references: &str,
     db: &mut Transaction<'_, Postgres>,
     actor: &Actor,
     room: Uuid,
@@ -54,7 +55,6 @@ pub(crate) async fn room_documents(
 ) -> Result<serde_json::Value, ApiError> {
     let global =
         authorize::lock_any(db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    let references = crate::app::conversation::activity::room_documents_sql();
     let (documents, activity): (Vec<_>, Vec<_>) = unindexed.into_iter().unzip();
     let access = super::live_acl::candidate_rights_subquery();
     let sql = format!(

@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn item_requests_cannot_leave_their_bound_native_collection() {
-    let provider = Provider::new(true, "synthetic");
+    let provider = Provider::new(true, "synthetic", &crate::CALENDAR_TEST_CODEC);
     let base =
         Url::parse("https://www.googleapis.com/calendar/v3/calendars/owned/events").unwrap();
     assert!(

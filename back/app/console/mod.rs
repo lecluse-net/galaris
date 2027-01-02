@@ -28,9 +28,10 @@ pub(crate) use provision::subscribe_to_agents;
 mod router;
 mod sftp;
 mod transport;
+pub(crate) mod uri;
 
 pub(crate) use bound::{
-    BoundConsole, CheckoutObservation, CommandPlan, CommandRequest, ConsoleError,
+    BoundConsole, CheckoutObservation, CommandError, CommandPlan, CommandRequest, ConsoleError,
     Probe, RepositoryListing, RepositoryTarget, SelectedConsole,
 };
 pub(crate) use files::{ConsoleFiles, FileEntry, FileError};

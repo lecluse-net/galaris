@@ -77,7 +77,7 @@ pub(crate) async fn invoke(
         Err(e) => return Err(e),
     };
     // Context::lock has serialized native admissions for this room.
-    let fresh = crate::app::conversation::inference::lock_current_input(
+    let fresh = crate::app::mcp::round_requests::lock_current_input(
         tx, room, binding.run, requester,
     )
     .await?;

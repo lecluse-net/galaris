@@ -5,7 +5,7 @@ const MODEL: &str = "openai/gpt-oss-120b";
 #[tokio::test]
 async fn together_discovers_chat_models_on_the_exact_saved_endpoint() {
     use crate::{
-        app::llm::{provider_admin, provider_resources},
+        app::llm::{provider_admin, provider_catalog, provider_resources},
         core::http::AppState,
     };
     use axum::{Json, Router, http::HeaderMap, routing::get};
@@ -29,7 +29,8 @@ async fn together_discovers_chat_models_on_the_exact_saved_endpoint() {
         secure_cookies: false,
         shutdown: tokio_util::sync::CancellationToken::new(),
     };
-    let mut provider = provider_admin::preview(&crate::bridge::together::PROVIDER_PROFILE).unwrap();
+    let profile = provider_catalog::by_code("together").unwrap();
+    let mut provider = provider_admin::preview(profile).unwrap();
     provider.base_url = base_url;
     provider.api_key = Some("synthetic-together-key".into());
     let rows = provider_resources::discover_live(&state, &provider, "chat")

@@ -313,8 +313,8 @@ pub(crate) async fn proposal_policy(db:&mut Transaction<'_,Postgres>,proposal:&a
         let current = native_capabilities::policy(db, scope.service_id, scope.connection_id, op.capability(args)?).await?;
         project_policy(scope.service_id, scope.connection_id, current)
     } else if let approval::DirectoryApprovalInput::Mail(mail)=&proposal.arguments{
-        let current=native_capabilities::policy(db,mail.service,mail.account,mail.operation().tool().capability()).await?;
-        project_policy(mail.service,mail.account,current)
+        let current=native_capabilities::policy(db,mail.service(),mail.account(),mail.operation().tool().capability()).await?;
+        project_policy(mail.service(),mail.account(),current)
     }else{
         lock_policy_for(db,proposal.agent_id,proposal.read()).await
     }

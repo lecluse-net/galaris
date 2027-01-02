@@ -2,6 +2,7 @@ use crate::modules::Module;
 pub(crate) mod locator;
 pub(crate) mod portrait;
 
+pub(crate) mod round_requests;
 mod access;
 pub(crate) mod agent_directory;
 pub(crate) mod archive_read;
@@ -47,6 +48,7 @@ pub(crate) use catalogue_probe::{
 };
 pub(crate) mod browser;
 mod console_browser;
+pub(crate) use crate::app::console::uri::path as console_path;
 #[cfg(target_os = "linux")]
 pub(crate) use console_browser::dataset_attachment;
 #[cfg(target_os = "linux")]
@@ -111,6 +113,8 @@ mod operation_memos;
 #[cfg(target_os = "linux")]
 pub(crate) mod pdf;
 #[cfg(target_os = "linux")]
+pub(crate) mod pdf_reader;
+#[cfg(target_os = "linux")]
 pub(crate) mod pdf_insights;
 #[cfg(target_os = "linux")]
 mod uploads;
@@ -136,9 +140,6 @@ pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
     routes
 }
 
-pub(crate) fn console_path(uri: &str) -> Option<String> {
-    console_browser::uri::path(uri)
-}
 mod file_access;
 pub(crate) use file_access::{can_reshare, can_reshare_all, lock_task_access};
 mod models;

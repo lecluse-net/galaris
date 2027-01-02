@@ -1,7 +1,7 @@
 //! Outbound-only Desktop connection. One grant, one socket, no input replay.
 use crate::core::authorize::ActorGrants as _;
 use super::*;
-use crate::{app::chat::desktop_screen::{Control, Observation}, core::user::Actor};
+use crate::core::user::Actor;
 use axum::{extract::Request, http::header};
 use chrono::{DateTime, Utc};
 use futures_util::{SinkExt, StreamExt};
@@ -17,7 +17,32 @@ use tokio_tungstenite::{
 type Socket = WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
 const HEARTBEAT: Duration = Duration::from_secs(5);
 
-pub(super) async fn upgrade(
+/// Chat owns the tab identity and its authorization for the entire socket.
+pub(crate) trait Control: serde::de::DeserializeOwned + Send + Sync + 'static {
+    fn bind(&self, state: &AppState, actor: &Actor, headers: &HeaderMap, relay: Uuid)
+        -> impl Future<Output = Result<String, ApiError>> + Send;
+    fn renew(&self, state: &AppState, actor: &Actor)
+        -> impl Future<Output = Result<(), ApiError>> + Send;
+    fn release(&self, state: &AppState, actor: &Actor)
+        -> impl Future<Output = Result<(), ApiError>> + Send;
+}
+
+pub(crate) trait Observation: Default + Send + Sync + 'static {
+    fn receive(&mut self, state: &AppState, actor: &Actor, data: Value)
+        -> impl Future<Output = Result<Option<Value>, ApiError>> + Send;
+    fn next(&self, state: &AppState, actor: &Actor)
+        -> impl Future<Output = Result<Option<Value>, ApiError>> + Send;
+    fn renew(&self, state: &AppState, actor: &Actor)
+        -> impl Future<Output = Result<(), ApiError>> + Send;
+    fn release(&self, state: &AppState)
+        -> impl Future<Output = Result<(), ApiError>> + Send;
+}
+
+pub(crate) fn desktop_socket<C: Control, O: Observation>() -> Router<AppState> {
+    Router::new().route("/ws/desktop-vnc", axum::routing::get(upgrade::<C, O>))
+}
+
+async fn upgrade<C: Control, O: Observation>(
     State(state): State<AppState>, request: Request,
 ) -> Result<Response, ApiError> {
     // Desktop's main process sends no browser origin, cookies or URL credentials.
@@ -35,7 +60,7 @@ pub(super) async fn upgrade(
         let config = WebSocketConfig::default().max_message_size(None)
             .max_frame_size(Some(crate::core::allocation_capacity())).write_buffer_size(0);
         let mut ws = WebSocketStream::from_raw_socket(TokioIo::new(stream), Role::Server, Some(config)).await;
-        if let Err(error) = session(&state, &mut ws).await {
+        if let Err(error) = session::<C, O>(&state, &mut ws).await {
             let _ = send(&state, &mut ws, json!({"error":error.status().as_u16()})).await;
         }
         tokio::select! {
@@ -47,11 +72,11 @@ pub(super) async fn upgrade(
 }
 
 #[derive(Deserialize)]
-struct Hello {
+struct Hello<C> {
     relay: Uuid,
     token: String,
     access: String,
-    control: Option<Control>,
+    control: Option<C>,
     #[serde(default)]
     cancellation: bool,
 }
@@ -63,7 +88,7 @@ async fn send(state: &AppState, ws: &mut Socket, data: Value) -> Result<(), ApiE
     }
 }
 
-async fn session(state: &AppState, ws: &mut Socket) -> Result<(), ApiError> {
+async fn session<C: Control, O: Observation>(state: &AppState, ws: &mut Socket) -> Result<(), ApiError> {
     let text = tokio::select! {
         _ = state.shutdown.cancelled() => return Ok(()),
         message = ws.next() => match message {
@@ -71,7 +96,7 @@ async fn session(state: &AppState, ws: &mut Socket) -> Result<(), ApiError> {
             _ => return Err(forbidden()),
         },
     };
-    let hello: Hello = serde_json::from_str(&text).map_err(|_| forbidden())?;
+    let hello: Hello<C> = serde_json::from_str(&text).map_err(|_| forbidden())?;
     let mut headers = HeaderMap::new();
     headers.insert(DESKTOP, hello.token.parse().map_err(|_| forbidden())?);
     let digest = credential(&headers, DESKTOP)?;
@@ -83,7 +108,7 @@ async fn session(state: &AppState, ws: &mut Socket) -> Result<(), ApiError> {
         None => None,
     };
     let mut seen = None;
-    let mut observation = Observation::default();
+    let mut observation = O::default();
     let result = async {
         send(state, ws, json!({"service_id":service["service_id"],"owner":owner})).await?;
         serve(state, ws, &hello, &actor, &digest, &mut seen, &mut observation).await
@@ -109,9 +134,9 @@ async fn session(state: &AppState, ws: &mut Socket) -> Result<(), ApiError> {
     result.and(released)
 }
 
-async fn serve(
-    state: &AppState, ws: &mut Socket, hello: &Hello, actor: &Actor, digest: &str,
-    seen: &mut Option<DateTime<Utc>>, observation: &mut Observation,
+async fn serve<C: Control, O: Observation>(
+    state: &AppState, ws: &mut Socket, hello: &Hello<C>, actor: &Actor, digest: &str,
+    seen: &mut Option<DateTime<Utc>>, observation: &mut O,
 ) -> Result<(), ApiError> {
     let mut heartbeat = tokio::time::interval(HEARTBEAT);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

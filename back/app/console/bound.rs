@@ -16,7 +16,7 @@ use crate::{
 use super::sftp::{self, ConsoleCredentials, ReadError};
 
 mod command;
-pub(crate) use command::{CommandPlan, CommandRequest};
+pub(crate) use command::{CommandError, CommandPlan, CommandRequest};
 mod receipts;
 mod probe;
 #[cfg(test)]

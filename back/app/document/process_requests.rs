@@ -3,17 +3,15 @@ use crate::app::process::capabilities::{CANONICAL, CHANGES, DOCUMENT_METADATA};
 use crate::core::http::ApiError;
 
 use crate::app::process::resources::provenance::{AUTHORIZE, INFO};
-use crate::app::services::native_capabilities::{FILE_INFO, file_delivery_access, require_enabled};
+use super::access::access;
 
 pub(crate) fn subscribe() {
     AUTHORIZE.subscribe(|(tx, agent, uri)| Box::pin(async move {
-        let (service, connection) = file_delivery_access(tx, agent).await?;
-        require_enabled(tx, service, connection, &FILE_INFO).await?;
+        (access().source)(tx, agent).await?;
         super::work_files::authorize_source(tx, agent, uri).await.map_err(Into::into)
     })).expect("unique document access responder");
     INFO.subscribe(|(tx, agent, uri)| Box::pin(async move {
-        let (service, connection) = file_delivery_access(tx, agent).await?;
-        require_enabled(tx, service, connection, &FILE_INFO).await?;
+        (access().source)(tx, agent).await?;
         super::work_files::source_info(tx, agent, uri).await.map_err(Into::into)
     })).expect("unique document info responder");
     DOCUMENT_METADATA.subscribe(|(tx, user, role, agent, uri)| {

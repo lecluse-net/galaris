@@ -78,8 +78,8 @@ async fn postgres_mail_approval_notifications_retry_once_and_repair_without_smtp
     a?;
     b?;
     assert_eq!(count().await?, 1);
-    let (choice,room,options,text):(Uuid,String,Value,String)=sqlx::query_as(
-        "SELECT i.id,i.room_id,i.options,m.text FROM messenger_interactions i
+    let (choice,room,options,text,message):(Uuid,String,Value,String,Uuid)=sqlx::query_as(
+        "SELECT i.id,i.room_id,i.options,m.text,m.id FROM messenger_interactions i
          JOIN messenger_messages m ON m.id::text=i.prompt_message_id AND m.messenger_room_id::text=i.room_id
          JOIN mail_outbound_deliveries d ON d.id::text=i.metadata->>'delivery_id'
          WHERE d.id=$1 AND d.approval_notified_at IS NOT NULL AND d.status='pending_approval'
@@ -105,6 +105,13 @@ async fn postgres_mail_approval_notifications_retry_once_and_repair_without_smtp
     retry().await?;
     attempt(&pool, id).await?;
     assert_eq!(count().await?, 1);
+    let prompt: Uuid = sqlx::query_scalar(
+        "SELECT prompt_message_id::uuid FROM messenger_interactions WHERE id=$1",
+    )
+    .bind(choice)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(prompt, message, "A retry must reuse the original prompt");
     // Python persisted the choice before sending its prompt. Restore the
     // missing prompt on that exact choice and preserve the original body.
     let other = Uuid::new_v4();

@@ -171,7 +171,7 @@ pub(super) async fn cancellation(
     args: &Value,
     key: Option<&crate::core::crypto::Encryption>,
 ) -> Result<Value, InferenceError> {
-    use crate::app::services::deferred;
+    use crate::app::lab::access::{access, Permit, Step};
     let denied = InferenceError::Forbidden;
     let id: Uuid = serde_json::from_value(args["operation_id"].clone()).map_err(|_| denied)?;
     let (owner, input, checkpoint, dispatch, status, settled, leased): (
@@ -236,45 +236,20 @@ pub(super) async fn cancellation(
     if terminal && !settled && !dispatch["authorization_permit"].is_null() {
         let permit: Uuid =
             serde_json::from_value(dispatch["authorization_permit"].clone()).map_err(|_| denied)?;
-        let context_key = deferred::lock_context_key(tx, permit, owner, action)
+        let context_key = (access().context_key)(tx, permit, owner, action)
             .await
             .map_err(storage)?
             .ok_or(denied)?;
-        let context = deferred::Context {
-            runtime: input["runtime"].as_str().ok_or(denied)?,
-            context_key: &context_key,
-            runtime_grant: None,
-            configuration: &Value::Null,
-        };
-        let scope = deferred::Scope {
-            agent: owner,
-            function: deferred::Function {
-                service: "lab",
-                name: action,
-                default_mode: "ask",
-            },
-            context: &context,
-        };
         let receipt = json!({"operation_id":id,"status":status,"error":error,"output":output});
-        let outcome = if status == "success" {
-            deferred::Outcome::Completed
-        } else {
-            deferred::Outcome::Failed
+        let binding = Permit {
+            id: permit, agent: owner, name: action, context_key: &context_key,
+            runtime: input["runtime"].as_str().ok_or(denied)?,
+            configuration: &Value::Null, input: &input,
         };
-        deferred::finish_in(
-            tx,
-            key,
-            permit,
-            scope,
-            &json!({"input":input}),
-            &receipt,
-            outcome,
-        )
-        .await
-        .map_err(|e| match e {
-            deferred::Error::Storage(_) => InferenceError::Storage,
-            _ => denied,
-        })?;
+        let step = Step::Finish { receipt: &receipt, success: status == "success" };
+        if !(access().verify)(tx, key, binding, step).await.map_err(storage)? {
+            return Err(denied);
+        }
     }
     sqlx::query("UPDATE public.lab_operations SET checkpoint=checkpoint||jsonb_build_object('cancel_requested',true),status=$2,output=$3,error=$4,authorization_settled=$5,updated_at=clock_timestamp() WHERE id=$1")
         .bind(id).bind(status).bind(output).bind(error).bind(terminal||settled).execute(&mut **tx).await.map_err(storage)?;

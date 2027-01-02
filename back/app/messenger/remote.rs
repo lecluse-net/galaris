@@ -134,7 +134,7 @@ pub(crate) use crate::core::http::remote_json::{json_response, response_json};
 
 pub(super) async fn query(account: &Account, query: Option<&str>) -> Option<Reply> {
     match account.scope.protocol {
-        "matrix" => crate::bridge::matrix::query(account, query).await,
+        "matrix" => super::adapters::matrix::query(account, query).await,
         #[cfg(room_polling)]
         env!("ROOM_PROTOCOL") => crate::bridge::room_polling::query(account, query).await,
         _ => None,

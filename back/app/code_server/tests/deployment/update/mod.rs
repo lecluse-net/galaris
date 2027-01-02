@@ -113,8 +113,12 @@ async fn editor_install_requires_login_before_accessing_console() {
         shutdown: tokio_util::sync::CancellationToken::new(),
     });
     let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let transport = crate::app::inference::transport::provider_transport().unwrap();
-    let client = transport.inner().unwrap();
+    crate::core::tls::install_default();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .build().unwrap();
     use reqwest::Method;
     let response = client
         .request(Method::POST, format!("{base}/connections/7/install-editor"))

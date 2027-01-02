@@ -8,5 +8,5 @@ async fn office_export_converts_an_rtf_document_with_a_private_profile() {
     let bytes = convert(br"{\rtf1\ansi Synthetic sample.}", "rtf")
         .await
         .unwrap();
-    assert_eq!(crate::app::image::pdf::page_count(&bytes).await.unwrap(), 1);
+    assert_eq!(crate::app::file_share::pdf_reader::page_count(&bytes).await.unwrap(), 1);
 }

@@ -17,7 +17,7 @@ const DENIED: InferenceError = InferenceError::Forbidden;
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum References {
     Task(project::resources::Observation),
-    Round(crate::app::conversation::resources::Observation),
+    Round(super::round_requests::RoundReferences),
     ParentGoal(Uuid),
     ProcessSources(Uuid, Vec<String>),
 }
@@ -26,7 +26,7 @@ impl References {
     pub(crate) async fn authorize(&self, tx: &mut Tx<'_>, agent: i32) -> Result<()> {
         match self {
             Self::Task(scope) => scope.authorize(tx, agent, "get", None).await,
-            Self::Round(scope) => Box::pin(scope.authorize_file(tx, agent)).await,
+            Self::Round(scope) => Box::pin(super::round_requests::authorize_file(scope, tx, agent)).await,
             Self::ParentGoal(id) => {
                 crate::app::goal::resources::authorize_parent(tx, agent, *id).await
             }

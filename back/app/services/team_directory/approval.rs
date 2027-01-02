@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     app::inference::contracts::InferenceError,
+    app::services::native_capabilities::console::command_error,
     app::services::authorization_read::notifications,
     core::{authorize, crypto::Encryption},
 };
@@ -165,7 +166,7 @@ pub(crate) enum DirectoryApprovalInput {
     Console(crate::app::services::native_capabilities::console::Operation, Value, [u8; 32]),
     Browser(&'static crate::app::services::native_capabilities::Tool, Value, Option<[u8; 32]>),
     SearchWeb(Value),
-    Mail(crate::bridge::mail::agent::Proposal),
+    Mail(crate::app::messenger::mail::approval::Proposal),
     List(TeamList),
     Members(TeamMembers),
     Agents(crate::app::agent::directory::AgentList),
@@ -693,14 +694,14 @@ async fn snapshot_for(
         if let ApprovalContext::Work{requester_user_id,..}=proposal.context && requester_user_id!=owner.user_id{
             return Err(InferenceError::Forbidden);
         }
-        Box::pin(mail.validate(db,encryption,proposal.agent_id)).await?;
+        let tool = Box::pin(mail.snapshot(db, encryption, proposal.agent_id)).await?;
         // Only a signed SMTP snapshot may designate another reviewer.
         // The Work requester must still be the current agent owner above.
-        if let Some(reviewer) = mail.delegate {
+        if let Some(reviewer) = mail.delegate() {
             owner.user_id = reviewer;
         }
         configuration::AgentConfiguration{
-            label:"Mail".to_owned(),tool:json!({"config":mail.configuration,"receipt":mail.receipt}),params:Default::default()
+            label:"Mail".to_owned(),tool,params:Default::default()
         }
     } else if let DirectoryApprovalInput::Connected(op, args, expected) = &proposal.arguments {
         let requester = match proposal.context {
@@ -728,12 +729,12 @@ async fn snapshot_for(
             }
             ApprovalContext::Deep(deep) if deep.requester_user_id == owner.user_id => {
                 crate::app::services::native_capabilities::console::require_execution(
-                    db, crate::app::conversation::inference::DeepDriver::ClaudeEmbedded.code(),
+                    db, "claude_embedded",
                 ).await?;
             }
             _ => return Err(InferenceError::Forbidden),
         }
-        crate::app::console::CommandRequest::parse(*op, args)?;
+        crate::app::console::CommandRequest::parse(*op, args).map_err(command_error)?;
         let current = crate::app::services::native_capabilities::console::binding(db, proposal.agent_id).await?;
         if current != (scope.service_id, scope.connection_id, *expected) {
             return Err(InferenceError::Forbidden);
@@ -1466,7 +1467,7 @@ async fn complete_locked(
     };
     let read = proposal.read();
     let outcome = if let DirectoryApprovalInput::Mail(mail)=&proposal.arguments{
-        DirectoryReadOutcome::Page(mail.apply(db,Some(request_id),true).await?.to_string())
+        DirectoryReadOutcome::Page(mail.approve(db, request_id).await?.to_string())
     }else if let Some(content) = snapshot.inspection_content.as_ref() {
         DirectoryReadOutcome::Page(content.clone())
     } else if let DirectoryApprovalInput::CreateFile(args) = &proposal.arguments {

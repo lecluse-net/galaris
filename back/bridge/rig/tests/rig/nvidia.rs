@@ -1,10 +1,13 @@
 use super::*;
 
 const MODEL: &str = "nvidia/fixture";
-const CHAT: RigProtocol = RigProtocol::Compatible {
-    dialect: &crate::bridge::nvidia::llm::DIALECT,
-    responses: false,
-};
+
+fn chat_protocol() -> RigProtocol {
+    let RigProtocol::Compatible { dialect, responses: true } = protocol() else {
+        panic!("expected the registered NVIDIA Responses protocol");
+    };
+    RigProtocol::Compatible { dialect, responses: false }
+}
 
 fn protocol() -> RigProtocol {
     RigProtocol::for_provider("openai_compatible", Some("nvidia")).unwrap()
@@ -13,7 +16,7 @@ fn protocol() -> RigProtocol {
 #[tokio::test]
 async fn nvidia_chat_tools_and_responses_replay_keep_only_portable_call_ids() {
     let provider = mock_provider(StatusCode::BAD_REQUEST, HeaderMap::new(), "{}".into()).await;
-    let chat = driver(&provider, CHAT, MODEL);
+    let chat = driver(&provider, chat_protocol(), MODEL);
     perplexity_policy::chat_tools(provider, chat, true).await;
     perplexity_policy::portable_tool(protocol(), MODEL).await;
 }
@@ -28,7 +31,7 @@ async fn nvidia_wire_matches_chat_and_responses_controls_without_fallback() {
     assert_eq!(profile.models_dev_id, Some("nvidia"));
     assert_eq!(profile.provider_type, "openai_compatible");
     assert_eq!(profile.capabilities, ["chat"]);
-    for (protocol, responses) in [(protocol(), true), (CHAT, false)] {
+    for (protocol, responses) in [(protocol(), true), (chat_protocol(), false)] {
         let mut provider =
             mock_provider(StatusCode::BAD_REQUEST, HeaderMap::new(), "{}".into()).await;
         let driver = driver(&provider, protocol, MODEL);

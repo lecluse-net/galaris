@@ -12,7 +12,7 @@ use crate::app::{
     harnesses::configuration::{ReadError, load_for_execution},
 };
 
-pub(crate) mod calendar;
+pub(crate) use crate::app::calendar::tools as calendar;
 pub(crate) mod console;
 pub(crate) mod search;
 pub(crate) mod browser;
@@ -23,7 +23,7 @@ mod lab;
 mod process;
 pub(crate) use process::{ProcessChange, ProcessRead};
 mod references;
-pub(crate) use lab::{LabRead,LabChange};
+pub(crate) use lab::{LabRead, LabChange, source_access as lab_source_access};
 #[cfg(test)]
 #[path = "tests/native_capabilities/mod.rs"]
 mod tests;
@@ -102,26 +102,9 @@ impl Inspection {
     }
 }
 
-#[derive(Debug,Clone,Copy,PartialEq,Eq)]
-pub(crate) enum DocumentRead {List,Compare,Sharing,Chart,Query,Schemes,Search}
-impl DocumentRead {
-    pub(crate) const ALL:[Self;7]=[Self::List,Self::Compare,Self::Sharing,Self::Chart,Self::Query,Self::Schemes,Self::Search];
-    pub(crate) fn tool(self)->&'static Tool {match self {
-        Self::List=>&Tool{name:"document_revision_list",description:"List saved document versions newest first, with their exact revision numbers.",default:State::Enabled,conversation:true},
-        Self::Compare=>&Tool{name:"document_revision_compare",description:"Compare two saved native text document revisions by content hash. This reports whether the content changed.",default:State::Enabled,conversation:true},
-        Self::Sharing=>&Tool{name:"document_sharing",description:"Inspect the current grants, lock_version and paginated recipients of an agent-owned document. Requires ownership or delegated write access.",default:State::Enabled,conversation:false},
-        Self::Schemes=>&Tool{name:"file_schemes",description:"Start here when the user gives a filename or describes a resource. Use list_uri for browsing, search_uri for search, and create_path for new files. Check each target before editing.",default:State::Enabled,conversation:true},
-        Self::Search=>&Tool{name:"file_search",description:"Search mounted folders by name or by UTF-8 text with read access. Search file:// or document://folders/ by name. Search a returned document folder by name or text, including subfolders unless recursive=false. Search galaris:// collections, document:// or data:// by name or text. Use memory:// for private recall only when listed by file_schemes. Search UTF-8 text files by exact file://<uuid> or document://<uuid>/attachments/<uuid> URI. Check retrieval_mode for lexical fallback. Data passages include JSON pointers. Follow next_cursor with the same query.",default:State::Enabled,conversation:true},
-        Self::Query=>&Tool{name:"dataset_query",description:"Query an accessible data:// UUID using RFC 6901 paths, filters, ordering and projection. Aggregates cover all matching rows. Use expected_revision to reject changes. Numeric totals are decimal strings.",default:State::Enabled,conversation:true},
-        Self::Chart=>&Tool{name:"document_chart",description:"Prepare an editable bar, line or pie chart for a Text document or mind map node. Provide 1–20 labelled numeric values. Insert the returned HTML verbatim. This call does not save anything.",default:State::Enabled,conversation:true},
-    }}
-}
-pub(crate) const ANALYSIS_GET: Tool = Tool {
-    name: "document_analysis_get",
-    description: "Read a document analysis in your delegated Document scope after rechecking source access and version.",
-    default: State::Enabled,
-    conversation: false,
-};
+pub(crate) use crate::app::document::tools::{ANALYSIS_GET, DOCUMENT_SHOW, DocumentRead};
+pub(crate) use crate::app::file_share::tools::{FILE_CREATE, FILE_INFO, FILE_LIST, FILE_READ, FileChange};
+
 pub(crate) const VOICE_START: Tool = read("voice_call_start", "When the Chat participant asks you to call them, ring the current Galaris Chat with service_code='chat' and room_id='current'. Wait for acceptance. For direct calls on eligible channels (including unencrypted Matrix) use the exact provider room_id and service_code. Use account_email to distinguish external accounts.");
 pub(crate) const VOICE_STOP: Tool = read("voice_call_stop", "End the current audio call when the caller asks to hang up. Chat always targets the current room. For Work use the exact call_id from voice_call_list or the provider room_id.");
 pub(crate) const VOICE_LIST: Tool = read("voice_call_list", "List active voice calls for this AI agent.");
@@ -159,12 +142,6 @@ pub(crate) const REPOSITORY_SHOW: Tool = Tool {
     default: State::Enabled,
     conversation: true,
 };
-pub(crate) const DOCUMENT_SHOW: Tool = Tool {
-    name: "document_show",
-    description: "Request display in the current Chat of an existing document accessible to both participants. Pass document://<UUID>, UUID or a local document URL. No sharing, editing or confirmation of viewing.",
-    default: State::Enabled,
-    conversation: true,
-};
 pub(crate) async fn document_access(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
@@ -196,7 +173,7 @@ pub(crate) async fn document_offer_with_manager(
     if query {
         require_enabled(tx, service, connection, tool).await?;
     } else {
-        approval.check(tx,service,connection,tool).await?;
+        check_approval(approval, tx, service, connection, tool).await?;
     }
     if query || tool.name == DocumentRead::Chart.tool().name {
         return Ok((service, connection, "usage".into(), owner));
@@ -453,8 +430,7 @@ pub(crate) async fn choice_access(tx:&mut Transaction<'_,Postgres>,agent:i32)->R
 
 pub(crate) const PROCESS_RESPOND:Tool=read("process_respond","Submit the human’s answer to a pending process activity using its exact reference and declared JSON values. For file outputs use only the exact URI of an upload from this human answer or an earlier incomplete answer to this activity. Use this tool alone. Never invent answers or choose between ambiguous requests. If completed is false, keep the activity open and ask for the missing information. Explicit button decisions require the human’s own selection.");
 pub(crate) const PROCESS_QUESTION:Tool=Tool{name:"process_activity_question",description:"Ask the requester one question during your current native Process activity. Select a nonempty subset of its declared inputs or outputs in variables. Use this tool alone. When waiting_for_human is true, stop until the answer arrives.",default:State::Enabled,conversation:false};
-mod review;
-pub(crate) use review::{ReviewOperation,ASK_REFERRER,referrer_account};
+pub(crate) use crate::app::goal::{access::ASK_REFERRER, mcp::review::ReviewOperation};
 pub(crate) const PROCESS_COMPLETE:Tool=Tool{name:"process_activity_complete",description:"For your current native Process activity Work only: submit changes to its process variables as ordinary JSON (for example output={\"age\": 42}). Optionally provide a concise user-facing message. The engine validates and stores typed data; your final prose is not parsed as JSON. Stop after acceptance.",default:State::Enabled,conversation:false};
 pub(crate) const PROCESS_PREPARE:Tool=read("process_prepare","Collect the selected Start inputs of an internal process in this direct human conversation. Supply workflow_id and optional input. Reuse earlier answers. Find missing files with file_search or file_list and check file_info before asking the human. Provide exact accessible URIs from those results or human attachments. Ask only for unresolved fields or ambiguous choices. A nullable field still needs an answer. Call this tool alone, then prepare again after finding missing pieces. Preparing never launches an activity.");
 pub(crate) const PROCESS_CHAT_START:Tool=action("process_start_conversation","Release the exact ready dossier assessed by process_prepare for a single explicitly requested launch. Use the same workflow_id, omit input and occurrence. An activity response does not authorize launch.",true);
@@ -467,7 +443,7 @@ pub(crate) async fn process_offer(tx:&mut Transaction<'_,Postgres>,agent:i32,too
     lock_active_manager(tx,agent).await?;
     lock_internal_execute(tx).await?;
     let (service,connection)=lock_native_account(tx,agent,"process").await?;
-    approval.check(tx,service,connection,tool).await?;
+    check_approval(approval, tx, service, connection, tool).await?;
     Ok((service,connection))
 }
 pub(crate) const PROCESS_START: Tool = action(
@@ -700,12 +676,6 @@ pub(crate) async fn pdf_access(tx:&mut Transaction<'_,Postgres>,agent:i32)->Resu
     }
     Ok(pair)
 }
-pub(crate) const FILE_CREATE: Tool = Tool {
-    name: "file_create",
-    description: "Create a new file using an available create_path from file_schemes. Use a folder's create_path for a new file without overwriting existing files, file:// for immutable UTF-8 text or binary content with encoding=base64, document:// for editable HTML fragments or data:// for complete JSON. Supply name separately. Read the returned URI with file_read.",
-    default: State::Ask,
-    conversation: false,
-};
 /// A durable creation has already passed effect admission. Recovery only
 /// requires that file_create is still visible, including the Ask policy.
 pub(crate) async fn file_creation_visible(
@@ -759,19 +729,6 @@ pub(crate) async fn file_creation(
     require_enabled(db, service, connection, &FILE_CREATE).await?;
     Ok((service, connection))
 }
-
-pub(crate) const FILE_READ: Tool = read(
-    "file_read",
-    "Read an authorized resource by its exact URI. For visual analysis, pass the exact image URI (including avatar_uri) to image_read when available. Use file_read on an image only when its raw base64 bytes are needed. Packaged documentation also requires documentation_catalog.",
-);
-pub(crate) const FILE_INFO: Tool = read(
-    "file_info",
-    "Inspect metadata for an authorized resource or collection. Packaged documentation also requires documentation_catalog.",
-);
-pub(crate) const FILE_LIST: Tool = read(
-    "file_list",
-    "Browse galaris:// and its authorized collections. Follow next_cursor to continue in the same collection.",
-);
 
 #[derive(Clone, Copy)]
 pub(crate) enum DocumentationFileNavigation {
@@ -1421,7 +1378,7 @@ pub(crate) async fn project_offer(
     lock_active_manager(db, agent).await?;
     lock_internal_execute(db).await?;
     let pair = lock_native_account(db, agent, "project").await?;
-    approval.check(db, pair.0, pair.1, tool).await?;
+    check_approval(approval, db, pair.0, pair.1, tool).await?;
     Ok(pair)
 }
 
@@ -1618,7 +1575,20 @@ pub(crate) async fn lock_bare_account(
     Ok(parameter.is_none().then_some(can_disable))
 }
 
-pub(super) async fn lock_native_account(
+pub(crate) async fn authorized_account(
+    tx: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    code: &str,
+    tool: &Tool,
+) -> Result<(i32, i32), InferenceError> {
+    lock_active_manager(tx, agent).await?;
+    lock_internal_execute(tx).await?;
+    let (service, connection) = lock_native_account(tx, agent, code).await?;
+    require_enabled(tx, service, connection, tool).await?;
+    Ok((service, connection))
+}
+
+pub(crate) async fn lock_native_account(
     db: &mut Transaction<'_, Postgres>,
     agent_id: i32,
     code: &str,
@@ -1648,28 +1618,6 @@ pub(super) async fn lock_native_account(
     };
     catalogue::remember_account(db, agent_id, code, account);
     account.ok_or(InferenceError::Forbidden)
-}
-
-/// Skills delegates management through a single active account. Keep the
-/// live agent, Service and matching accounts locked for the whole operation.
-pub(crate) async fn lock_skill_account(
-    db: &mut Transaction<'_, Postgres>,
-    agent: i32,
-) -> Result<Option<i32>, sqlx::Error> {
-    let accounts: Vec<i32> = sqlx::query_scalar(
-        "SELECT c.id FROM public.agents a
-         JOIN public.connections c ON c.agent_id=a.id AND c.active
-         JOIN public.services s ON s.id=c.service_id AND s.code='skills'
-         WHERE a.id=$1 AND a.deleted_at IS NULL
-         ORDER BY c.id LIMIT 2 FOR SHARE OF a,c,s",
-    )
-    .bind(agent)
-    .fetch_all(&mut **db)
-    .await?;
-    Ok(match accounts.as_slice() {
-        [id] => Some(*id),
-        _ => None,
-    })
 }
 
 pub(crate) async fn policy<'a>(
@@ -1705,7 +1653,7 @@ pub(crate) async fn tool_policies(
         .map_err(policy_error)
 }
 
-async fn require_all(
+pub(crate) async fn require_all(
     db: &mut PgConnection,
     service: i32,
     connection: i32,
@@ -2030,21 +1978,22 @@ pub(crate) async fn documentation_file_navigation_access(
     Ok(catalogue)
 }
 
-/// Discovery can mark a binding as requiring a decision. This never grants
-/// permission to dispatch it. Other callers only accept enabled functions.
-#[derive(Default)]
-pub(crate) struct ConversationApproval {
-    pub available: bool,
-    pub required: bool,
-}
-impl ConversationApproval {
-    pub(crate) async fn check(&mut self, db: &mut Transaction<'_, Postgres>, service: i32,
-        connection: i32, tool: &Tool) -> Result<(), InferenceError> {
-        match policy(db, service, connection, tool.capability()).await?.effective_state {
-            State::Enabled => Ok(()),
-            State::Ask if self.available => { self.required = true; Ok(()) }
-            _ => Err(InferenceError::Forbidden),
+pub(crate) use crate::app::tools::ConversationApproval;
+
+pub(crate) async fn check_approval(
+    approval: &mut ConversationApproval,
+    db: &mut Transaction<'_, Postgres>,
+    service: i32,
+    connection: i32,
+    tool: &Tool,
+) -> Result<(), InferenceError> {
+    match policy(db, service, connection, tool.capability()).await?.effective_state {
+        State::Enabled => Ok(()),
+        State::Ask if approval.available => {
+            approval.required = true;
+            Ok(())
         }
+        _ => Err(InferenceError::Forbidden),
     }
 }
 
@@ -2137,8 +2086,6 @@ pub(crate) async fn memory_tool_account(
     }
 }
 
-mod files;
-pub(crate) use files::FileChange;
 
 /// Resolve the read-only Work prompt contributions in one round trip. An
 /// ambiguous account or an approval requirement never grants a preview.

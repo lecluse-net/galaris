@@ -1,6 +1,7 @@
 use crate::{core::http::AppState, modules::Module};
 use axum::Router;
 
+pub(crate) mod round_requests;
 mod access;
 pub(crate) mod acquisition;
 mod browse;
@@ -54,6 +55,7 @@ mod managed_cleanup;
 mod metrics;
 mod models;
 mod privileges;
+pub(crate) mod goal_source;
 mod projection;
 pub(crate) use projection::sources::process::project_process;
 #[cfg(test)]

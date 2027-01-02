@@ -127,7 +127,7 @@ enum Preparation {
     Search(search::Plan),
     #[cfg(target_os="linux")]
     PdfPage,
-    Mail(Box<crate::bridge::mail::agent::Plan>),
+    Mail(Box<crate::app::messenger::mail::approval::Edit>),
     File(Box<crate::app::file_share::tools::Change>),
     SkillFiles,
     Portrait(Prepared),
@@ -218,11 +218,11 @@ pub(crate) async fn start(
                 ApprovalContext::Deep(deep) => deep.submission_id,
                 _ => effect.as_ref().ok_or(DENY)?.source.work_id,
             };
-            let request = crate::app::console::CommandRequest::parse(*op, args)?;
+            let request = crate::app::console::CommandRequest::parse(*op, args).map_err(command_error)?;
             let plan = Box::pin(crate::app::console::CommandPlan::prepare(
                 &mut tx, key, proposal.agent_id, proposal.scope.connection_id,
                 scope, proposal.operation_id, request,
-            )).await?;
+            )).await.map_err(command_error)?;
             Preparation::Console(Box::new(plan))
         }
         DirectoryApprovalInput::Browser(..) => {
@@ -411,7 +411,7 @@ impl Claim {
         tx.commit().await.map_err(storage)?;
         if shutdown.is_cancelled() { return Err(InferenceError::Cancelled); }
         *dispatched = true;
-        let value = plan.execute(&shutdown).await?;
+        let value = plan.execute(&shutdown).await.map_err(command_error)?;
         let mut tx = pool.begin().await.map_err(storage)?;
         self.recheck(&mut tx, key).await?;
         let DirectoryApprovalInput::Console(_, _, scope) = &self.proposal.arguments else {
@@ -464,7 +464,7 @@ impl Claim {
 
     async fn recheck(&self, db: &mut Tx<'_>, key: &Encryption) -> Result<(), InferenceError> {
         if let ApprovalContext::Deep(deep) = self.proposal.context {
-            let pending = Box::pin(crate::app::conversation::deep_tools::native::recover(
+            let pending = Box::pin(crate::app::services::round_requests::recover(
                 db,
                 key,
                 deep.session_id,
@@ -837,7 +837,7 @@ impl Claim {
         pool: &PgPool,
         key: &Encryption,
         shutdown: CancellationToken,
-        plan: crate::bridge::mail::agent::Plan,
+        plan: crate::app::messenger::mail::approval::Edit,
         imap_started:&mut bool,
     ) -> Result<Value, InferenceError> {
         let mut tx = pool.begin().await.map_err(storage)?;
@@ -857,11 +857,10 @@ impl Claim {
         // Finish a started IMAP operation even during shutdown. The executing
         // claim prevents replay if the process dies before the server replies.
         *imap_started=true;
-        let archive=plan.archive();
-        let mut result = plan.apply_edit(pool).await?;
+        let (mut result, archive) = plan.execute(pool).await?;
         let mut tx = pool.begin().await.map_err(storage)?;
         self.recheck(&mut tx, key).await?;
-        if let Some(sent)=archive && crate::bridge::mail::agent::Archive::needed(&result){
+        if let Some(sent) = archive {
             tx.commit().await.map_err(storage)?;
             result=Box::pin(sent.save(result)).await;
             tx=pool.begin().await.map_err(storage)?;

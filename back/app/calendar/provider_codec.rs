@@ -10,6 +10,15 @@ use serde_json::{Value, json};
 
 use super::ical::{self, Component, Property, Temporal};
 
+use crate::bridge::calendar::Codec;
+
+pub(crate) static CODEC: Codec = Codec {
+    graph_property: GRAPH_PROPERTY,
+    decode,
+    encode,
+    projection,
+};
+
 pub(crate) const GRAPH_PROPERTY: &str =
     "String {9b889a18-a508-4b2c-983a-0fe0de5a6f45} Name GalarisCalendar";
 type Result<T> = std::result::Result<T, &'static str>;

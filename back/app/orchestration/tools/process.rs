@@ -206,7 +206,7 @@ impl Proof {
         let request = crate::app::inference::store::hydrate_input(self.parent, request)
             .await
             .map_err(|_| STORAGE)?;
-        let scope = conversation::execution::authorize_bound_call(
+        let scope = round_requests::authorize_bound_call(
             tx,
             self.parent,
             &serde_json::from_value(request).map_err(|_| DENIED)?,

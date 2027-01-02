@@ -581,6 +581,14 @@ pub(crate) enum Prompt<'a> {
     Clarification(super::clarification::Question<'a>),
     Goal(&'a Recipient, Uuid, &'a str, &'a str, Value),
     Process(&'a Recipient, Uuid, &'a str, &'a str, Value),
+    MailApproval {
+        recipient: &'a Recipient,
+        delivery: Uuid,
+        title: &'a str,
+        body: &'a str,
+        language: &'a str,
+        options: Value,
+    },
     Authorization(ApprovalNotice),
 }
 
@@ -635,6 +643,16 @@ async fn publish_prompt(tx: &mut Tx<'_>, prompt: Prompt<'_>) -> Result<Uuid, Inf
         Prompt::Clarification(q) => super::clarification::ask(tx, q).await,
         Prompt::Goal(r, id, title, body, data) => r.send_goal(tx, id, title, body, data).await,
         Prompt::Process(r, id, title, body, data) => r.send(tx, id, title, body, data).await,
+        Prompt::MailApproval {
+            recipient,
+            delivery,
+            title,
+            body,
+            language,
+            options,
+        } => recipient
+            .ask_mail(tx, delivery, title, body, language, options)
+            .await,
         Prompt::Authorization(notice) => authorization(tx, notice).await,
     }
 }

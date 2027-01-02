@@ -6,6 +6,7 @@ pub(crate) const HAS_ACTIVE_VOICE_CALLS: &str =
 
 pub(crate) mod browser;
 pub(crate) mod listeners;
+pub(crate) mod round_requests;
 mod deletion;
 pub(crate) use deletion::resume_deletions;
 mod hangup;

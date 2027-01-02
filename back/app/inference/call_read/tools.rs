@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use super::{CallRead, Uuid, Value};
 use crate::{
-    app::{conversation::execution::directory, mcp::native::trace},
+    app::{inference::round_requests, mcp::native::trace},
     core::crypto::Encryption,
 };
 
@@ -61,7 +61,7 @@ pub(in crate::app::inference) async fn attach(
     for ((source, agent, run), selected) in groups {
         let reads = match source {
             Source::Chat(attempt) => {
-                directory::supervised_tools(db, run, attempt, agent, key).await
+                round_requests::supervised_tools(db, run, attempt, agent, key).await
             }
             Source::Work(work, attempt) => {
                 Turns::supervised_tools(db, work, attempt, run, agent, key).await

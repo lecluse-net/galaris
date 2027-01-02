@@ -7,7 +7,7 @@ use super::{
     work_files,
 };
 use crate::{
-    app::{inference::contracts::InferenceError, services::native_capabilities::FileChange as Op},
+    app::{inference::contracts::InferenceError, file_share::tools::FileChange as Op},
     core::websocket,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};

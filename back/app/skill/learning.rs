@@ -4,7 +4,7 @@ use super::{
     archives::Files, change::files::Pending, lock_agent_assignment_catalogue, metadata, runtime,
     storage,
 };
-use crate::app::{inference::contracts::InferenceError, services::native_capabilities as caps};
+use crate::app::{inference::contracts::InferenceError, skill::access::{access, lock_skill_account}};
 use crate::core::util::{redact_secrets, safe_text};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -126,11 +126,11 @@ impl Operation {
 
     async fn require_scope(&self, tx: &mut Tx<'_>, agent: i32) -> Result<(), InferenceError> {
         if matches!(self.action.as_str(), "CREATE" | "REVISE") {
-            let account = caps::lock_skill_account(tx, agent)
+            let account = lock_skill_account(tx, agent)
                 .await
                 .map_err(db)?
                 .ok_or(DENIED)?;
-            let scope = caps::local_management_scope(tx, account).await?;
+            let scope = (access().scope)(tx, account).await?;
             if !matches!(scope.as_deref(), None | Some("personal" | "team" | "all")) {
                 return Err(DENIED);
             }

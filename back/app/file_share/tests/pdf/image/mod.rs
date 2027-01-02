@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::image::pdf::page_count;
+use crate::app::file_share::pdf_reader::{self, page_count};
 
 #[tokio::test]
 async fn export_preserves_every_frame_and_long_image_dimensions() {
@@ -12,6 +12,13 @@ async fn export_preserves_every_frame_and_long_image_dimensions() {
     let (pdf, count) = encode(gif).await.unwrap();
     assert_eq!(count, 2);
     assert_eq!(page_count(&pdf).await.unwrap(), 2);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let pages = pdf_reader::extract_text(pdf, &cancel).await.unwrap();
+    assert_eq!(pages, ["", ""]);
+    assert!(matches!(
+        pdf_reader::extract_text(b"invalid".to_vec(), &cancel).await,
+        Err(pdf_reader::Error::InvalidPdf)
+    ));
 
     let mut png = Cursor::new(Vec::new());
     DynamicImage::new_rgb8(28_001, 1)

@@ -8,6 +8,15 @@ pub(crate) mod transport;
 use caldav::{Changes, Collection, Error};
 use transport::{Authorization, Response};
 use url::Url;
+use serde_json::Value;
+
+/// Conversion between provider JSON and the caller's iCalendar documents.
+pub(crate) struct Codec {
+    pub graph_property: &'static str,
+    pub decode: fn(&Value, bool, &[Value]) -> Result<Vec<u8>, &'static str>,
+    pub encode: fn(&[u8], bool) -> Result<Value, &'static str>,
+    pub projection: fn(&Value, bool) -> Result<Value, &'static str>,
+}
 
 pub(crate) enum Provider<'a> {
     Dav(caldav::Provider<'a>),
@@ -15,11 +24,11 @@ pub(crate) enum Provider<'a> {
 }
 
 impl<'a> Provider<'a> {
-    pub(crate) fn new(kind: &str, auth: Authorization<'a>) -> Result<Self, Error> {
+    pub(crate) fn new(kind: &str, auth: Authorization<'a>, codec: &'static Codec) -> Result<Self, Error> {
         match kind {
             "google" | "microsoft" => match auth {
                 Authorization::Bearer(token) => {
-                    Ok(Self::Rest(rest::Provider::new(kind == "google", token)))
+                    Ok(Self::Rest(rest::Provider::new(kind == "google", token, codec)))
                 }
                 _ => Err(Error::InvalidResponse),
             },

@@ -171,7 +171,7 @@ impl Access {
                 crate::app::orchestration::work::inference::check_lease(tx, active.lease_until).await
             }
             LockedOrigin::Conversation { until, terminal_at, .. } => {
-                crate::app::conversation::inference::check_lease(tx, until, terminal_at).await
+                crate::app::mcp::round_requests::check_lease(tx, until, terminal_at).await
             }
         }
     }
@@ -213,7 +213,7 @@ impl Context {
         match self {
             Self::Work { claim, .. } => crate::app::orchestration::work::inference::tool_effects::french(tx, claim).await,
             Self::Conversation { claim, .. } => {
-                crate::app::conversation::inference::round_french(tx, claim.round_id)
+                crate::app::mcp::round_requests::round_french(tx, claim.round_id)
                     .await
                     .map_err(|_| InferenceError::Storage)
             }
@@ -259,7 +259,7 @@ impl Context {
                 if round.requester_user_id != Some(*requester)
                     || crate::app::agent::lock_active_manager(tx, claim.agent_id)
                         .await.map_err(|_| InferenceError::Storage)? != Some(*requester)
-                    || !crate::app::conversation::inference::direct_room_members(
+                    || !crate::app::mcp::round_requests::direct_room_members(
                         tx, round.room_id, claim.agent_id, *requester,
                     ).await?
                 {
@@ -1117,7 +1117,7 @@ impl Tool {
                 let tool = if start { &caps::VOICE_START } else if stop { &caps::VOICE_STOP } else { &caps::VOICE_LIST };
                 let (service,connection) = caps::room_account(tx,agent,None).await?;
                 if start && matches!(context, Context::Conversation { .. }) {
-                    approval.check(tx,service,connection,tool).await?;
+                    caps::check_approval(&mut approval, tx, service, connection, tool).await?;
                 } else {
                     caps::require_enabled(tx,service,connection,tool).await?;
                 }

@@ -138,8 +138,10 @@ impl Control {
         source(actor.user.id, actor.session_family.as_deref().ok_or_else(denied)?, &self.key)
             .ok_or_else(denied)
     }
+}
 
-    pub(crate) async fn bind(
+impl crate::app::services::desktop_session::Control for Control {
+    async fn bind(
         &self, state: &AppState, actor: &Actor, headers: &HeaderMap, relay: Uuid,
     ) -> Result<String, ApiError> {
         actor.require_web_session(headers)?;
@@ -160,7 +162,7 @@ impl Control {
         Ok(hex::encode(owner))
     }
 
-    pub(crate) async fn renew(&self, state: &AppState, actor: &Actor) -> Result<(), ApiError> {
+    async fn renew(&self, state: &AppState, actor: &Actor) -> Result<(), ApiError> {
         let id = self.tab(actor)?;
         let mut tx = state.pool.begin().await?;
         check_grant(&mut tx, actor).await?;
@@ -177,7 +179,7 @@ impl Control {
         Ok(())
     }
 
-    pub(crate) async fn release(&self, state: &AppState, actor: &Actor) -> Result<(), ApiError> {
+    async fn release(&self, state: &AppState, actor: &Actor) -> Result<(), ApiError> {
         session::release(&state.pool, &[self.tab(actor)?], session::Owner::Control(actor)).await
     }
 }

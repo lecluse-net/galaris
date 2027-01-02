@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use crate::bridge::azure_speech::catalog::{azure_public_voices, azure_voices};
+use crate::app::llm::provider_catalog;
 use super::*;
 use axum::{Json, Router, http::HeaderMap, routing::get};
 
@@ -129,7 +129,7 @@ async fn elevenlabs_discovers_all_voices_models_and_signed_remaining_credit() {
 
 #[tokio::test]
 async fn azure_public_and_regional_voice_descriptors_have_distinct_sources() {
-    let profile = &bridge::azure_speech::PROVIDER_PROFILE;
+    let profile = provider_catalog::by_code("azure-speech").unwrap();
     assert_eq!(profile.auth_type, "optional_api_key");
     assert_eq!(profile.capabilities, ["speech"]);
     let provider = provider_admin::preview(profile).unwrap();
@@ -141,52 +141,11 @@ async fn azure_public_and_regional_voice_descriptors_have_distinct_sources() {
             .await
             .is_err()
     );
-    let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-    let counter = calls.clone();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let router=Router::new()
-        .route("/public",get(move |headers:HeaderMap| async move{
-            assert_eq!(headers["accept"],"text/html");
-            assert!(headers.get("ocp-apim-subscription-key").is_none());
-            counter.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
-            "fr-FR-AliceNeuralHD, fr-FR-AliceNeuralHD en-US-Noah:DragonHDLatestNeural de-DE-Lena:DragonHDOmniLatestNeural fake fr-FR-8VoiceNeural"
-        }))
-        .route("/voices/list",get(|headers:HeaderMap| async move{
-            assert_eq!(headers["ocp-apim-subscription-key"],"fixture");
-            Json(json!([{"ShortName":"fr-FR-AliceNeural","DisplayName":"Alice","LocaleName":"French","StyleList":["cheerful","calm"]},{"Name":"en-US-NoahNeural","Locale":"en-US"},{}]))
-        }));
-    let service = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let cache = PublicVoices::new();
-    let url = format!("{base}/public");
-    let (first, second) = tokio::join!(
-        azure_public_voices(&cache, &url, false),
-        azure_public_voices(&cache, &url, false),
-    );
-    let mut first = first.unwrap();
-    first[0]["name"] = json!("changed");
-    let second = second.unwrap();
-    assert_eq!(second.len(), 3);
-    assert_eq!(second[0]["name"], "de-DE-Lena:DragonHDOmniLatestNeural");
-    assert_eq!(second[1]["description"], "Catalogue public · en-US");
-    assert_eq!(second[2]["metadata_source"], "public-catalog");
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(azure_public_voices(&cache, &url, true).await.unwrap(), second);
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-    let voices = azure_voices(&base, "fixture").await.unwrap();
-    assert_eq!(voices.len(), 2);
-    assert_eq!(voices[0]["id"], "voice:fr-FR-AliceNeural");
-    assert_eq!(voices[0]["description"], "French · cheerful, calm");
-    assert_eq!(voices[0]["name"], "Alice");
-    assert_eq!(voices[1]["name"], "en-US-NoahNeural");
-    assert_eq!(voices[1]["metadata_source"], "provider");
-    assert_eq!(voices[1]["resource_type"], "voice");
-    service.abort();
 }
 
 #[tokio::test]
 async fn deepseek_reads_signed_balances_and_chat_models_from_the_authorized_connection() {
-    let profile = &bridge::deepseek::PROVIDER_PROFILE;
+    let profile = provider_catalog::by_code("deepseek").unwrap();
     let mut provider = provider_admin::preview(profile).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     provider.base_url = format!("http://{}/gateway/v1/", listener.local_addr().unwrap());

@@ -199,7 +199,7 @@ async fn project(
         && let Ok(binding) = resolve_topic_in(tx, key, source.agent, source.requester).await
         && saved[inference::PROFILE_BINDING] == json!(binding)
         && let Ok(request) = serde_json::from_value::<InferenceRequest>(saved)
-        && authorize(tx, id, &request, &auth, &binding).await.is_ok()
+        && lock_input(tx, id, &request, &auth, &binding).await.is_ok()
     {
         let answers = result.structured_output.unwrap_or_default();
         let choice = if source.reuse {
@@ -265,7 +265,7 @@ async fn settle(
 }
 
 async fn apply(tx: &mut Tx<'_>, s: &Source, topic: Uuid) -> Result<Value, sqlx::Error> {
-    let rounds = crate::app::conversation::apply_live_topic(
+    let rounds = crate::app::dream::round_requests::apply_live_topic(
         tx, s.message, s.agent, s.requester, topic,
     ).await?;
     messenger::apply_live_topic(tx, s.message, topic).await?;

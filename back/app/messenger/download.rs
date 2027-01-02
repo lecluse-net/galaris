@@ -3,7 +3,7 @@
 //! original journal and account before opening the stream and before returning it.
 use super::{external_ingress::Scope, remote};
 use crate::{
-    bridge::{matrix, one_bot, telegram, whatsapp},
+    app::messenger::adapters::{matrix, one_bot, telegram, whatsapp, Session},
     core::http::AppState,
 };
 use sqlx::{Postgres, Transaction};
@@ -107,10 +107,10 @@ pub(crate) async fn resolve(
 }
 
 enum Authority {
-    OneBot(one_bot::SessionProof),
+    OneBot(Box<dyn Session>),
     Local(remote::Account),
-    Telegram(telegram::live::archive::VerifiedArchive),
-    WhatsApp(whatsapp::archive::VerifiedArchive),
+    Telegram(telegram::Proof),
+    WhatsApp(whatsapp::Proof),
 }
 
 async fn open(
@@ -140,10 +140,10 @@ async fn open(
         .filter(|v| !v.is_empty());
     let location = item.remote_url.as_deref().filter(|v| !v.is_empty());
     match protocol {
-        "telegram" => telegram::live::archive::download(state, scope, id?, limit)
+        "telegram" => telegram::download(state, scope, id?, limit)
             .await
             .map(|(proof, body)| (Authority::Telegram(proof), body)),
-        "whatsapp" => whatsapp::archive::download(state, scope, id?, limit)
+        "whatsapp" => whatsapp::download(state, scope, id?, limit)
             .await
             .map(|(proof, body)| (Authority::WhatsApp(proof), body)),
         _ => {
@@ -351,10 +351,10 @@ async fn download(
         Authority::OneBot(proof) => proof.current(&mut tx, key).await,
         Authority::Local(account) => account.current(&mut tx).await,
         Authority::Telegram(account) => {
-            account.current(&mut tx, agent, key).await? == Some(connection)
+            telegram::current_many(&mut tx, agent, key, &[&account]).await?.pop() == Some(connection)
         }
         Authority::WhatsApp(account) => {
-            account.current(&mut tx, agent, key).await? == Some(connection)
+            whatsapp::current_many(&mut tx, agent, key, &[&account]).await?.pop() == Some(connection)
         }
     };
     let Some(live) = resolve(&mut tx, agent, Some(connection), uri).await? else {

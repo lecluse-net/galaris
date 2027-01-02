@@ -33,6 +33,7 @@ pub(crate) mod tools;
 pub(crate) mod work;
 pub(crate) mod work_claude;
 
+pub(crate) mod round_requests;
 mod models;
 
 pub(crate) const MODULE: Module = Module {

@@ -9,7 +9,7 @@ use crate::app::{
 };
 use crate::{
     app::{
-        conversation,
+        orchestration::round_requests,
         inference::{
             contracts::{AIResult, InferenceError, InferenceOrigin, InferenceRequest, Output},
             facade::InferenceFacade,
@@ -244,7 +244,7 @@ impl Turn {
         let limit = match &context {
             Context::Work { .. } => allowance(tx, frozen).await?,
             Context::Conversation { .. } | Context::Deep { .. } => {
-                conversation::execution::directory::remaining(tx, &context).await?
+                round_requests::remaining(tx, &context).await?
                     + previous.map_or(0, |chain| chain.journal.calls().len())
             }
         };
@@ -381,7 +381,7 @@ impl Turn {
             Context::Work { .. } => None,
         };
         if let Some(origin) = origin {
-            conversation::inference::lock_directory_room(tx, origin).await?;
+            round_requests::lock_directory_room(tx, origin).await?;
         }
         self.verify(tx, encryption).await
     }
@@ -415,7 +415,7 @@ impl Turn {
         }
         let key = encryption.ok_or(InferenceError::Forbidden)?;
         let Context::Work { claim, lease_token } = &self.context else {
-            return conversation::execution::directory::record(
+            return round_requests::record(
                 tx,
                 &self.context,
                 &self.chain.reads,
@@ -1080,7 +1080,7 @@ impl Turn {
             chain.wire = advance_wire(&self.chain.wire, &chain.reads[start..])?;
         }
         if !matches!(&self.context, Context::Work { .. }) {
-            conversation::execution::directory::record(
+            round_requests::record(
                 tx,
                 &self.context,
                 &chain.reads,
@@ -1143,7 +1143,7 @@ impl Chain {
                 }
             }
             InferenceOrigin::Conversation { .. } | InferenceOrigin::Deep { .. } => {
-                Box::pin(conversation::execution::authorize_bound_call(
+                Box::pin(round_requests::authorize_bound_call(
                     tx,
                     inference,
                     request,
@@ -1159,7 +1159,7 @@ impl Chain {
         };
         let limit = match &context {
             Context::Work { .. } => allowance(tx, &parent.request).await?,
-            _ => conversation::execution::directory::remaining(tx, &context)
+            _ => round_requests::remaining(tx, &context)
                 .await?
                 .saturating_add(self.reads.len()),
         };

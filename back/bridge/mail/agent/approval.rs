@@ -1,40 +1,20 @@
 //! Only a server-generated proposal can be submitted to the human decision journal.
 //! No sender, subject, account id or approval scope comes from the model.
 use super::*;
-use serde::{Deserialize, Serialize};
+use crate::app::messenger::mail::approval as contract;
 use serde_json::json;
 use uuid::Uuid;
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Proposal {
-    pub(crate) service: i32,
-    pub(crate) account: i32,
-    code: String,
-    email: String,
-    pub(crate) receipt: Option<Uuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) delivery: Option<Uuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    rendered: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    attachment_work: Option<Uuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) delegate: Option<i32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    mutation: Option<(
-        crate::app::messenger::mail_tools::Change,
-        Value,
-    )>,
-    generation: i32,
-    reference: String,
-    sender: String,
-    subject: String,
-    message_id: Option<String>,
-    pub(crate) configuration: String,
+pub(crate) use contract::Payload as Proposal;
+
+struct Actions<'a>(&'a Proposal);
+
+impl std::ops::Deref for Actions<'_> {
+    type Target = Proposal;
+    fn deref(&self) -> &Proposal { self.0 }
 }
 
-impl Proposal {
+impl Actions<'_> {
     pub(crate) async fn attach(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -49,12 +29,6 @@ impl Proposal {
         (done.rows_affected() == 1)
             .then_some(())
             .ok_or(InferenceError::Forbidden)
-    }
-    pub(crate) fn operation(&self) -> Read {
-        self.mutation
-            .as_ref()
-            .map(|(op, _)| Read::Change(*op))
-            .unwrap_or(Read::Process)
     }
     pub(crate) async fn edit(
         &self,
@@ -76,39 +50,10 @@ impl Proposal {
             },
         ))
         .await?;
-        if current.proposal().as_ref() != Some(self) {
+        if current.proposal().as_ref() != Some(self.0) {
             return Err(InferenceError::Forbidden);
         }
         Ok(current)
-    }
-    pub(crate) fn selector(&self) -> Value {
-        json!({"service_code":self.code,"account_email":self.email})
-    }
-    pub(crate) fn matches(&self, input: &Value) -> bool {
-        if let Some((_, args)) = &self.mutation {
-            return args == input;
-        }
-        input["message_ref"] == self.reference
-            && (input["service_code"].is_null() || input["service_code"] == self.code)
-            && (input["account_email"].is_null()
-                || input["account_email"]
-                    .as_str()
-                    .is_some_and(|email| email.trim().to_lowercase() == self.email.to_lowercase()))
-    }
-    pub(crate) fn preview(&self) -> String {
-        if let Some((op, args)) = &self.mutation {
-            return format!(
-                "{} · {} · {} · {}",
-                self.code,
-                self.email,
-                op.tool().name,
-                self.rendered.as_ref().unwrap_or(args)
-            );
-        }
-        format!(
-            "{} · {} · {} · {}",
-            self.code, self.email, self.sender, self.subject
-        )
     }
     pub(crate) async fn validate(
         &self,
@@ -121,7 +66,7 @@ impl Proposal {
         }
         let args = json!({"service_code":self.code,"account_email":self.email,"message_ref":self.reference});
         let current = Box::pin(Plan::prepare(tx, key, agent, Read::Process, &args)).await?;
-        if current.proposal().as_ref() != Some(self) {
+        if current.proposal().as_ref() != Some(self.0) {
             return Err(InferenceError::Forbidden);
         }
         Ok(())
@@ -189,9 +134,6 @@ impl Proposal {
         .await
         .map_err(|_| InferenceError::Storage)?;
         Ok(self.result(status.as_deref().ok_or(InferenceError::Forbidden)?))
-    }
-    fn result(&self, status: &str) -> Value {
-        json!({"status":status,"receipt_id":self.receipt,"message_ref":self.reference})
     }
 }
 
@@ -291,6 +233,53 @@ impl Plan {
         if grant.receipt.authorized {
             return Ok(proposal.result(&grant.receipt.status));
         }
-        proposal.decide(tx, None, true, grant.known).await
+        Actions(&proposal).decide(tx, None, true, grant.known).await
+    }
+}
+
+pub(crate) fn subscribe() {
+    use crate::app::messenger::adapters::mail as events;
+    events::VALIDATE.subscribe(|(proposal, tx, key, agent)| {
+        Box::pin(async move { Actions(proposal).validate(tx, key, agent).await })
+    }).expect("unique mail validation responder");
+    events::ATTACH.subscribe(|(proposal, tx, id)| {
+        Box::pin(async move { Actions(proposal).attach(tx, id).await })
+    }).expect("unique mail attachment responder");
+    events::REJECT.subscribe(|(proposal, tx, id)| {
+        Box::pin(async move { Actions(proposal).reject(tx, id).await })
+    }).expect("unique mail rejection responder");
+    events::APPROVE.subscribe(|(proposal, tx, id)| {
+        Box::pin(async move { Actions(proposal).apply(tx, Some(id), true).await })
+    }).expect("unique mail approval responder");
+    events::EDIT.subscribe(|(proposal, tx, key, agent)| {
+        Box::pin(async move {
+            let plan = Actions(proposal).edit(tx, key, agent).await?;
+            Ok(Box::new(plan) as Box<dyn contract::EditPlan>)
+        })
+    }).expect("unique mail edit responder");
+}
+
+impl contract::EditPlan for Plan {
+    fn requires_source(&self) -> bool { self.requires_source() }
+
+    fn verify_source(&self) -> crate::core::events::Reply<'_, Result<(), InferenceError>> {
+        Box::pin(self.verify_source())
+    }
+
+    fn claim_edit<'a>(&'a self, tx: &'a mut Transaction<'_, Postgres>, id: Uuid)
+        -> crate::core::events::Reply<'a, Result<(), InferenceError>> {
+        Box::pin(self.claim_edit(tx, id))
+    }
+
+    fn execute(self: Box<Self>, pool: &sqlx::PgPool)
+        -> crate::core::events::Reply<'_, Result<(Value, Option<contract::SentCopy>), InferenceError>> {
+        Box::pin(async move {
+            let archive = self.archive();
+            let result = self.apply_edit(pool).await?;
+            let copy = archive.filter(|_| Archive::needed(&result)).map(|archive| {
+                contract::SentCopy(Box::new(move |value| Box::pin(archive.save(value))))
+            });
+            Ok((result, copy))
+        })
     }
 }

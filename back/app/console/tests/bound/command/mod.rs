@@ -27,7 +27,7 @@ fn command_arguments_follow_the_request_without_arbitrary_cutoffs() {
         json!({"command":"echo\0x"}),
         json!({"command":"true","cwd":"dir\\..\\outside"}),
     ] {
-        assert!(CommandRequest::parse(Operation::Start, &input).is_err());
+        assert!(matches!(CommandRequest::parse(Operation::Start, &input), Err(CommandError::InvalidArguments)));
     }
     let id = Uuid::nil().urn().to_string();
     for data in [String::new(), "a\0b".repeat(20_000)] {

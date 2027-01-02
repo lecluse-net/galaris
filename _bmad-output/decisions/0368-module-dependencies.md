@@ -313,6 +313,22 @@ destination. Une déclaration ne vaut jamais autorisation d’exécution.
 REST. Services sélectionne les comptes et vérifie les autorisations avant de
 confier au transport les paramètres et les fichiers autorisés.
 
+Le 1er janvier 2027, Services confie à Messenger la validation des propositions
+Mail, leur exécution et la décision de conserver une copie du message envoyé.
+Le journal garde le même format. Services revérifie l'autorisation avant et
+après les effets externes. Pour Desktop, le serveur relie la route WebSocket
+aux contrats de contrôle et d'observation. Chat vérifie la session, l'onglet
+et les droits de l'utilisateur. Services conserve la file des demandes du relais.
+
+Le 1er janvier 2027, Goal, Skill, Calendar et Lab définissent les lectures
+et les autorisations dont ils ont besoin. Le serveur les relie aux politiques
+de Services au démarrage. Chaque contrôle utilise la transaction de l'appelant.
+Goal déclare la question au référent et les droits requis pour la rétrospective.
+Skill verrouille son compte de gestion. Calendar sélectionne ses comptes et
+résout leurs paramètres. Lab distingue l'autorisation de lancer ou poursuivre
+une opération de l'enregistrement de son résultat. Services conserve le journal
+des approbations et la vérification des politiques communes.
+
 Les deux modules génériques ne dépendent pas des services concrets. Cette séparation
 évite de devoir les modifier à chaque ajout d’un outil ou d’un type de connexion.
 
@@ -358,6 +374,17 @@ pour son domaine.
 Créer une connexion, même active, supprimer une connexion, même active, ou
 conserver le même état ne produit aucun événement de disponibilité. Les actes
 d’administration des services restent également internes au module concerné.
+
+### Accès de Document aux politiques des outils
+
+Le 1er janvier 2027, Document déclare ses outils de révision, de partage,
+de graphique, d'affichage et de consultation des analyses. File Share déclare
+les outils de fichiers et `dataset_query`. Le catalogue de Services utilise
+ces déclarations. Le serveur fournit à Document les contrôles de portée et
+de compte dans la transaction de l'appelant. Pour les sources de Process,
+la lecture et la consultation des métadonnées restent toutes deux requises.
+Tools porte l'état de la demande d'approbation en conversation. Seule la
+politique effective décide si cette demande est nécessaire.
 
 ### Catalogue des outils d’un service
 
@@ -471,6 +498,29 @@ Affine et Samba décodent les chemins avec Core Util. Samba décrit les entrées
 distantes et vérifie leur identité avant modification. FileShare traduit ces
 entrées et déclare les opérations disponibles.
 
+## Console, Work et messageries — 1er janvier 2027
+
+Console renvoie ses propres erreurs de commande et de diagnostic. Les
+consommateurs les traduisent à la frontière des outils. Console ne dépend
+donc plus des contrats d’Inference.
+
+Conversation définit les rounds visibles. Work définit l’arbre des travaux.
+Chat assemble les deux projections pour les panneaux de travaux et de
+documents. Le serveur fait de même pour la demande de Process. Pendant
+la classification, Conversation attend la mise à jour des travaux liés
+dans sa transaction avant de modifier les rounds. Cet ordre conserve
+l’ordre de verrouillage.
+
+Pour Telegram, WhatsApp, OneBot, Matrix et Mail, Messenger choisit la
+capacité et le serveur raccorde le répondant à la requête Core Events.
+Voice possède les demandes d’écoute et d’appel Matrix. Les bridges
+transmettent les messages entrants à la façade de Messenger. Une demande
+d’envoi conserve son identifiant de livraison et n’a qu’un répondant.
+Les preuves de session restent liées au compte d’origine et sont
+revérifiées par l’adaptateur dans la transaction du demandeur. Les
+fabriques de routes HTTP et les fonctions de démarrage des workers
+sont injectées à la composition.
+
 ## Browser — 1er janvier 2027
 
 La crate `galaris-app-browser` expose le rendu, la recherche web et les sessions.
@@ -491,3 +541,74 @@ LLM fournit à la crate `galaris-bridge-models-dev` le transport HTTP et les
 fonctions de normalisation des ressources. Le bridge conserve le décodage
 du catalogue public, la fusion des métadonnées et le cache. La découverte,
 la lecture d’un modèle et le calcul des tarifs utilisent la même instance.
+
+Le test HTTP de Code Server utilise directement le client HTTP local pour
+vérifier le refus d’une installation sans authentification. Il peut ainsi
+s’exécuter sans le transport des fournisseurs d’Inference.
+
+Harnesses transmet les trois délais et les trois limites de taille configurés
+au transport OpenAI Messages. Le bridge définit le type de ces paramètres.
+Les capacités désactivées et le parallélisme restent dans Harnesses.
+
+File Share demande le nombre de pages et le texte des PDF déjà autorisés via
+Core Events. Le serveur raccorde ces demandes à Image, qui garde les outils
+de lecture, les emplacements de rendu et l’annulation. File Share distingue
+toujours un PDF invalide d’une erreur de lecture.
+
+## Tests intermodules et transport System One — 1er janvier 2027
+
+Les tests de Documentation demandent le modèle par le même événement que
+l’indexeur. Le serveur assemble les scénarios qui combinent Dispatch avec
+Orchestration et Inference ou Plugin avec Document. Les points d’entrée
+des tests gardent leur nom pour les sélections ciblées du lanceur.
+
+Le bridge System One définit le format des questions, des réponses et des
+données de consommation échangées avec System One et OpenRouter. Inference
+construit les choix à partir des candidats et conserve la provenance du
+résultat, y compris pour une réponse textuelle. Pour le catalogue, LLM
+fournit le client authentifié, la lecture JSON et la normalisation des modèles.
+Le bridge applique les règles du fournisseur pour les modalités et les
+serveurs sans catalogue.
+
+## Tests des fournisseurs et du parcours de configuration — 1er janvier 2027
+
+Les tests LLM et Rig sélectionnent les profils, les protocoles et les
+fonctions de préparation dans les registres du serveur. Le bridge Azure
+Speech vérifie la lecture et le cache des voix. LLM vérifie la configuration
+du profil enregistré.
+
+Inference vérifie que le pilote audio utilise le protocole enregistré.
+Le bridge Hugging Face vérifie les types concrets et le refus des requêtes
+sans jeton. Le serveur raccorde les adresses locales des tests d’embeddings
+et assemble le scénario de fournisseur signé qui vérifie aussi Onboarding.
+
+Console partage le décodage des chemins avec Code et File Share. Avant
+l’affichage d’un dépôt, Code demande à Conversation de vérifier le tour courant.
+Conversation demande à Topic de verrouiller le sujet avant de verrouiller le tour.
+Ces demandes conservent les verrous de la transaction appelante.
+
+## Accès aux tours de Conversation — 1er janvier 2027
+
+Contact, Dream, Memory, Topic et Voice demandent à Conversation les opérations
+sur les tours. Lab et File Share lui demandent les données visibles. File Share
+conserve les références dans ses reçus et Conversation vérifie les droits sur
+les éléments cités. Services sollicite Conversation pour les approbations Deep
+et les autorisations en cours.
+
+Le serveur raccorde chaque demande à un seul répondant. Les requêtes qui
+empruntent une transaction gardent la connexion et les verrous de l’appelant.
+Les décisions sur les droits, la validité du bail et la projection du résultat
+restent dans Conversation, y compris pour les demandes d’Inference, de MCP et
+d’Orchestration.
+
+## Calendar et projection des objectifs — 2 janvier 2027
+
+Calendar fournit au bridge les conversions entre iCalendar et les événements
+Google et Microsoft Graph lors de la construction du fournisseur. Le bridge
+garde le transport et la sélection des champs distants. Les tests de transport
+utilisent les mêmes conversions via la composition de test du serveur.
+
+Pour la projection des objectifs, le serveur raccorde le contrat de Memory aux
+lectures et aux écritures de Goal. Goal conserve les requêtes SQL et les
+verrous. Memory conserve le rendu et la réconciliation des projections dans
+la transaction appelante, avec la même taille de lot pour les rapports.

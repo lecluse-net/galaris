@@ -11,7 +11,7 @@ use axum::{
 use rig_core::http_client::Bytes;
 
 use super::*;
-use crate::bridge::huggingface::{EmbeddingError, HuggingFaceEmbeddings};
+use crate::provider_fixtures::huggingface_route;
 
 #[tokio::test]
 async fn embedding_connection_failure_preserves_only_safe_diagnostics() {
@@ -166,12 +166,7 @@ async fn embed(
     first: &str,
     dimensions: Option<usize>,
 ) -> Result<EmbeddingOutput, InferenceError> {
-    let configured = HuggingFaceEmbeddings::fixture(
-        model.into(),
-        "fixture-hf-inference",
-        crate::app::inference::transport::provider_transport().unwrap(),
-        origin,
-    );
+    let configured = huggingface_route(origin, model, "fixture-hf-inference");
     let driver = EmbeddingDriver::routed(configured, dimensions);
     driver
         .run(EmbeddingBatch::new(vec![first.into(), "second".into()], dimensions).unwrap())
@@ -256,15 +251,11 @@ async fn huggingface_embedding_routes_keep_native_priority_and_deepinfra_receipt
 #[tokio::test]
 async fn huggingface_embedding_refuses_unroutable_inputs_and_redirects_but_reads_large_responses() {
     let (probe, origin, task) = launch().await;
-    let without_token = HuggingFaceEmbeddings::fixture(
-        "fixture/live".into(),
-        "",
-        crate::app::inference::transport::provider_transport().unwrap(),
-        &origin,
-    );
+    let without_token = EmbeddingDriver::routed(huggingface_route(&origin, "fixture/live", ""), None);
+    let batch = EmbeddingBatch::new(vec!["first".into()], None).unwrap();
     assert!(matches!(
-        without_token.resolve(None).await,
-        Err(EmbeddingError::Credentials)
+        without_token.run(batch).await,
+        Err(InferenceError::Provider("A Hugging Face inference token is required."))
     ));
     for (model, dimensions) in [
         ("fixture/../live", None),

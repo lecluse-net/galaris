@@ -398,13 +398,7 @@ pub(super) async fn token(pool: &PgPool, scope: &str, privileges: &[&str]) -> St
     token
 }
 
-pub(super) async fn receive(request: reqwest::RequestBuilder, expected: StatusCode) -> Value {
-    let response = request.send().await.unwrap();
-    let status = response.status();
-    let body = response.text().await.unwrap();
-    assert_eq!(status, expected, "{body}");
-    serde_json::from_str(&body).unwrap()
-}
+pub(super) use crate::plugin_documents::receive;
 
 pub(crate) fn upload(data: &[u8]) -> Form {
     Form::new().part(
@@ -443,7 +437,7 @@ async fn postgres_signed_provider_http_install_activate_replace_and_withdraw() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/plugins", listener.local_addr().unwrap());
     let app = router::routes(Ok(policy.clone()))
-        .merge(crate::app::document::routes())
+        .merge(crate::plugin_documents::routes())
         .with_state(state.clone());
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
@@ -812,208 +806,96 @@ async fn postgres_signed_provider_http_install_activate_replace_and_withdraw() {
     } else {
         std::fs::write(marker, store.to_string()).unwrap();
     }
-    let owner: i32 =
-        sqlx::query_scalar("SELECT user_id FROM public.user_tokens WHERE token_hash=$1")
-            .bind(hex::encode(Sha256::digest(editor.as_bytes())))
-            .fetch_one(&pool)
+    let withdraw = async {
+        std::fs::create_dir_all(&policy.catalogue_directory).unwrap();
+        let catalogue_key = SigningKey::from_bytes(&[29; 32]);
+        let cache = CatalogueCache::new(
+            &policy.catalogue_directory,
+            "https://catalogue.example.invalid/",
+            catalogue_key.verifying_key().to_bytes(),
+        );
+        let now = chrono::Utc::now();
+        let index = serde_json::to_vec(&json!({
+            "format_version": 1, "sequence": 1, "issued_at": now,
+            "expires_at": now + chrono::TimeDelta::hours(1),
+            "releases": [], "revoked": [bundled.digest],
+        }))
+        .unwrap();
+        let signature = catalogue_key.sign(&index).to_bytes();
+        let mut withdrawn = policy.clone();
+        withdrawn.catalogue = Some(std::sync::Arc::new(cache));
+        // Replace only the HTTPS boundary. No catalogue read in the UI is needed
+        // to withdraw this release. An invalid signature cannot disable it.
+        let response = |url: String, limit: Option<usize>, signature: &[u8]| {
+            let body = match url.as_str() {
+                "https://catalogue.example.invalid/index.sig" => signature.to_vec(),
+                "https://catalogue.example.invalid/index.json" => index.clone(),
+                _ => panic!("a refresh must not download or execute plugin bundles"),
+            };
+            assert!(limit.is_none_or(|size| body.len() <= size));
+            Some(body)
+        };
+        let invalid = async |url, limit| response(url, limit, &[0; 64]);
+        assert!(
+            super::maintenance::refresh(&pool, &withdrawn, invalid)
+                .await
+                .is_err()
+        );
+        assert!(
+            sqlx::query_scalar::<_, bool>(
+                "SELECT active AND NOT revoked FROM public.plugin_releases WHERE id=$1"
+            )
+            .bind(release)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap()
+        );
+        let valid = async |url, limit| response(url, limit, &signature);
+        super::maintenance::refresh(&pool, &withdrawn, valid)
             .await
             .unwrap();
-    let documents = format!("{}/documents", base.trim_end_matches("/plugins"));
-    let formats = async || {
-        receive(
-            client
-                .get(format!("{documents}/formats"))
-                .bearer_auth(&editor),
-            StatusCode::OK,
-        )
-        .await
-    };
-    assert!(
-        formats()
+        let (active, revoked, retained): (bool, bool, Vec<u8>) =
+            sqlx::query_as("SELECT active, revoked, archive FROM public.plugin_releases WHERE id=$1")
+                .bind(release)
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        assert!(!active && revoked);
+        assert_eq!(retained, document);
+        // Network failure and startup replay both retain the signed withdrawal.
+        super::maintenance::refresh(&pool, &withdrawn, async |_, _| None)
             .await
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|entry| entry["code"] == drawing)
-    );
-    let created = receive(client.post(&documents).bearer_auth(&editor).json(&json!({
-        "owner_kind":"user","owner_id":owner,"title":"Synthetic drawing","document_format":drawing
-    })), StatusCode::CREATED).await;
-    let url = format!("{documents}/{}", created["id"].as_str().unwrap());
-    let mut image = Cursor::new(Vec::new());
-    image::RgbaImage::new(12, 12)
-        .write_to(&mut image, image::ImageFormat::Png)
-        .unwrap();
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    let edit = |bytes: &[u8]| {
-        client
-            .patch(&url)
-            .bearer_auth(&editor)
-            .header("x-editorial-profile-version", "1")
-            .json(&json!({"expected_revision":1,"payload":{"base64":STANDARD.encode(bytes)}}))
-    };
-    receive(edit(b"invalid"), StatusCode::UNPROCESSABLE_ENTITY).await;
-    let projections = async || {
-        sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM public.memory_automation_jobs
-             WHERE kind='document_projection' AND payload->>'identity'=$1",
-        )
-        .bind(created["id"].as_str().unwrap())
-        .fetch_one(&pool)
-        .await
-        .unwrap()
-    };
-    let before_edit = projections().await;
-    assert_eq!(
-        receive(edit(image.get_ref()), StatusCode::OK).await["revision"],
-        2
-    );
-    let per_revision = projections().await - before_edit;
-    assert!(per_revision > 0);
-    receive(edit(image.get_ref()), StatusCode::CONFLICT).await;
-    for update in [
-        json!({"title":"Unversioned change"}),
-        json!({"keywords":["unversioned"],"expected_revision":2}),
-        json!({"expected_revision":2,"title":"Combined change",
-               "payload":{"base64":STANDARD.encode(image.get_ref())}}),
-    ] {
-        receive(
-            client.patch(&url).bearer_auth(&editor)
-                .header("x-editorial-profile-version", "1").json(&update),
-            StatusCode::CONFLICT,
-        ).await;
-    }
-    receive(
-        client.patch(&url).bearer_auth(&editor).json(&json!({"title":"Synthetic drawing"})),
-        StatusCode::OK,
-    ).await;
-    let rename = || {
-        client.patch(&url).bearer_auth(&editor).json(
-            &json!({"expected_lock_version":2,"title":"Updated drawing","keywords":["drawing"]}),
-        )
-    };
-    let renamed = receive(rename(), StatusCode::OK).await;
-    assert_eq!(renamed["revision"], 2);
-    assert_eq!(renamed["title"], "Updated drawing");
-    receive(rename(), StatusCode::CONFLICT).await;
-    let restore = |revision: i32, expected: i32| {
-        client
-            .post(format!("{url}/content-revisions/{revision}/restore"))
-            .bearer_auth(&editor)
-            .json(&json!({"expected_revision":expected}))
-    };
-    let before_restore = projections().await;
-    assert_eq!(
-        receive(restore(1, 2), StatusCode::OK).await["content_hash"],
-        created["content_hash"]
-    );
-    assert_eq!(projections().await - before_restore, per_revision);
-    assert_eq!(receive(restore(2, 3), StatusCode::OK).await["revision"], 4);
-    std::fs::create_dir_all(&policy.catalogue_directory).unwrap();
-    let catalogue_key = SigningKey::from_bytes(&[29; 32]);
-    let cache = CatalogueCache::new(
-        &policy.catalogue_directory,
-        "https://catalogue.example.invalid/",
-        catalogue_key.verifying_key().to_bytes(),
-    );
-    let now = chrono::Utc::now();
-    let index = serde_json::to_vec(&json!({
-        "format_version": 1, "sequence": 1, "issued_at": now,
-        "expires_at": now + chrono::TimeDelta::hours(1),
-        "releases": [], "revoked": [bundled.digest],
-    }))
-    .unwrap();
-    let signature = catalogue_key.sign(&index).to_bytes();
-    let mut withdrawn = policy.clone();
-    withdrawn.catalogue = Some(std::sync::Arc::new(cache));
-    // Replace only the HTTPS boundary. No catalogue read in the UI is needed
-    // to withdraw this release. An invalid signature cannot disable it.
-    let response = |url: String, limit: Option<usize>, signature: &[u8]| {
-        let body = match url.as_str() {
-            "https://catalogue.example.invalid/index.sig" => signature.to_vec(),
-            "https://catalogue.example.invalid/index.json" => index.clone(),
-            _ => panic!("a refresh must not download or execute plugin bundles"),
+            .unwrap();
+        // A server can deliver its signature and then stall on the index.
+        let stalled = async |url: String, _| {
+            if url.ends_with("/index.sig") {
+                Some(signature.to_vec())
+            } else {
+                std::future::pending().await
+            }
         };
-        assert!(limit.is_none_or(|size| body.len() <= size));
-        Some(body)
-    };
-    let invalid = async |url, limit| response(url, limit, &[0; 64]);
-    assert!(
-        super::maintenance::refresh(&pool, &withdrawn, invalid)
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            crate::core::settings::TEST_CONTROL_TIMEOUT.scope(
+                Some(Duration::from_millis(50)),
+                super::maintenance::refresh(&pool, &withdrawn, stalled),
+            ),
+        ).await.unwrap().unwrap();
+        super::registry::apply_revocations(&pool, &withdrawn)
             .await
-            .is_err()
-    );
-    assert!(
-        sqlx::query_scalar::<_, bool>(
-            "SELECT active AND NOT revoked FROM public.plugin_releases WHERE id=$1"
+            .unwrap();
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM public.plugin_events WHERE release_id=$1 AND operation='revoked'",
         )
         .bind(release)
         .fetch_one(&mut *conn)
         .await
-        .unwrap()
-    );
-    let valid = async |url, limit| response(url, limit, &signature);
-    super::maintenance::refresh(&pool, &withdrawn, valid)
-        .await
         .unwrap();
-    let (active, revoked, retained): (bool, bool, Vec<u8>) =
-        sqlx::query_as("SELECT active, revoked, archive FROM public.plugin_releases WHERE id=$1")
-            .bind(release)
-            .fetch_one(&mut *conn)
-            .await
-            .unwrap();
-    assert!(!active && revoked);
-    assert_eq!(retained, document);
-    // Network failure and startup replay both retain the signed withdrawal.
-    super::maintenance::refresh(&pool, &withdrawn, async |_, _| None)
-        .await
-        .unwrap();
-    // A server can deliver its signature and then stall on the index.
-    let stalled = async |url: String, _| {
-        if url.ends_with("/index.sig") {
-            Some(signature.to_vec())
-        } else {
-            std::future::pending().await
-        }
+        assert_eq!(receipts, 1);
     };
-    tokio::time::timeout(
-        Duration::from_secs(3),
-        crate::core::settings::TEST_CONTROL_TIMEOUT.scope(
-            Some(Duration::from_millis(50)),
-            super::maintenance::refresh(&pool, &withdrawn, stalled),
-        ),
-    ).await.unwrap().unwrap();
-    super::registry::apply_revocations(&pool, &withdrawn)
-        .await
-        .unwrap();
-    let receipts: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM public.plugin_events WHERE release_id=$1 AND operation='revoked'",
-    )
-    .bind(release)
-    .fetch_one(&mut *conn)
-    .await
-    .unwrap();
-    assert_eq!(receipts, 1);
-    receive(restore(1, 4), StatusCode::CONFLICT).await;
-    assert!(
-        !formats()
-            .await
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|entry| entry["code"] == drawing)
-    );
-    let source = client
-        .get(format!("{url}/source"))
-        .bearer_auth(&editor)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(source.status(), StatusCode::OK);
-    assert_eq!(
-        source.bytes().await.unwrap().as_ref(),
-        image.get_ref().as_slice()
-    );
+    crate::plugin_documents::exercise_document_format(
+        &pool, &client, &base, &editor, &drawing, withdraw,
+    ).await;
     std::fs::remove_dir_all(&policy.catalogue_directory).unwrap();
     receive(client.get(&asset_url), StatusCode::NOT_FOUND).await;
     server.abort();

@@ -22,7 +22,7 @@ pub(crate) fn subscribe_process_links() {
             .bind(ids).fetch_all(db).await
     })).expect("unique Work retention responder");
     use crate::app::process::capabilities::work::{
-        ACTIVITY_RUNS, ROOM_LINKS, RoomLinks, ASSIGNMENT, RESPONDENT, REMINDER,
+        ACTIVITY_RUNS, ASSIGNMENT, RESPONDENT, REMINDER,
     };
     ASSIGNMENT.subscribe(|(tx, work, agent)| Box::pin(async move {
         sqlx::query_as("SELECT requester_agent_id AS launcher,source_work_id AS source,
@@ -66,13 +66,15 @@ pub(crate) fn subscribe_process_links() {
                AND pg_input_is_valid(data->>'process_run_id','uuid')"
         ).bind(ids).fetch_all(pool).await
     })).expect("unique activity run responder");
-    ROOM_LINKS.subscribe(|(db, room, anchor)| Box::pin(async move {
-        let sql = format!("{} SELECT ARRAY(SELECT id FROM rounds), ARRAY(SELECT id FROM tree)",
-            super::room_tree_sql());
-        let (rounds, works) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(room).bind(anchor).fetch_one(db).await?;
-        Ok(RoomLinks { rounds, works })
-    })).expect("unique room links responder");
+}
+
+pub(crate) async fn room_links(
+    db: &mut PgConnection, room: Uuid, anchor: Uuid, tree: &str,
+) -> Result<crate::app::process::capabilities::work::RoomLinks, sqlx::Error> {
+    let sql = format!("{tree} SELECT ARRAY(SELECT id FROM rounds), ARRAY(SELECT id FROM tree)");
+    let (rounds, works) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(room).bind(anchor).fetch_one(db).await?;
+    Ok(crate::app::process::capabilities::work::RoomLinks { rounds, works })
 }
 
 /// The caller owns the Process node. The same assignment, requester and

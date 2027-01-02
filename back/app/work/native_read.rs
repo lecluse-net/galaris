@@ -4,7 +4,6 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, QueryBuilder};
-use std::sync::LazyLock;
 use uuid::Uuid;
 
 mod memory;
@@ -162,6 +161,7 @@ const CHILD_PROJECTION: &str = "w.id, w.revision, w.label, w.objective, w.status
 /// see unlinked ongoing Work, including automatic waits. Linked children keep the
 /// same public projection and redaction rules as direct Work reads.
 pub(crate) async fn room_page(
+    sql: &'static str,
     db: &mut PgConnection,
     room: Uuid,
     anchor: Option<Uuid>,
@@ -169,12 +169,7 @@ pub(crate) async fn room_page(
     page: i64,
     size: i64,
 ) -> Result<Value, sqlx::Error> {
-    static SQL: LazyLock<String> = LazyLock::new(|| {
-        include_str!("native_read/room_page.sql")
-            .replace("/* room tree */", room_tree_sql())
-            .replace("/* public work */", PROJECTION)
-    });
-    let (total, rows): (i64, Value) = sqlx::query_as(SQL.as_str())
+    let (total, rows): (i64, Value) = sqlx::query_as(sql)
         .bind(room)
         .bind(anchor)
         .bind(managed_agent)
@@ -623,12 +618,12 @@ pub(crate) fn redact(value: &mut Value) {
 
 /// Live Work descendants and causal delegations for the current Chat window.
 /// Bind the authorized room as $1 and the first visible message as $2.
-pub(crate) fn room_tree_sql() -> &'static str {
-    static SQL: LazyLock<String> = LazyLock::new(|| {
-        include_str!("native_read/room_tree.sql").replace(
-            "/* visible rounds */",
-            crate::app::conversation::activity::ROOM_ROUNDS,
-        )
-    });
-    SQL.as_str()
+pub(crate) fn room_tree_sql(visible_rounds: &str) -> String {
+    include_str!("native_read/room_tree.sql").replace("/* visible rounds */", visible_rounds)
+}
+
+pub(crate) fn room_page_sql(tree: &str) -> String {
+    include_str!("native_read/room_page.sql")
+        .replace("/* room tree */", tree)
+        .replace("/* public work */", PROJECTION)
 }

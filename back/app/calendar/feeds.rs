@@ -8,7 +8,7 @@ use url::{Position, Url};
 use uuid::Uuid;
 
 use crate::{
-    app::{calendar::connection as calendar, services::management_read::is_sealed_connection_value},
+    app::calendar::{connection as calendar, access::is_sealed_connection_value},
     bridge::calendar::transport::parse_https,
     core::{http::ApiError, crypto::Encryption},
 };

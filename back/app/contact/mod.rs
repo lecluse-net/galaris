@@ -1,6 +1,7 @@
 use crate::modules::Module;
 
 pub(crate) mod acquisition;
+pub(crate) mod round_requests;
 mod books;
 mod carddav;
 mod comparison;

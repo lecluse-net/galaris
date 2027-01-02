@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn unset_harness_deadlines_do_not_expire() {
     let start = std::time::Instant::now();
-    let settings = ExecutionPolicy::default();
+    let settings = test_policy();
     for seconds in [
         settings.execution_timeout_seconds,
         settings.idle_timeout_seconds,
@@ -35,7 +35,7 @@ fn external_deep_stream_requires_a_single_complete_text_result() {
     };
     let complete = format!("{start}{stop}{usage}{end}");
     assert_eq!(
-        decode(complete.clone(), ExecutionPolicy::default()),
+        decode(complete.clone(), test_policy()),
         Some(("été".into(), json!({"completion_tokens":1})))
     );
     let partial = complete.replace("stop", "length");
@@ -43,7 +43,7 @@ fn external_deep_stream_requires_a_single_complete_text_result() {
     stream
         .push(
             format!("extension: 1\n{partial}").as_bytes(),
-            &ExecutionPolicy::default(),
+            &test_policy(),
         )
         .unwrap();
     let (text, _, trace) = stream.finish().unwrap();
@@ -60,14 +60,14 @@ fn external_deep_stream_requires_a_single_complete_text_result() {
             "{start}data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{}}]}}}}]}}\n\n{stop}{end}"
         ),
     ] {
-        assert!(decode(body, ExecutionPolicy::default()).is_none());
+        assert!(decode(body, test_policy()).is_none());
     }
     assert!(
         decode(
             complete.clone(),
             ExecutionPolicy {
                 max_stream_bytes: complete.len() as u64 - 1,
-                ..Default::default()
+                ..test_policy()
             }
         )
         .is_none()
@@ -77,7 +77,7 @@ fn external_deep_stream_requires_a_single_complete_text_result() {
             complete,
             ExecutionPolicy {
                 max_message_bytes: 4,
-                ..Default::default()
+                ..test_policy()
             }
         )
         .is_none()
@@ -99,7 +99,7 @@ fn semantic_result_supersedes_progress_without_accepting_late_effects() {
     let decode = |frames: String| {
         let mut stream = Stream::default();
         for chunk in frames.as_bytes().chunks(3) {
-            stream.push(chunk, &ExecutionPolicy::default())?;
+            stream.push(chunk, &test_policy())?;
         }
         stream.finish()
     };
@@ -112,4 +112,15 @@ fn semantic_result_supersedes_progress_without_accepting_late_effects() {
     assert!(decode(format!("{frames}{terminal}{terminal}{end}")).is_none());
     assert!(decode(format!("{frames}{terminal}{frames}{end}")).is_none());
     assert!(decode(format!("{frames}{terminal}{end}").replace("true", "false")).is_none());
+}
+
+fn test_policy() -> ExecutionPolicy {
+    ExecutionPolicy {
+        stream_close_timeout_seconds: 5.0,
+        execution_timeout_seconds: None,
+        idle_timeout_seconds: None,
+        max_message_bytes: 1_000_000,
+        max_result_bytes: 16_000_000,
+        max_stream_bytes: 64_000_000,
+    }
 }

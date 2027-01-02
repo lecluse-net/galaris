@@ -1157,6 +1157,7 @@ async fn postgres_lab_comparison_pages_pair_frozen_outputs_only_with_mechanism_a
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_lab_process_campaign_checks_both_grants_and_current_owner() {
+    crate::subscribe_process_events();
     let url = std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap();
     let pool = PgPoolOptions::new().connect(&url).await.unwrap();
     assert_eq!(

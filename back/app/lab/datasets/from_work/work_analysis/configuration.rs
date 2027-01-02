@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    app::{harnesses, services::inventory_router::agent_tools},
+    app::{harnesses, lab::access::access},
     core::params,
 };
 
@@ -48,7 +48,7 @@ pub(super) async fn read(
         json!({"declared":true,"enabled":d.enabled,"configured":d.configured,"ready":d.ready,"reason":d.reason})
     });
     config["static_pipeline_policy"] = json!({"use_planner":status.is_some_and(|d| d.use_planner)});
-    let (tools, capabilities) = agent_tools::local_catalog(tx, state, id, driver).await?;
+    let (tools, capabilities) = (access().catalogue)(tx, state, id, driver).await?;
     config["tool_profile"] = json!({
         "voice_calling":capabilities.contains("voice_calling"),
         "file_tools":capabilities.contains("file_tools"),

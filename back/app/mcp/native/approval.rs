@@ -555,7 +555,7 @@ pub(crate) fn work_proposal(
         let mail=binding.mail.as_deref().ok_or(InferenceError::Forbidden)?;
         if binding.connection!=Some(mail.account) || binding.service!=Some(mail.service) ||
             !mail.matches(&input)||mail.operation().tool().name!=binding.name{return Err(InferenceError::Forbidden)}
-        DirectoryApprovalInput::Mail(mail.clone())
+        DirectoryApprovalInput::Mail(mail.clone().into())
     }else if let approval::Action::Service(op) = read {
         if op == caps::ServiceChange::Add && !input["definition"]["code"].is_string()
             && !input["candidate_reference"].is_string()
@@ -575,7 +575,7 @@ pub(crate) fn work_proposal(
         DirectoryApprovalInput::Inspect(op, input)
     } else if let approval::Action::Console(op) = read {
         if binding.mail.is_some() { return Err(InferenceError::Forbidden); }
-        crate::app::console::CommandRequest::parse(op, &input)?;
+        crate::app::console::CommandRequest::parse(op, &input).map_err(caps::console::command_error)?;
         DirectoryApprovalInput::Console(op, input, binding.context_hash.ok_or(InferenceError::Forbidden)?)
     } else if let approval::Action::Browser(tool) = read {
         if binding.mail.is_some() {
@@ -650,7 +650,7 @@ pub(super) async fn proposal(
     } else if let DirectoryApprovalInput::Mail(mail)=&proposal.arguments{
         active.owner()?;
         let permit=mail.operation().admit(tx,claim.agent_id).await?;
-        if binding.context_hash!=Some(permit.binding(tx).await?.2) || permit.select(&mail.selector())?.id!=mail.account{
+        if binding.context_hash!=Some(permit.binding(tx).await?.2) || permit.select(&mail.selector())?.id!=mail.account(){
             return Err(InferenceError::Forbidden)
         }
     }else if let approval::Action::Service(op) = proposal.read() {
@@ -1091,7 +1091,7 @@ pub(crate) fn deep_service_proposal(
         DirectoryApprovalInput::SearchWeb(Value::Object(call.arguments.clone()))
     } else if let Some(op) = caps::console::Operation::from_name(&binding.name) {
         let input = Value::Object(call.arguments.clone());
-        crate::app::console::CommandRequest::parse(op, &input)?;
+        crate::app::console::CommandRequest::parse(op, &input).map_err(caps::console::command_error)?;
         DirectoryApprovalInput::Console(op, input, binding.context_hash.ok_or(denied)?)
     } else if binding.name == caps::FILE_CREATE.name {
         DirectoryApprovalInput::CreateFile(Value::Object(call.arguments.clone()))

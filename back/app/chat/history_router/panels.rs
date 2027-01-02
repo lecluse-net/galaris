@@ -9,6 +9,13 @@ use crate::{
 };
 use serde_json::Value;
 
+use std::sync::LazyLock;
+
+static ROOM_TREE: LazyLock<String> = LazyLock::new(|| {
+    work::room_tree_sql(crate::app::conversation::activity::ROOM_ROUNDS)
+});
+static ROOM_PAGE: LazyLock<String> = LazyLock::new(|| work::room_page_sql(&ROOM_TREE));
+
 const READ: &[&str] = &["WORK_ACCESS", "WORK_EDIT"];
 
 // Personal room panels also follow linked external identities. File and topic
@@ -119,6 +126,7 @@ pub(super) async fn work(
         let manage = global || crate::app::agent::lock_manager(&mut db, agent).await?
             .ok_or(sqlx::Error::RowNotFound)? == actor.user.id;
         let result = work::room_page(
+            &ROOM_PAGE,
             &mut db,
             room,
             query.from_message_id,
@@ -170,7 +178,10 @@ pub(super) async fn documents(
     let extra = crate::app::conversation::activity::unindexed_documents(
         &mut db, room, anchor, agent, state.encryption.as_deref(),
     ).await?;
-    let result = document::room_documents(&mut db, &actor, room, agent, anchor, page, size, extra).await?;
+    let references = crate::app::conversation::activity::room_documents_sql(&ROOM_TREE);
+    let result = document::room_documents(
+        &references, &mut db, &actor, room, agent, anchor, page, size, extra,
+    ).await?;
     db.commit().await?;
     Ok(([(axum::http::header::CACHE_CONTROL, "private, no-store")], Json(result)))
 }

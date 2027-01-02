@@ -2,7 +2,7 @@
 //! File Sharing handles canonical URIs, descriptors and character paging.
 use super::{documentation_navigation as nav, documentation_read};
 use crate::app::{
-    calendar, code, contact, conversation, inference::contracts::InferenceError, project, topic, orchestration::work,
+    calendar, code, contact, file_share::round_requests, inference::contracts::InferenceError, project, topic, orchestration::work,
 };
 use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Transaction};
@@ -151,7 +151,7 @@ impl Directory {
             Kind::Contact => contact::directory_resources::fetch(tx, agent, uuid(path)?).await,
             Kind::Code => code::resources::fetch(tx, agent, uuid(path)?).await,
             Kind::Voice | Kind::Text => {
-                Box::pin(conversation::resources::fetch(
+                Box::pin(round_requests::fetch(
                     tx,
                     agent,
                     self.key,
@@ -189,7 +189,7 @@ impl Directory {
             }
             Kind::Code => code::resources::matching(tx, agent, query, offset, limit).await,
             Kind::Voice | Kind::Text => {
-                conversation::resources::matching(tx, agent, self.key, query, offset, limit).await
+                round_requests::matching(tx, agent, self.key, query, offset, limit).await
             }
             Kind::Project => Box::pin(project::resources::agent_projects(
                 tx, agent, None, query, offset, limit,
@@ -314,7 +314,7 @@ pub(crate) async fn authorize_observation(
             Kind::Work => work::resources::authorize_observation(tx, agent, &uuids()?).await?,
             Kind::Contact => contact::directory_resources::authorize_observation(tx, agent, &uuids()?, listing).await?,
             Kind::Code => code::resources::authorize_observation(tx, agent, &uuids()?).await?,
-            Kind::Voice | Kind::Text => conversation::resources::authorize_observation(tx, agent, key, &uuids()?).await?,
+            Kind::Voice | Kind::Text => round_requests::authorize_observation(tx, agent, key, &uuids()?).await?,
             Kind::Project | Kind::ProjectTask => {
                 let scope = project::resources::Observation::resources(kind == Kind::Project, &numbers()?);
                 Box::pin(scope.authorize(tx, agent, if listing { "list" } else { "get" }, None)).await?;
@@ -349,7 +349,7 @@ pub(crate) async fn read_with_references(
                 let scope = project::resources::Observation::detail(&row)?;
                 *references = Some(Box::new(super::directory_receipts::References::Task(scope)));
             } else if matches!(dir.kind, Kind::Voice | Kind::Text)
-                && let Some(scope) = conversation::resources::Observation::file(&row)?
+                && let Some(scope) = round_requests::file(&row)?
             {
                 *references = Some(Box::new(super::directory_receipts::References::Round(scope)));
             }

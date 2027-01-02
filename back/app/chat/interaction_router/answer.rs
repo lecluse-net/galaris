@@ -2,9 +2,7 @@
 //! a new conversation turn.
 use super::*;
 use crate::{
-    app::{
-        messenger::{interaction_answer, native_input},
-    },
+    app::messenger::{interaction_answer, mail, native_input},
     core::authorize,
 };
 use axum::extract::rejection::{JsonRejection, PathRejection};
@@ -78,17 +76,7 @@ pub(super) async fn capture(
 
     if let Some(claim) = mail {
         // Never hold the journal transaction while the mail provider runs.
-        crate::bridge::mail::answer_approval(
-            &state,
-            &actor,
-            &headers,
-            agent,
-            id,
-            claim.token,
-            &claim.metadata,
-            option,
-        )
-        .await?;
+        mail::answer_approval(&state, &actor, &headers, agent, id, &claim, option).await?;
         // The mail review crossed a transaction boundary. Recheck the
         // original sender's grant and membership before returning the result.
         let mut db = state.pool.begin().await?;

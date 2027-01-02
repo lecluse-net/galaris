@@ -274,6 +274,11 @@ async fn postgres_chat_live_topic_keeps_manual_overrides_and_one_paid_decision()
                 sqlx::query("DELETE FROM role_privileges WHERE role_id=$1").bind(role).execute(&pool).await.unwrap();
             }
             for _ in 0..2{worker::execute(id,&store,&pool,None,&CancellationToken::new()).await.unwrap();}
+            assert!(sqlx::query_scalar::<_, bool>(
+                "SELECT NOT EXISTS(SELECT FROM service_action_authorizations WHERE agent_id=$1)
+                    AND NOT EXISTS(SELECT FROM messenger_interactions
+                        WHERE agent_id=$1 AND status IN ('PENDING','PROCESSING'))"
+            ).bind(agent).fetch_one(&pool).await.unwrap(), "background classification must not ask the user");
             let original=if scenario==4{
                 // The paid choice is no longer readable. Release the live queue
                 // without assigning a topic or asking the provider a second time.

@@ -1,7 +1,7 @@
 //! One query vector per conversation inference, before acquiring the text
 //! provider's permit. Each physical request ranks under its current grants.
 use crate::{
-    app::{conversation, inference::{
+    app::{orchestration::round_requests, inference::{
         contracts::{InferenceOrigin, InferenceRequest},
         store::{Claim, ExecutionControl, InferenceStore},
         worker::{WORKER_INTERVAL, check_origin},
@@ -28,7 +28,7 @@ pub(crate) async fn prepare(
         return None;
     }
     let mut tx = pool.begin().await.ok()?;
-    let scope = Box::pin(conversation::execution::authorize_bound_call(
+    let scope = Box::pin(round_requests::authorize_bound_call(
         &mut tx, claim.lease.inference_id, request, &claim.authority, encryption, false,
     )).await.ok()?;
     let user = scope.memory_requester?;

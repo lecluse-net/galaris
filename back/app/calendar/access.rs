@@ -1,11 +1,39 @@
-//! Discovery locks the allowed accounts. Never resolve a denied account by
-//! falling back to the built-in Calendar or to an account at another Service.
-use super::*;
-use crate::app::connection::delegated_catalogue::mail_addresses;
+//! Live permissions supplied by server composition on the caller's transaction.
+use crate::{app::inference::contracts::InferenceError, core::events::Reply};
+use sqlx::{Postgres, Transaction};
+use std::sync::OnceLock;
+use crate::app::{connection::delegated_catalogue::mail_addresses, tools::{State, Tool}};
 use serde::Serialize;
+pub(super) use super::tools::{Change, Operation};
 
-pub(crate) use crate::app::calendar::tools::{Operation, Change};
+type Tx<'a> = Transaction<'a, Postgres>;
+type Grant<'a, T> = Reply<'a, Result<T, InferenceError>>;
 
+pub(crate) struct Access {
+    pub owners: for<'a> fn(&'a mut Tx<'_>, i32, &'a str) -> Grant<'a, Option<Vec<i32>>>,
+    pub memory: for<'a> fn(&'a mut Tx<'_>, i32) -> Grant<'a, Option<(i32, i32)>>,
+    pub sealed: fn(&str) -> bool,
+    pub editable: fn(&str, bool) -> bool,
+    pub authorize: for<'a> fn(&'a mut Tx<'_>, i32) -> Grant<'a, ()>,
+    pub empty: fn(&Tx<'_>, i32) -> bool,
+    pub remember_empty: fn(&Tx<'_>, i32),
+    pub states: for<'a> fn(&'a mut Tx<'_>, &'a [(i32, i32)], &'static Tool)
+        -> Grant<'a, std::collections::BTreeMap<i32, State>>,
+}
+
+pub(crate) static ACCESS: OnceLock<Access> = OnceLock::new();
+
+pub(super) fn access() -> &'static Access {
+    #[cfg(test)]
+    crate::modules::bind_tool_access();
+    ACCESS.get().expect("calendar access bound at startup")
+}
+
+pub(super) fn is_sealed_connection_value(value: &str) -> bool {
+    (access().sealed)(value)
+}
+
+// Discovery locks the allowed accounts. Never fall back to another account.
 #[derive(Serialize)]
 pub(crate) struct Account {
     pub service: i32,
@@ -22,10 +50,9 @@ pub(crate) async fn accounts(
     op: Operation,
     chat: bool,
 ) -> Result<Vec<Account>, InferenceError> {
-    lock_active_manager(tx, agent).await?;
-    lock_internal_execute(tx).await?;
-    let candidates = catalogue::Candidates::Calendar;
-    if candidates.empty(tx, agent) {
+    let policy = access();
+    (policy.authorize)(tx, agent).await?;
+    if (policy.empty)(tx, agent) {
         return Err(InferenceError::Forbidden);
     }
     let rows: Vec<(i32, i32, String, bool, bool)> = sqlx::query_as(
@@ -42,18 +69,18 @@ pub(crate) async fn accounts(
     .await
     .map_err(|_| InferenceError::Storage)?;
     if rows.is_empty() {
-        candidates.remember_empty(tx, agent);
+        (policy.remember_empty)(tx, agent);
         return Err(InferenceError::Forbidden);
     }
     let single = rows.len() == 1;
     let native_count = rows.iter().filter(|row| row.3).count();
     let pairs = rows.iter().map(|r| (r.1, r.0)).collect::<Vec<_>>();
-    let states = account_states(tx, &pairs, op.tool()).await?;
+    let states = (policy.states)(tx, &pairs, op.tool()).await?;
     let mut allowed = vec![];
     for (service, connection, code, native, conversation) in rows {
         if chat
             && (!matches!(op, Operation::List | Operation::Events)
-                || !conversation && super::super::management_read::can_edit_service(&code, true))
+                || !conversation && (policy.editable)(&code, true))
         {
             continue;
         }

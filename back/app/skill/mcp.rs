@@ -43,7 +43,7 @@ impl Summary {
         row
     }
 }
-use crate::app::{inference::contracts::InferenceError, services::native_capabilities as caps};
+use crate::app::{inference::contracts::InferenceError, skill::access::access};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
@@ -58,10 +58,10 @@ pub(crate) enum Read {
 }
 
 impl Read {
-    pub(crate) fn declaration(self) -> &'static caps::Tool {
+    pub(crate) fn declaration(self) -> &'static crate::app::tools::Tool {
         match self {
-            Self::List => &caps::SKILLS_LIST,
-            Self::Guide => &caps::SKILL_READ,
+            Self::List => &super::tools::SKILLS_LIST,
+            Self::Guide => &super::tools::SKILL_READ,
         }
     }
     pub(crate) fn schema(self) -> Value {
@@ -96,7 +96,7 @@ impl Read {
         runtime::read_catalogue(tx)
             .await
             .map_err(|_| InferenceError::Storage)?;
-        let (manager, account) = caps::skill_service_access(tx, agent, self.declaration()).await?;
+        let (manager, account) = (access().read)(tx, agent, self.declaration()).await?;
         Ok(Permit {
             account,
             manager,
@@ -284,7 +284,7 @@ impl Permit {
 }
 
 async fn catalogue_access(tx: &mut Tx<'_>, agent: i32) -> Result<bool, InferenceError> {
-    match caps::documentation_access(tx, agent, caps::DocumentationTool::Catalogue).await {
+    match (access().documentation)(tx, agent).await {
         Ok(()) => Ok(true),
         Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => Ok(false),
         Err(error) => Err(error),

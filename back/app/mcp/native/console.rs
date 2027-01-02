@@ -97,7 +97,7 @@ pub(crate) fn validate(
 ) -> Result<(), InferenceError> {
     let op = Operation::from_name(&binding.name).ok_or(DENIED)?;
     let args = Value::Object(call.arguments.clone());
-    if let Some(target) = CommandRequest::parse(op, &args)?.target() {
+    if let Some(target) = CommandRequest::parse(op, &args).map_err(caps::console::command_error)?.target() {
         let owned = receipts.iter().any(|receipt| {
             if receipt.rejected
                 || receipt.call.operation_id != target
@@ -196,6 +196,7 @@ pub(crate) async fn check(
         return Err(DENIED);
     }
     CommandRequest::parse(op, &Value::Object(call.arguments.clone()))
+        .map_err(caps::console::command_error)
 }
 
 pub(crate) async fn prepare(
@@ -223,6 +224,7 @@ pub(crate) async fn prepare(
         request,
     )
     .await
+    .map_err(caps::console::command_error)
 }
 
 pub(super) async fn verify(

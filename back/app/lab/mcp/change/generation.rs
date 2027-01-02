@@ -18,7 +18,7 @@ pub(in crate::app::lab) async fn authorized(
     user: i32,
     id: Uuid,
 ) -> Result<bool, sqlx::Error> {
-    let pair = crate::app::services::deferred::lock_lab_approval(
+    let pair = (crate::app::lab::access::access().approval)(
         tx, id, agent, user, OP.tool().name,
     )
     .await?;

@@ -204,7 +204,10 @@ pub(crate) async fn apply_live_topic(
     .bind(message)
     .fetch_all(&mut *db)
     .await?;
-    crate::app::work::apply_live_topic(db, message, &rounds, agent, requester, topic).await?;
+    #[cfg(test)]
+    crate::bind_domain_adapters();
+    super::super::LINKED_WORK_TOPIC.emit((db, message, &rounds, agent, requester, topic))
+        .await.map_err(|error| sqlx::Error::Protocol(error.to_string()))??;
     if !rounds.is_empty() {
         sqlx::query("UPDATE public.conversation_rounds SET topic_id=$2 WHERE id=ANY($1)")
             .bind(&rounds)

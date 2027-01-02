@@ -294,7 +294,7 @@ pub(super) async fn resume(
             }
         }
         InferenceOrigin::Conversation { .. } => {
-            Box::pin(conversation::execution::authorize_bound_call(
+            Box::pin(round_requests::authorize_bound_call(
                 &mut tx,
                 inference,
                 request,

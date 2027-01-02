@@ -1,23 +1,31 @@
 use super::{Protocol, decision_endpoint};
-use crate::{
-    app::llm::provider_resources::{
-        bearer, client, list_contains, model_from_wire, read_json, upstream,
-    },
-    core::http::ApiError,
-};
+use crate::core::http::ApiError;
+use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-pub(crate) async fn decision_models(base: &str, key: Option<&str>) -> Result<Vec<Value>, ApiError> {
+fn upstream(detail: &'static str) -> ApiError {
+    ApiError::new(StatusCode::BAD_GATEWAY, detail)
+}
+
+pub(crate) async fn decision_models<F>(
+    base: &str,
+    request: impl FnOnce(url::Url) -> Result<reqwest::RequestBuilder, ApiError>,
+    read_json: impl FnOnce(reqwest::Response) -> F,
+    project: impl Fn(&Value) -> Option<Value>,
+) -> Result<Vec<Value>, ApiError>
+where
+    F: Future<Output = Result<Value, ApiError>>,
+{
     let url = decision_endpoint(Protocol::SystemOne, base)
         .ok()
         .and_then(|endpoint| endpoint.join("models").ok())
         .ok_or_else(|| {
             ApiError::new(
-                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                StatusCode::UNPROCESSABLE_ENTITY,
                 "Invalid decision provider URL",
             )
         })?;
-    let response = crate::core::http::control_request(bearer(client()?.get(url), key), 30)
+    let response = crate::core::http::control_request(request(url)?, 30)
         .send()
         .await
         .map_err(|_| upstream("The provider request failed"))?;
@@ -37,12 +45,13 @@ pub(crate) async fn decision_models(base: &str, key: Option<&str>) -> Result<Vec
         .iter()
         .filter_map(|row| {
             let outputs = &row["architecture"]["output_modalities"];
-            if outputs.as_array().is_some_and(|values| !values.is_empty())
-                && !list_contains(outputs, "decisions")
+            if let Some(items) = outputs.as_array()
+                && !items.is_empty()
+                && !items.iter().any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("decisions")))
             {
                 return None;
             }
-            let mut model = model_from_wire(row, row["id"].is_null())?;
+            let mut model = project(row)?;
             model["service_capabilities"] = json!(["decision"]);
             Some(model)
         })

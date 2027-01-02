@@ -60,3 +60,5 @@ pub(crate) const MODULE: Module = Module {
 };
 
 pub(crate) const TOOL_INVENTORY: &str = include_str!("tools.json");
+
+pub(crate) mod access;

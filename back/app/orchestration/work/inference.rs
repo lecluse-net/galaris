@@ -1037,6 +1037,10 @@ pub(in crate::app::orchestration::work) async fn valid_chat_work_source_in(
     work_id: Uuid,
     attempt_id: Uuid,
 ) -> Result<bool, sqlx::Error> {
+    #[cfg(test)]
+    crate::bind_domain_adapters();
+    let &(preparation_worker, chat_worker) = crate::app::orchestration::round_requests::WORKERS
+        .get().ok_or_else(|| sqlx::Error::Protocol("Conversation workers not bound".into()))?;
     let source = sqlx::query_as::<_, (i32,i32,Option<Uuid>)>(
         concat!(r#"SELECT t.agent_id,t.requester_user_id,t.contact_memory_item_id
             FROM public.work t JOIN public.work_attempts a ON a.work_id=t.id
@@ -1154,8 +1158,8 @@ pub(in crate::app::orchestration::work) async fn valid_chat_work_source_in(
     .bind(work_id)
     .bind(attempt_id)
     .bind(NATIVE_TEXT_WORKER)
-    .bind(crate::app::conversation::work_command::worker::WORKER)
-    .bind(crate::app::conversation::execution::NATIVE_TEXT_WORKER)
+    .bind(preparation_worker)
+    .bind(chat_worker)
     .fetch_optional(&mut **transaction)
     .await?;
     match source {

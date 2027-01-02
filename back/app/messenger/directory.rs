@@ -210,7 +210,7 @@ pub(crate) async fn search_agent_users(
             .await?;
         if kind == "one_bot" {
             if let Some((proof, reply)) =
-                crate::bridge::one_bot::directory_with_proof(state, scope, Some(query.trim())).await
+                super::adapters::one_bot::directory_with_proof(state, scope, Some(query.trim())).await
             {
                 observations.push((scope, None, Some(proof), Some(reply)));
             }

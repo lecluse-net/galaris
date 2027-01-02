@@ -112,29 +112,30 @@ fn from_settings(
     })
 }
 
+impl crate::app::messenger::adapters::ArchiveProof<Url> for VerifiedArchive {
+    fn scope(&self) -> Scope { self.scope }
+
+    fn matches_account(&self, scope: Scope, fingerprint: &[u8; 32], endpoint: Option<&Url>) -> bool {
+        self.scope == scope && endpoint == Some(&self.endpoint)
+            && bool::from(fingerprint.ct_eq(&self.fingerprint))
+    }
+}
+
 impl VerifiedArchive {
     pub(super) fn matches(&self, identity: &VerifiedArchive) -> bool {
         identity.scope == self.scope && identity.endpoint == self.endpoint
             && bool::from(self.fingerprint.ct_eq(&identity.fingerprint))
     }
 
-    pub(crate) async fn current(
-        &self,
-        db: &mut PgConnection,
-        agent: i32,
-        key: &Encryption,
-    ) -> Result<Option<i32>, sqlx::Error> {
-        Ok(Self::current_many(db, agent, key, &[self]).await?.pop())
-    }
 
     pub(crate) async fn current_number(
-        &self,
+        proof: &crate::app::messenger::adapters::whatsapp::Proof,
         db: &mut PgConnection,
         scope: Scope,
         key: &Encryption,
     ) -> Result<Option<String>, sqlx::Error> {
         Ok(load(db, key, scope).await?
-            .filter(|request| self.matches(&request.identity))
+            .filter(|request| proof.matches_account(scope, &request.identity.fingerprint, Some(&request.identity.endpoint)))
             .map(|request| request.number))
     }
 
@@ -142,9 +143,9 @@ impl VerifiedArchive {
         db: &mut PgConnection,
         agent: i32,
         key: &Encryption,
-        proofs: &[&Self],
+        proofs: &[&crate::app::messenger::adapters::whatsapp::Proof],
     ) -> Result<Vec<i32>, sqlx::Error> {
-        let accounts = proofs.iter().map(|proof| proof.scope)
+        let accounts = proofs.iter().map(|proof| proof.scope())
             .filter(|scope| scope.agent_id == agent)
             .map(|scope| (scope.connection_id, scope.service_id, agent))
             .collect::<Vec<_>>();
@@ -156,9 +157,9 @@ impl VerifiedArchive {
         ).await?;
         let settings = params::stored_values_in(db, &[BASE, VERSION, TIMEOUT]).await?;
         Ok(proofs.iter().filter_map(|proof| {
-            let id = proof.scope.connection_id;
-            let request = from_settings(&settings, key, proof.scope, values.get(&id)?)?;
-            (proof.scope.agent_id == agent && proof.matches(&request.identity)).then_some(id)
+            let id = proof.scope().connection_id;
+            let request = from_settings(&settings, key, proof.scope(), values.get(&id)?)?;
+            (proof.scope().agent_id == agent && proof.matches_account(request.identity.scope, &request.identity.fingerprint, Some(&request.identity.endpoint))).then_some(id)
         }).collect())
     }
 }

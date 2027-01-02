@@ -367,7 +367,7 @@ impl<'a> Reader<'a> {
                 .await
                 .map_err(error)?;
             dispatch =
-                crate::app::dispatch::work_model_route(&frozen, &result["structured_output"])
+                crate::dispatch_integration::work_model_route(&frozen, &result["structured_output"])
                     .ok_or("protocol")?;
         }
         if self.level == "agent_run"

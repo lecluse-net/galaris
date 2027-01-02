@@ -1,7 +1,8 @@
 //! Native Document history and sharing reads under both actors’ live rights.
 use crate::app::{
     inference::contracts::InferenceError,
-    services::native_capabilities::{self, DocumentRead},
+    document::{access::access, tools::DocumentRead},
+    tools::ConversationApproval,
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -82,10 +83,10 @@ pub(crate) async fn offer(
     user: Option<i32>,
     work: Option<Uuid>,
     op: DocumentRead,
-    approval: &mut native_capabilities::ConversationApproval,
+    approval: &mut ConversationApproval,
 ) -> Result<Permit, InferenceError> {
     let (service, connection, scope, manager) =
-        native_capabilities::document_offer_with_manager(tx, agent, op.tool(), approval).await?;
+        (access().offer)(tx, agent, op.tool(), approval).await?;
     let user = user.unwrap_or(manager);
     let documents = op != DocumentRead::Chart
         && crate::core::authorize::lock_any(

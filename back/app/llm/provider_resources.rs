@@ -334,7 +334,12 @@ pub(crate) async fn standard_models(
     capability: &str,
 ) -> Result<Vec<Value>, ApiError> {
     if provider_type == "decision" {
-        return bridge::systemone::llm::decision_models(base, key).await;
+        return bridge::systemone::llm::decision_models(
+            base,
+            |url| Ok(bearer(client()?.get(url), key)),
+            read_json,
+            |row| model_from_wire(row, row["id"].is_null()),
+        ).await;
     }
     if let Some(provider) = provider_catalog::managed(provider_type) {
         let url = safe_endpoint(&(provider.catalog_url)(base))?;

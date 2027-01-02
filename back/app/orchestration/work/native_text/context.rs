@@ -1,7 +1,7 @@
 //! Immediate dispatch events. Only enabled contributions enter the SQL statement.
 //! No scheduler, secondary inference, transcript search or cross-request cache.
 use super::*;
-use crate::app::inference::decision::ChoiceQuestion;
+use crate::app::inference::decision::{best_match, is_best_match};
 use crate::app::{process, project, services::native_capabilities as caps};
 
 pub(crate) enum Prepare {
@@ -99,7 +99,7 @@ impl Hints {
                 .iter()
                 .filter(|h| h.kind == kind && !h.linked)
                 .map(|h| h.summary.clone());
-            if let Some(question) = ChoiceQuestion::best_match(items) {
+            if let Some(question) = best_match(items) {
                 questions.insert(kind.to_owned(), question);
             }
         }
@@ -183,7 +183,7 @@ pub(in crate::app::orchestration::work) fn valid(questions: &DecisionQuestions) 
         .all(|k| questions.contains_key(*k))
         && questions.iter().all(|(k, q)| {
             matches!(k.as_str(), "dispatch" | "language" | "organization")
-                || (KINDS.contains(&k.as_str()) && q.is_best_match())
+                || (KINDS.contains(&k.as_str()) && is_best_match(q))
         })
 }
 

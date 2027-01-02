@@ -36,12 +36,7 @@ pub(crate) async fn test_saved_connection(
     access::probe(state, actor, headers, id, Transport::System).await.map(|_| ())
 }
 
-#[derive(Clone)]
-pub(crate) enum Transport {
-    System,
-    #[cfg(test)]
-    Fixture(std::sync::Arc<rustls::ClientConfig>),
-}
+pub(crate) use crate::app::messenger::adapters::mail::Transport;
 
 pub(crate) fn mailbox_list(transport: Transport) -> axum::routing::MethodRouter<AppState> {
     get(

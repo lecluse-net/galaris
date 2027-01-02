@@ -2,7 +2,7 @@
 //! explicit human choices. A topic privilege never bypasses subject visibility.
 use crate::{
     app::{
-        conversation,
+        dream::round_requests,
         document::{self, TopicResourceKind},
         work,
     },
@@ -161,16 +161,16 @@ async fn subjects(
                     .flat_map(|pair| pair.iter().flatten().copied())
                     .collect();
             }
-            conversation::work_rounds(db, &works).await?
+            round_requests::work_rounds(db, &works).await?
         }
         "conversation_round" => vec![id],
         "message" => {
             append(kind, id);
-            conversation::message_rounds(db, id).await?
+            round_requests::message_rounds(db, id).await?
         }
         _ => {
             append(kind, id);
-            conversation::voice_rounds(db, id).await?
+            round_requests::voice_rounds(db, id).await?
         }
     };
     let mut seen = BTreeSet::new();
@@ -179,7 +179,7 @@ async fn subjects(
         let mut next = Vec::new();
         // Fetch each batch in discovery order and visit the whole graph.
         for batch in rounds.chunks(16) {
-            let rows = conversation::round_sources(db, batch).await?;
+            let rows = round_requests::round_sources(db, batch).await?;
             for (&round, (source, messages)) in batch.iter().zip(rows) {
                 append("conversation_round", round);
                 next.extend(source);

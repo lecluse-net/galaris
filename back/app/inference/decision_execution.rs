@@ -138,7 +138,7 @@ pub(super) async fn execute(
             None
         }
         InferenceOrigin::Standalone if binding.dream_agent().is_some() => {
-            if !crate::app::dream::live::owns(
+            if !(super::model_admission::decision::message_source().owns)(
                 claim.lease.inference_id,
                 request,
                 &claim.authority,
@@ -814,7 +814,7 @@ impl InferenceDriver for NativeDecisionDriver {
                         usage: None,
                         error: None,
                     };
-                    let structured_output = serde_json::to_value(response.into_result())
+                    let structured_output = serde_json::to_value(DecisionResult::from(response))
                         .map_err(|_| InferenceError::Storage)?;
                     Ok(DriverEvent::Completed(Completion {
                         structured_output: Some(structured_output),
